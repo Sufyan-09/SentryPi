@@ -1,0 +1,288 @@
+# SentryPi continuous integration.
+#
+# Runs untrusted pull-request code with a read-only token and no secrets. Nothing here
+# deploys, publishes, or touches a real appliance. See docs/CI_CD.md for the full design.
+#
+# Action pins (update via Dependabot, .github/dependabot.yml):
+#   actions/checkout        v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/setup-python    v7.0.0  5fda3b95a4ea91299a34e894583c3862153e4b97
+#   actions/upload-artifact v7.0.2  cf430e030ddbb5b0abf93d22962f4752f3646cd9
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+  PYTHONIOENCODING: utf-8
+  PRIMARY_PYTHON: "3.11"        # Raspberry Pi OS (Debian 12) ships 3.11
+  # Linters are pinned so the ratchet counts below cannot move with an upstream release.
+  RUFF_VERSION: "0.17.0"
+  MYPY_VERSION: "2.4.0"
+  BUILD_VERSION: "1.6.1"
+  TWINE_VERSION: "7.0.0"
+  # Ratchet: CI fails if findings exceed these. Lower them as findings are fixed.
+  RUFF_BASELINE: "31"
+  MYPY_BASELINE: "26"
+  # Measured baseline is 73 %; the floor only catches a large regression.
+  COVERAGE_FLOOR: "70"
+
+jobs:
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: No secrets or runtime data are tracked
+        run: |
+          set -euo pipefail
+          bad="$(git ls-files | grep -E '(^|/)\.env$|(^|/)\.env\.local$|\.(pem|key|db|db-wal|db-shm|sqlite3?)$|(^|/)\.audit_keys/|^data/' || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::secrets or runtime data are tracked by git:"
+            echo "$bad"
+            exit 1
+          fi
+          if git grep -nE -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----'; then
+            echo "::error::private key material is tracked by git"
+            exit 1
+          fi
+          echo "no tracked .env, keys, databases or data/ files"
+
+      - name: Shell scripts (bash -n, shellcheck)
+        run: |
+          set -euo pipefail
+          shellcheck --version | head -2
+          for f in deploy/install.sh scripts/*.sh; do bash -n "$f"; done
+          shellcheck --severity=warning deploy/install.sh scripts/*.sh
+
+      - name: Dashboard JavaScript parses
+        run: |
+          node --version
+          node --check src/sentrypi/web/static/app.js
+
+  ruleset:
+    name: nftables ruleset syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nft
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables
+
+      # nft needs CAP_NET_ADMIN even for a dry run (-c). Run it as root inside a fresh,
+      # throwaway network namespace so it can never see or alter the runner's own ruleset.
+      - name: Ruleset passes the kernel's check (nft -c)
+        run: sudo unshare --net -- nft -c -f deploy/nftables/sentrypi.nft
+
+      - name: Negative control (a broken ruleset must be rejected)
+        run: |
+          printf 'table inet broken {\n chain c { type filter hook nonsense priority 0; }\n}\n' > "$RUNNER_TEMP/broken.nft"
+          if sudo unshare --net -- nft -c -f "$RUNNER_TEMP/broken.nft"; then
+            echo "::error::nft -c accepted an invalid ruleset; the check above proves nothing"
+            exit 1
+          fi
+
+  lint:
+    name: Lint and type check (ratchet)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project and pinned linters
+        run: python -m pip install -e ".[dev,ml]" "ruff==${RUFF_VERSION}" "mypy==${MYPY_VERSION}"
+
+      - name: ruff check
+        run: python .github/scripts/lint_ratchet.py ruff --baseline "$RUFF_BASELINE"
+
+      - name: mypy src
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/lint_ratchet.py mypy --baseline "$MYPY_BASELINE"
+
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # skip-budget: how many tests this platform may skip. Linux runs every
+        # platform-gated test (netns lab bundle, AF_UNIX helper socket, SO_PEERCRED);
+        # Windows legitimately skips exactly those four.
+        include:
+          - { os: ubuntu-24.04, python: "3.11", skip-budget: 0, primary: true }
+          - { os: ubuntu-24.04, python: "3.12", skip-budget: 0 }
+          - { os: ubuntu-24.04, python: "3.13", skip-budget: 0 }
+          - { os: ubuntu-24.04, python: "3.14", skip-budget: 0 }
+          - { os: windows-2025, python: "3.14", skip-budget: 4 }
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project (editable, as deploy/install.sh does) with dev + ml extras
+        id: install
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,ml]"
+          python -m pip check
+          mkdir -p reports
+          python -m pip freeze --exclude-editable > reports/pip-freeze.txt
+
+      - name: pytest
+        run: >-
+          python -m pytest -ra --durations=15
+          --junitxml=reports/junit.xml
+          --cov=sentrypi --cov-report=term-missing:skip-covered
+          --cov-report=xml:reports/coverage.xml --cov-report=html:reports/htmlcov
+          --cov-fail-under="$COVERAGE_FLOOR"
+
+      - name: Test report and skip budget
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: >-
+          python .github/scripts/junit_report.py reports/junit.xml
+          --title "pytest on ${{ matrix.os }} / Python ${{ matrix.python }}"
+          --max-skips ${{ matrix.skip-budget }}
+
+      - name: Scenario regression (all 8 built-in scenarios)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.primary }}
+        env:
+          PYTHON: python
+        run: bash scripts/run_all_scenarios.sh
+
+      - name: Hardware-gated tests not run on hosted runners
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.primary }}
+        run: |
+          set +e
+          out="$(python -m pytest --collect-only -q -o addopts="" -m "lab or pi" 2>&1)"
+          code=$?
+          set -e
+          echo "$out" | tail -3
+          # 5 = no tests collected, which is the expected state today.
+          if [ "$code" -ne 0 ] && [ "$code" -ne 5 ]; then exit "$code"; fi
+          n="$(echo "$out" | grep -cE '::' || true)"
+          echo "- Tests marked \`lab\`/\`pi\` (deselected here, need netns root or a Pi): **$n**" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test reports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-${{ matrix.os }}-py${{ matrix.python }}
+          path: reports/
+          retention-days: 14
+          if-no-files-found: warn
+
+  package:
+    name: Package build and install smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+
+      - name: Install build tooling
+        run: python -m pip install "build==${BUILD_VERSION}" "twine==${TWINE_VERSION}"
+
+      - name: Build sdist and wheel
+        run: python -m build --outdir dist .
+
+      - name: Validate metadata (twine check --strict)
+        run: python -m twine check --strict dist/*
+
+      - name: Inspect distributions
+        run: python .github/scripts/check_dist.py dist
+
+      - name: Install the wheel into a clean venv
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip check
+
+      - name: Smoke test the installed package (CLI, config, scenario, HTTP)
+        working-directory: ${{ runner.temp }}
+        run: >-
+          "$RUNNER_TEMP/wheel-venv/bin/python" "$GITHUB_WORKSPACE/.github/scripts/smoke_installed.py"
+          --config-dir "$GITHUB_WORKSPACE/config" --repo "$GITHUB_WORKSPACE"
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+  ci-ok:
+    # The single check to mark as required in branch protection: it stays stable when
+    # matrix cells are added or renamed.
+    name: CI result
+    if: ${{ always() }}
+    needs: [hygiene, ruleset, lint, test, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All jobs succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then
+              echo "::error::at least one CI job did not succeed ($r)"
+              exit 1
+            fi
+          done
