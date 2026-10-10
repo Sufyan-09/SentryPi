@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "SentryPi — Home Network Security Operations Center (NOC) appliance"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 
 dependencies = [
   "flask>=3.0",
@@ -37,7 +38,7 @@ dev = [
 sentrypi = "sentrypi.app:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
