@@ -1,0 +1,28 @@
+# Hardware profile: developer laptop (Windows / macOS / Linux)
+# Used when SENTRYPI_HAL=mock. Nothing here touches a real NIC.
+profile: dev
+
+bridge:
+  wan_if: mock-wan0
+  lan_if: mock-lan0
+  bridge_if: br0
+  management_if: mock-mgmt0
+  watchdog_s: 5          # shortened on purpose: tests must not wait 90 s
+
+access_point:
+  interface: mock-wlan0
+  ssid: SentryPi-Setup
+
+storage:
+  nvme_device: null       # no LUKS on the laptop
+  boot_read_only: false
+  data_dir: ./data
+
+health:
+  thermal_zone: null
+  sysfs_thermal_path: null
+  vcgencmd: null
+
+identity:
+  serial_source: fixed
+  fixed_serial: "DEV000000000000"

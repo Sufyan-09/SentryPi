@@ -1,0 +1,87 @@
+/* SentryPi — base layer (UI-P01 §6.3).
+ * Reset, document typography, focus visibility, the [hidden] guarantee,
+ * motion preferences and small layout utilities. No component rules here.
+ */
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg-void);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: var(--density-body, 1rem);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* The `hidden` attribute must always win. Several components set author-level
+ * `display` rules (drawer, modal backdrop), which would otherwise override the
+ * UA default and leave them permanently open. */
+[hidden] { display: none !important; }
+
+h1, h2, h3 {
+  margin: 0 0 var(--space-2);
+  line-height: 1.25;
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+h1 { font-size: 1.75rem; }
+h2 { font-size: 1.25rem; }
+h3 { font-size: 1.0625rem; font-family: var(--font-body); }
+
+p { margin: 0 0 var(--space-3); }
+
+a { color: var(--accent-cyan); }
+
+code, kbd, samp, pre, .mono, .technical { font-family: var(--font-mono); }
+
+/* sprite icon default: sized in text flow, inherits the current colour */
+.icon {
+  width: 1em;
+  height: 1em;
+  display: inline-block;
+  vertical-align: -0.125em;
+  flex: 0 0 auto;
+}
+
+/* ── focus: visible, never removed ─────────────────────────────── */
+:focus { outline: none; }
+:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+
+/* ── utilities ─────────────────────────────────────────────────── */
+.muted { color: var(--text-supporting); }
+.small { font-size: 0.85rem; }
+.mt { margin-top: var(--space-4); }
+.row { display: flex; gap: var(--space-2); align-items: center; }
+.row.end { justify-content: flex-end; margin-top: var(--space-4); }
+.grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+}
+.col-span-2 { grid-column: span 2; }
+.empty { color: var(--text-supporting); font-style: italic; }
+.error { color: var(--status-crit); font-size: 0.88rem; margin: var(--space-1) 0 0; }
+
+/* ── motion preference: no information depends on animation ────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

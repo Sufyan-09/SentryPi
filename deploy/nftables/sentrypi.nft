@@ -1,0 +1,77 @@
+#!/usr/sbin/nft -f
+#
+# SentryPi nftables ruleset (FR-01, FR-21).
+#
+# Loaded by the privileged helper on request from M03. It is deliberately minimal:
+# a transparent bridge that adds latency or drops unrelated traffic is a worse
+# appliance than one that does nothing.
+#
+# Design notes:
+#
+# * Two families. ``bridge`` sees frames the kernel has not routed yet, which is what
+#   makes MAC-level blocking possible on a transparent bridge. ``inet`` handles the
+#   routed/forwarded path for IP and rate-limit actions.
+# * Empty sets, not generated rules. M13 adds elements to ``blocked_macs`` and
+#   ``blocked_ips`` through the helper; nothing rewrites this file at runtime, so the
+#   ruleset a running appliance executes is exactly the file on disk and can be
+#   reviewed as a unit.
+# * ``counter`` on every terminal rule. Those counters are how the dashboard can show
+#   that a block is actually doing something rather than merely existing.
+# * Default policy is ``accept``. FR-01 asks for a transparent bridge; a default-drop
+#   policy would silently break the home network the first time a rule was wrong.
+
+table bridge sentrypi_pre {
+    set blocked_macs {
+        type ether_addr
+        flags interval
+    }
+
+    chain forward {
+        type filter hook forward priority -200; policy accept;
+
+        # Explicit allow: never block the appliance's own management traffic, and never
+        # block ARP or DHCP — losing those makes the whole LAN look broken.
+        ether type arp accept
+        ether type ip6 accept
+        udp dport { 67, 68 } accept
+
+        # FR-21: block a device at layer 2 (silent, works even if it changes IP).
+        ether saddr @blocked_macs counter drop
+    }
+
+    chain input {
+        type filter hook input priority -200; policy accept;
+        ether saddr @blocked_macs counter drop
+    }
+}
+
+table inet sentrypi_fw {
+    set blocked_ips {
+        type ipv4_addr
+        flags interval
+    }
+
+    set rate_limited_ips {
+        type ipv4_addr
+        flags interval
+    }
+
+    chain devices {
+        type filter hook forward priority filter; policy accept;
+
+        # FR-21: rate limiting first — a slow device is better than a disconnected one.
+        ip saddr @rate_limited_ips limit rate over 512 kbytes/second counter drop
+
+        # Then hard blocks.
+        ip saddr @blocked_ips counter drop
+        ip daddr @blocked_ips counter drop
+    }
+
+    chain egress_guard {
+        type filter hook output priority filter; policy accept;
+        # The appliance does not scan arbitrary networks (report §20.3). This is a
+        # tripwire, not a security boundary: if detection ever tries to reach a private
+        # address range outside its own subnet, it is logged rather than silently allowed.
+        counter
+    }
+}

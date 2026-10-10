@@ -1,0 +1,99 @@
+"""M09 — MITRE ATT&CK mapping (FR-25 / T-MT-01).
+
+T-MT-01 wants every rule to have a mapping *or an explicit "none"*. This module
+enforces that at load time: a rule id that is neither in the map nor in the
+``non_technique_signals`` allow-list raises, so a new rule cannot ship without a
+deliberate decision about its technique.
+
+OQ-10 lives here. The report's six IDs (T0814/T0830/T0839/T0843/T0871/T0885) are ICS
+matrix techniques, and there is no "ATT&CK for IoT" matrix at attack.mitre.org. We
+keep the report's IDs and resolve tactic names from the ICS vocabulary so the UI never
+displays a bare technique number, and we say so in the README rather than silently
+renaming them.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class Technique:
+    id: str
+    name: str
+    tactic: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"id": self.id, "name": self.name, "tactic": self.tactic}
+
+
+class MitreMapper:
+    def __init__(self, path: str | Path) -> None:
+        with Path(path).open(encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+        self.techniques: dict[str, Technique] = {
+            tid: Technique(id=tid, name=body.get("name", ""), tactic=body.get("tactic", ""))
+            for tid, body in (data.get("techniques") or {}).items()
+        }
+        self.category_map: dict[str, list[str]] = {
+            k: list(v or []) for k, v in (data.get("suricata_category_map") or {}).items()
+        }
+        self.non_technique: set[str] = set(data.get("non_technique_signals") or [])
+        self._default: list[str] = list(data.get("default") or [])
+
+    # ------------------------------------------------------------------
+    def coverage_gaps(self, rule_ids: list[str], declared: dict[str, list[str]]) -> list[str]:
+        """Rule ids with neither a technique nor an explicit "none" marker."""
+        gaps = []
+        for rule_id in rule_ids:
+            has = bool(declared.get(rule_id))
+            exempt = any(_glob_match(rule_id, pattern) for pattern in self.non_technique)
+            if not has and not exempt:
+                gaps.append(rule_id)
+        return gaps
+
+    def verify_coverage(self, rule_ids: list[str], declared: dict[str, list[str]]) -> None:
+        gaps = self.coverage_gaps(rule_ids, declared)
+        if gaps:
+            raise ValueError(
+                "T-MT-01: these rules have no MITRE mapping and no explicit 'none' entry: "
+                + ", ".join(sorted(gaps))
+            )
+
+    # ------------------------------------------------------------------
+    def resolve(self, ids: list[str]) -> list[Technique]:
+        return [self.techniques[i] for i in ids if i in self.techniques]
+
+    def for_suricata_category(self, category: str | None) -> list[str]:
+        if not category:
+            return list(self._default)
+        return list(self.category_map.get(category, self._default))
+
+    def describe(self, ids: list[str]) -> list[dict[str, str]]:
+        """UI payload: technique + tactic, or an empty list meaning 'none published'."""
+        return [self.techniques[i].to_dict() for i in ids if i in self.techniques]
+
+    def coverage_report(self, declared: dict[str, list[str]]) -> dict[str, Any]:
+        mapped = {rid: [self.techniques[t].to_dict() for t in ids if t in self.techniques]
+                  for rid, ids in declared.items()}
+        unknown = sorted({t for ids in declared.values() for t in ids if t not in self.techniques})
+        return {
+            "rules_mapped": sum(1 for ids in declared.values() if ids),
+            "rules_total": len(declared),
+            "non_technique": sorted(self.non_technique),
+            "unknown_ids": unknown,
+            "by_rule": mapped,
+        }
+
+
+def _glob_match(value: str, pattern: str) -> bool:
+    import fnmatch
+
+    return fnmatch.fnmatchcase(value, pattern)

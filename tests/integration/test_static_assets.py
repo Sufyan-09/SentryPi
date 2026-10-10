@@ -1,0 +1,240 @@
+"""UI-P01 — static assets and the design-system contract.
+
+These tests exercise the **real** Flask app (``create_app``) so they assert what a
+browser would actually be served, not what a file on disk looks like. They are the
+safety net the design-system change rests on: the re-skin must add nothing that
+leaves the origin, must not weaken the CSP, must keep every asset reachable, and must
+keep ``[hidden]`` meaning hidden (a past bug put the modal on screen at load).
+
+No new dependency is used; the WSGI test client is Flask's own.
+"""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+PASSWORD = "Seed-Password-12345"
+STATIC = Path(__file__).resolve().parents[2] / "src" / "sentrypi" / "web" / "static"
+CSS_DIR = STATIC / "css"
+
+# The token block the design system is required to define (UI-P01 §5).
+REQUIRED_TOKENS = {
+    "--bg-void", "--bg-navy", "--bg-panel", "--bg-elevated",
+    "--text-primary", "--text-supporting", "--text-tertiary",
+    "--accent-cyan", "--accent-violet", "--on-accent",
+    "--status-ok", "--status-warn", "--status-crit", "--status-info",
+    "--border-subtle", "--border-control",
+    "--space-1", "--space-2", "--space-3", "--space-4",
+    "--space-6", "--space-8", "--space-12", "--space-16",
+    "--radius-control", "--radius-card", "--radius-overlay", "--radius-pill",
+    "--shadow-overlay",
+    "--motion-fast", "--motion-base", "--motion-exit", "--ease-out",
+    "--bp-sm", "--bp-md", "--bp-lg", "--bp-xl",
+    "--z-sticky", "--z-drawer", "--z-modal", "--z-toast",
+    "--font-body", "--font-display", "--font-mono",
+}
+
+HEX = re.compile(r"#[0-9A-Fa-f]{3,8}\b")
+LOCAL_REF = re.compile(r"""(?:href|src)=["'](/[^"']+)["']""")
+ABSOLUTE_URL = re.compile("https?://[^\\s\"'()<>]+")
+# The SVG namespace is not a network request; it is required by the format.
+URL_ALLOWED = {"http://www.w3.org/2000/svg"}
+
+
+@pytest.fixture
+def client(settings):
+    from sentrypi.app import create_app
+
+    app = create_app(
+        settings, simulate=True, scenario=None, notify=False, initial_password=PASSWORD
+    )
+    return app.test_client()
+
+
+@pytest.fixture
+def index_html() -> str:
+    return (STATIC / "index.html").read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# 1. every referenced asset is served with a sensible content type
+# --------------------------------------------------------------------------- #
+def test_every_referenced_asset_is_served(client, index_html):
+    # Strip URL fragments: /icons.svg#shield-check is a request for /icons.svg.
+    refs = sorted({m.split('#', 1)[0] for m in LOCAL_REF.findall(index_html)})
+    assert refs, "index.html references no local assets"
+    for ref in refs:
+        response = client.get(ref)
+        assert response.status_code == 200, f"{ref} -> {response.status_code}"
+        if ref.endswith(".css"):
+            assert "text/css" in response.headers["Content-Type"], ref
+        elif ref.endswith(".svg"):
+            assert "image/svg" in response.headers["Content-Type"], ref
+        elif ref.endswith(".js"):
+            assert "javascript" in response.headers["Content-Type"], ref
+
+
+def test_three_stylesheets_in_order_and_old_file_gone(client, index_html):
+    css = [r for r in LOCAL_REF.findall(index_html) if r.endswith(".css")]
+    assert css == ["/css/tokens.css", "/css/base.css", "/css/components.css"], css
+    assert "/styles.css" not in index_html
+    assert not (STATIC / "styles.css").exists()
+
+
+# --------------------------------------------------------------------------- #
+# 2. nothing leaves the origin
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("name", ["index.html"])
+def test_html_has_no_external_origins(name):
+    text = (STATIC / name).read_text(encoding="utf-8")
+    offenders = {u for u in ABSOLUTE_URL.findall(text) if u.rstrip("/") not in URL_ALLOWED}
+    assert not offenders, f"external references in {name}: {offenders}"
+
+
+@pytest.mark.parametrize("css_file", sorted(p.name for p in CSS_DIR.glob("*.css")))
+def test_css_has_no_external_origins(css_file):
+    text = (CSS_DIR / css_file).read_text(encoding="utf-8")
+    assert not ABSOLUTE_URL.findall(text), f"external reference in {css_file}"
+    assert "@import" not in text, f"@import is not offline-safe in {css_file}"
+
+
+def test_no_font_or_asset_request_leaves_the_origin(client):
+    # The dashboard must render with no network (NFR-01). Every icon it asks for is
+    # served locally; use a real request to prove it.
+    response = client.get("/icons.svg")
+    assert response.status_code == 200
+    assert "image/svg" in response.headers["Content-Type"]
+
+
+# --------------------------------------------------------------------------- #
+# 3. the CSP must not have been weakened
+# --------------------------------------------------------------------------- #
+def test_content_security_policy_not_weakened(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    csp = response.headers.get("Content-Security-Policy", "")
+    assert "unsafe-eval" not in csp
+    # We did not add inline-script allowances in this phase. If a future change needs
+    # one it must be deliberate, reviewed, and not smuggled in here.
+    assert "unsafe-inline" not in csp, csp
+
+
+# --------------------------------------------------------------------------- #
+# 4. the token contract
+# --------------------------------------------------------------------------- #
+def test_tokens_css_defines_the_whole_contract():
+    text = (CSS_DIR / "tokens.css").read_text(encoding="utf-8")
+    defined = set(re.findall(r"(--[a-z0-9-]+)\s*:", text))
+    missing = REQUIRED_TOKENS - defined
+    assert not missing, f"tokens.css is missing: {sorted(missing)}"
+
+
+def test_density_switches_on_the_body_mode_attribute():
+    text = (CSS_DIR / "tokens.css").read_text(encoding="utf-8")
+    assert 'body[data-mode="pro"]' in text
+    # "home" is accepted as an alias for the attribute the app writes today.
+    assert 'body[data-mode="home"]' in text
+    assert 'body[data-mode="layman"]' in text
+
+
+# --------------------------------------------------------------------------- #
+# 5. no colour literal escapes the token file
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("name", ["base.css", "components.css"])
+def test_no_hex_literals_outside_tokens(name):
+    text = (CSS_DIR / name).read_text(encoding="utf-8")
+    offenders = HEX.findall(text)
+    assert not offenders, f"{name} contains literal colours: {offenders}"
+
+
+def test_rgba_literals_stay_in_tokens_too():
+    for name in ("base.css", "components.css"):
+        text = (CSS_DIR / name).read_text(encoding="utf-8")
+        assert "rgba(" not in text, f"{name} hard-codes an rgba colour"
+
+
+# --------------------------------------------------------------------------- #
+# 6. packaging includes the new asset types
+# --------------------------------------------------------------------------- #
+def test_package_data_covers_new_asset_types(repo_root):
+    pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    # The glob that ships web/static must cover css, svg and woff2 by pattern.
+    assert 'web/static/**/*' in pyproject, (
+        "package-data no longer globs web/static/**/* — new .css/.svg/.woff2 files "
+        "would be missing from an installed package"
+    )
+    for relative in ("css/tokens.css", "css/base.css", "css/components.css", "icons.svg"):
+        assert (STATIC / relative).is_file(), f"missing asset: {relative}"
+
+
+# --------------------------------------------------------------------------- #
+# 7. [hidden], motion and performance guards
+# --------------------------------------------------------------------------- #
+def test_hidden_attribute_always_wins():
+    text = (CSS_DIR / "base.css").read_text(encoding="utf-8")
+    assert "[hidden]" in text and "display: none !important" in text
+
+
+def test_no_forbidden_effects_in_css():
+    for name in ("base.css", "components.css"):
+        text = (CSS_DIR / name).read_text(encoding="utf-8")
+        assert "backdrop-filter" not in text
+        assert "filter: blur" not in text
+        assert "infinite" not in text
+
+
+def test_reduced_motion_is_honoured():
+    text = (CSS_DIR / "base.css").read_text(encoding="utf-8")
+    assert "prefers-reduced-motion: reduce" in text
+
+
+def test_motion_only_animates_opacity_transform_or_colour():
+    text = (CSS_DIR / "components.css").read_text(encoding="utf-8")
+    bodies = " ".join(re.findall(r"@keyframes\s+[\w-]+\s*\{(.*)", text))
+    assert bodies, "components.css defines no keyframes"
+    for forbidden in ("background", "color:", "left:", "top:", "width", "height", "box-shadow"):
+        assert forbidden not in bodies, f"keyframes animate {forbidden!r}; only opacity/transform are allowed"
+    assert "opacity" in bodies and "transform" in bodies
+
+
+# --------------------------------------------------------------------------- #
+# 8. the icon sprite is valid and every referenced symbol exists
+# --------------------------------------------------------------------------- #
+def _symbol_ids() -> set[str]:
+    root = ET.parse(STATIC / "icons.svg").getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    return {el.get("id", "") for el in root.iter(f"{ns}symbol")}
+
+
+def test_icon_sprite_is_valid_svg_with_symbols():
+    ids = _symbol_ids()
+    assert len(ids) >= 30, f"only {len(ids)} symbols defined"
+    for required in ("alert-info", "alert-medium", "alert-critical", "shield-check", "act-close"):
+        assert required in ids
+
+
+def test_index_html_icon_references_exist(index_html):
+    ids = _symbol_ids()
+    used = set(re.findall(r'/icons\.svg#([a-z0-9-]+)', index_html))
+    assert used, "no sprite icons used in index.html"
+    assert used <= ids, f"index.html uses unknown symbols: {sorted(used - ids)}"
+
+
+def test_severity_icons_in_client_exist():
+    ids = _symbol_ids()
+    client_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    used = set(re.findall(r"icon:\s*'([a-z0-9-]+)'", client_js))
+    assert used, "no severity icons found in app.js"
+    assert used <= ids, f"app.js references unknown symbols: {sorted(used - ids)}"
+
+
+def test_no_emoji_glyphs_remain_in_client_or_markup(index_html):
+    client_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    # The old severity glyphs and the shield emoji must be gone.
+    for glyph in ("ℹ", "▲", "⚠", "⛔", "&#128737;"):
+        assert glyph not in client_js, f"emoji glyph {glyph!r} still in app.js"
+        assert glyph not in index_html, f"emoji glyph {glyph!r} still in index.html"

@@ -1,0 +1,29 @@
+# Hardware profile: Raspberry Pi 5 16 GB production appliance (FR-01/FR-30/NFR-07)
+# Used when SENTRYPI_HAL=real. Verify interface names with: ip -br link
+profile: pi5
+
+bridge:
+  wan_if: eth0            # onboard GbE -> ISP modem
+  lan_if: enx000ec6xxxxxx # USB GbE NIC -> home router / switch  (confirm on device)
+  bridge_if: br0
+  management_if: mgmt0    # OQ-04: macvlan on the onboard NIC, see deploy/README
+  watchdog_s: 90
+
+access_point:
+  interface: wlan1        # USB Wi-Fi dongle in AP mode for onboarding Scenario B
+  ssid: SentryPi-Setup
+
+storage:
+  nvme_device: /dev/nvme0n1
+  boot_read_only: true
+  data_dir: /var/lib/sentrypi
+  luks: true              # OQ-03: see docs/DECISIONS.md before enabling
+
+health:
+  thermal_zone: /sys/class/thermal/thermal_zone0/temp
+  sysfs_thermal_path: /sys/class/thermal
+  vcgencmd: /usr/bin/vcgencmd
+
+identity:
+  serial_source: /proc/cpuinfo
+  fixed_serial: null

@@ -1,0 +1,670 @@
+"""M12 — REST API (FR-16, FR-17, FR-19, FR-21).
+
+Every route is registered against a live ``Application``, so there is no import-time
+global state and a test can spin up a completely isolated instance.
+
+Three cross-cutting behaviours:
+
+* **Auth is opt-out, not opt-in.** ``register_routes`` wraps each handler in
+  ``_guard`` unless the route is explicitly listed as public (login, health). A new
+  endpoint is therefore private by default — the failure mode of forgetting to secure
+  a route is a locked door, not an open one.
+* **Same-origin required for mutations.** A destructive POST from a foreign Origin is
+  refused, so a page in another tab cannot drive the appliance.
+* **The Layman/Pro mode is enforced server-side too.** Layman responses do not carry
+  rule ids, CVE ids or MITRE techniques (T-UI-02), so the toggle is not merely a CSS
+  class that a curious user can inspect around.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+
+from flask import Blueprint, Flask, Response, g, jsonify, request
+
+from sentrypi.api.auth import (
+    LIMIT_DEFAULT,
+    LIMIT_LOGIN,
+    LIMIT_REMEDIATION,
+    AuthError,
+    AuthService,
+    bearer_token,
+)
+from sentrypi.core.models import Severity, TrustState
+from sentrypi.services.remediation.service import ConfirmationRequired, InvalidTarget, RemediationError
+
+log = logging.getLogger(__name__)
+
+PUBLIC_ROUTES = {
+    ("GET", "/api/v1/health"),
+    ("POST", "/api/v1/auth/login"),
+    ("POST", "/api/v1/auth/recovery"),
+    ("GET", "/api/v1/onboarding/state"),
+}
+
+PRO_KEYS = {
+    "rule_id",
+    "mitre",
+    "cve_id",
+    "cvss",
+    "evidence",
+    "threshold",
+    "observed",
+    "score",
+    "features",
+    "signature_id",
+    "src_ip",
+    "dest_ip",
+    "dest_port",
+    "device_id",
+    "checksum",
+    "port",
+    "product",
+    "version",
+}
+
+
+# ---------------------------------------------------------------------------
+def _error(code: str, message: str, status: int) -> tuple[Response, int]:
+    return jsonify({"error": {"code": code, "message": message}}), status
+
+
+def _ok(payload: Any, status: int = 200) -> tuple[Response, int]:
+    return jsonify(payload), status
+
+
+def _filter_for_mode(payload: Any, mode: str, keep: frozenset[str] = frozenset()) -> Any:
+    """Strip technical identifiers from Layman responses (T-UI-02).
+
+    ``keep`` names keys that stay even in Layman mode because the client needs
+    them to *address* a resource — ``device_id`` on device payloads, without
+    which the drawer and the verification queue would request
+    ``/api/v1/devices/undefined``. The UI never renders those keys in Layman
+    mode; they are routing handles, not displayed detail.
+    """
+    if mode == "pro":
+        return payload
+    if isinstance(payload, list):
+        return [_filter_for_mode(item, mode, keep) for item in payload]
+    if isinstance(payload, dict):
+        return {
+            key: _filter_for_mode(value, mode, keep)
+            for key, value in payload.items()
+            if key not in PRO_KEYS or key in keep
+        }
+    return payload
+
+
+_DEVICE_KEYS = frozenset({"device_id"})
+
+
+def _same_origin() -> bool:
+    """A state-changing request must come from our own origin."""
+    origin = request.headers.get("Origin")
+    if not origin:
+        return True  # non-browser client; the bearer token is the control
+    host = request.host_url.rstrip("/")
+    return origin.rstrip("/") in {host, host.replace("http://", "https://")}
+
+
+# ---------------------------------------------------------------------------
+def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any = None) -> None:
+    bp = Blueprint("sentrypi", __name__)
+
+    def limit(spec: str):
+        if limiter is None:
+            def decorator(fn):
+                return fn
+        else:
+            def decorator(fn):
+                return limiter.limit(spec)(fn)
+        return decorator
+
+    def handler(fn):
+        """Auth guard wrapper. Private unless the route is in PUBLIC_ROUTES."""
+        route_path = fn.__route__  # set by _route below
+        method = fn.__method__
+        public = (method, route_path) in PUBLIC_ROUTES
+
+        def wrapper(*args, **kwargs):
+            if method in {"POST", "PUT", "PATCH", "DELETE"} and not _same_origin():
+                return _error("bad_origin", "Cross-origin request refused", 403)
+            if public:
+                # Best-effort session: a public route must work before login (the
+                # onboarding wizard, health probes) but may still serve richer
+                # content to a signed-in caller — otherwise the authenticated half
+                # of /api/v1/onboarding/state is unreachable over HTTP.
+                g.session = None
+                g.mode = "layman"
+                token = bearer_token(request.headers.get("Authorization"))
+                if token:
+                    try:
+                        g.session = auth.authenticate(token)
+                        g.mode = g.session.mode
+                    except AuthError:
+                        g.session = None
+                return fn(*args, **kwargs)
+            token = bearer_token(request.headers.get("Authorization"))
+            try:
+                session = auth.authenticate(token)
+                auth.require_password_change(session, request.path)
+            except AuthError as exc:
+                return _error(exc.code, exc.message, exc.status)
+            g.session = session
+            g.mode = session.mode
+            return fn(*args, **kwargs)
+
+        wrapper.__name__ = fn.__name__
+        return wrapper
+
+    def _route(path: str, method: str = "GET", **options):
+        def decorator(fn):
+            fn.__route__ = path
+            fn.__method__ = method
+            bp.add_url_rule(path, endpoint=f"{method.lower()}_{fn.__name__}", view_func=handler(fn),
+                            methods=[method], **options)
+            return fn
+        return decorator
+
+    def get(path: str, **options):
+        return _route(path, "GET", **options)
+
+    def post(path: str, **options):
+        return _route(path, "POST", **options)
+
+    # --------------------------------------------------------------- health
+    @get("/api/v1/health")
+    def health():
+        return _ok(
+            {
+                "status": "ok",
+                "single_user": True,
+                "requires_password_change": (
+                    auth.users.get_by_username("admin") or {}
+                ).get("must_change", 1)
+                and auth.users.count() > 0,
+                "offline_capable": True,
+            }
+        )
+
+    # --------------------------------------------------------------- auth
+    @post("/api/v1/auth/login")
+    @limit(LIMIT_LOGIN)
+    def login():
+        body = request.get_json(silent=True) or {}
+        try:
+            token, session = auth.login(
+                str(body.get("username", "")),
+                str(body.get("password", "")),
+                totp_code=body.get("totp"),
+                user_agent=request.headers.get("User-Agent", ""),
+                remote_addr=request.remote_addr or "",
+            )
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        return _ok({"token": token, "session": session.to_dict()})
+
+    @get("/api/v1/auth/session")
+    def session_info():
+        return _ok(g.session.to_dict())
+
+    @post("/api/v1/auth/logout")
+    def logout():
+        auth.logout(g.session)
+        return _ok({"ok": True})
+
+    @post("/api/v1/auth/change-password")
+    def change_password():
+        body = request.get_json(silent=True) or {}
+        try:
+            auth.change_password(g.session, str(body.get("current", "")), str(body.get("new", "")))
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        # Return the rotated session too: the client must drop its stale
+        # ``must_change`` flag or it stays stuck on the password screen.
+        return _ok(
+            {
+                "ok": True,
+                "token": auth.issue_token(g.session.session_id),
+                "session": g.session.to_dict(),
+            }
+        )
+
+    @post("/api/v1/auth/totp/begin")
+    def totp_begin():
+        return _ok(auth.begin_totp(g.session))
+
+    @post("/api/v1/auth/totp/confirm")
+    def totp_confirm():
+        try:
+            auth.confirm_totp(g.session, str((request.get_json(silent=True) or {}).get("code", "")))
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        return _ok({"ok": True, "totp_enabled": True})
+
+    @post("/api/v1/auth/totp/disable")
+    def totp_disable():
+        try:
+            auth.disable_totp(g.session, str((request.get_json(silent=True) or {}).get("password", "")))
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        return _ok({"ok": True, "totp_enabled": False})
+
+    @post("/api/v1/auth/recovery")
+    @limit(LIMIT_LOGIN)
+    def recovery():
+        """Unauthenticated by design: this is the way back in when MFA is lost."""
+        key = str((request.get_json(silent=True) or {}).get("key", ""))
+        try:
+            temporary = auth.use_recovery_key(key)
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        return _ok({"ok": True, "temporary_password": temporary, "must_change": True})
+
+    @post("/api/v1/auth/regenerate-recovery-key")
+    def regenerate_recovery():
+        try:
+            key = auth.regenerate_recovery_key(
+                g.session, str((request.get_json(silent=True) or {}).get("password", ""))
+            )
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        return _ok({"recovery_key": key, "shown_once": True})
+
+    # --------------------------------------------------------------- status
+    @get("/api/v1/status")
+    def status():
+        return _ok(ctx.status())
+
+    @get("/api/v1/rules")
+    def rules():
+        return _ok(_filter_for_mode(ctx.rules.describe(), g.mode))
+
+    @get("/api/v1/mitre")
+    def mitre():
+        declared = {s.id: list(s.mitre) for s in ctx.rules.specs}
+        return _ok(_filter_for_mode(ctx.mitre.coverage_report(declared), g.mode))
+
+    # --------------------------------------------------------------- devices
+    @get("/api/v1/devices")
+    def devices():
+        now = ctx.clock.now()
+        payload = []
+        for device in ctx.devices.list():
+            item = device.to_dict()
+            item["grace"] = ctx.grace.describe(device, now)
+            item["recent"] = ctx.devices.events(device.device_id, limit=10)
+            payload.append(item)
+        return _ok(_filter_for_mode(payload, g.mode, _DEVICE_KEYS))
+
+    @get("/api/v1/devices/<device_id>")
+    def device_detail(device_id: str):
+        device = ctx.devices.get(device_id)
+        if device is None:
+            return _error("not_found", "No such device", 404)
+        now = ctx.clock.now()
+        return _ok(
+            _filter_for_mode(
+                {
+                    **device.to_dict(),
+                    "grace": ctx.grace.describe(device, now),
+                    "events": ctx.devices.events(device_id, limit=50),
+                    "alerts": [a.to_dict() for a in ctx.alerts.list(device_id=device_id, limit=25)],
+                    "findings": ctx.cve_repo.for_device(device_id),
+                    "credentials": ctx.cve_repo.credentials_for_device(device_id),
+                    "model": next(
+                        (m for m in ctx.anomaly.summary() if m["device_id"] == device_id), None
+                    ),
+                    "traffic": _device_traffic(ctx, device_id, now),
+                },
+                g.mode,
+                _DEVICE_KEYS,
+            )
+        )
+
+    @post("/api/v1/devices/<device_id>/verify")
+    def verify_device(device_id: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            device = ctx.discovery.verify_device(device_id, trusted=bool(body.get("trusted", True)))
+        except KeyError:
+            return _error("not_found", "No such device", 404)
+        return _ok(
+            {"ok": True, "device": _filter_for_mode(device.to_dict(), g.mode, _DEVICE_KEYS)}
+        )
+
+    @get("/api/v1/devices/queue")
+    def verification_queue():
+        return _ok(
+            _filter_for_mode(
+                ctx.discovery.verification_queue(ctx.clock.now()), g.mode, _DEVICE_KEYS
+            )
+        )
+
+    # --------------------------------------------------------------- alerts
+    @get("/api/v1/alerts")
+    def alerts():
+        limit = min(int(request.args.get("limit", 50)), 500)
+        severity = request.args.get("severity")
+        payload = [a.to_dict() for a in ctx.alerts.list(limit=limit, severity=severity)]
+        return _ok(_filter_for_mode(payload, g.mode))
+
+    @post("/api/v1/alerts/<alert_id>/acknowledge")
+    def acknowledge(alert_id: str):
+        if ctx.alerts.get(alert_id) is None:
+            return _error("not_found", "No such alert", 404)
+        ctx.alerts.acknowledge(alert_id, bool((request.get_json(silent=True) or {}).get("value", True)))
+        return _ok({"ok": True})
+
+    @get("/api/v1/alerts/summary")
+    def alert_summary():
+        now = ctx.clock.now()
+        return _ok(
+            {
+                "last_24h": ctx.alerts.counts_by_severity(now - 86400),
+                "last_7d": ctx.alerts.counts_by_severity(now - 7 * 86400),
+                "pending_translation": len(ctx.alerts.pending_translation(50)),
+            }
+        )
+
+    # --------------------------------------------------------------- remediation
+    @get("/api/v1/remediation/actions")
+    def remediation_actions():
+        return _ok(ctx.remediation.describe_availability())
+
+    @get("/api/v1/remediation/pending")
+    def remediation_pending():
+        return _ok([a.to_dict() for a in ctx.remediation.pending_actions()])
+
+    @post("/api/v1/remediation/request")
+    @limit(LIMIT_REMEDIATION)
+    def remediation_request():
+        body = request.get_json(silent=True) or {}
+        try:
+            action = ctx.remediation.request(
+                action=str(body.get("action", "")),
+                target=str(body.get("target", "")),
+                actor=g.session.username,
+                device_id=body.get("device_id"),
+                alert_id=body.get("alert_id"),
+                params=body.get("params") or {},
+            )
+        except (InvalidTarget, RemediationError) as exc:
+            return _error("invalid_target", str(exc), 400)
+        # The token is returned once, to this authenticated caller only.
+        return _ok(
+            {
+                "action_id": action.action_id,
+                "confirm_token": action.confirm_token,
+                "expires_in_s": ctx.remediation.pending_ttl_s,
+                "action": action.action,
+                "target": action.target,
+                "warning": "The action is not applied until it is confirmed.",
+            },
+            201,
+        )
+
+    @post("/api/v1/remediation/confirm")
+    @limit(LIMIT_REMEDIATION)
+    def remediation_confirm():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = ctx.remediation.confirm(
+                str(body.get("action_id", "")),
+                str(body.get("confirm_token", "")),
+                actor=g.session.username,
+            )
+        except ConfirmationRequired as exc:
+            return _error("confirmation_required", str(exc), 409)
+        except RemediationError as exc:
+            return _error("remediation_failed", str(exc), 400)
+        return _ok(result)
+
+    @post("/api/v1/remediation/rollback")
+    @limit(LIMIT_REMEDIATION)
+    def remediation_rollback():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = ctx.remediation.rollback(str(body.get("action_id", "")), actor=g.session.username)
+        except ConfirmationRequired as exc:
+            return _error("confirmation_required", str(exc), 409)
+        return _ok(result)
+
+    @get("/api/v1/remediation/history")
+    def remediation_history():
+        return _ok(ctx.remediation.history(limit=int(request.args.get("limit", 100))))
+
+    @get("/api/v1/remediation/audit-verify")
+    def remediation_audit():
+        return _ok(ctx.remediation.verify_audit())
+
+    # --------------------------------------------------------------- onboarding
+    @get("/api/v1/onboarding/state")
+    def onboarding_state():
+        state = ctx.settings_repo.get("onboarding", {"consent": False, "completed": False})
+        if g.session is None:
+            # Pre-login callers get only what the wizard needs to render. Topology
+            # warnings and step lists stay behind authentication.
+            return _ok(
+                {
+                    "consent": bool(state.get("consent")),
+                    "completed": bool(state.get("completed")),
+                    "requires_consent": True,
+                    "consent_text": (
+                        "I confirm that I own or administer this network, and that I have the "
+                        "authority to monitor the devices connected to it."
+                    ),
+                }
+            )
+        return _ok(
+            {
+                **state,
+                "requires_consent": True,
+                "consent_text": (
+                    "I confirm that I own or administer this network, and that I have the "
+                    "authority to monitor the devices connected to it. I understand SentryPi "
+                    "records network metadata from devices on this network."
+                ),
+                "steps": ["consent", "account", "network", "review"],
+                "topology": ctx.settings.topology,
+                "warnings": _onboarding_warnings(ctx),
+            }
+        )
+
+    @post("/api/v1/onboarding/consent")
+    def onboarding_consent():
+        body = request.get_json(silent=True) or {}
+        if not body.get("accepted"):
+            # FR-29 / T-OB-01: monitoring never starts without this.
+            return _error("consent_required", "Ownership consent is required to monitor a network", 403)
+        state = ctx.settings_repo.get("onboarding", {})
+        state.update({"consent": True, "consent_at": ctx.clock.now(), "consent_by": g.session.username})
+        ctx.settings_repo.set("onboarding", state)
+        return _ok({"ok": True, "state": state})
+
+    @post("/api/v1/onboarding/complete")
+    def onboarding_complete():
+        state = ctx.settings_repo.get("onboarding", {})
+        if not state.get("consent"):
+            return _error("consent_required", "Consent must be recorded first", 403)
+        body = request.get_json(silent=True) or {}
+        mode = str(body.get("mode", "layman"))
+        auth.set_mode(g.session, mode)
+        state.update({"completed": True, "completed_at": ctx.clock.now(), "default_mode": mode})
+        ctx.settings_repo.set("onboarding", state)
+        return _ok({"ok": True, "state": state, "mode": mode})
+
+    # --------------------------------------------------------------- misc ops
+    @get("/api/v1/bridge")
+    def bridge_status():
+        return _ok(ctx.bridge.status())
+
+    @post("/api/v1/bridge/activate")
+    def bridge_activate():
+        report = ctx.bridge.activate()
+        return _ok(report.to_dict())
+
+    @post("/api/v1/bridge/deactivate")
+    def bridge_deactivate():
+        ctx.bridge.deactivate()
+        return _ok({"ok": True, "state": ctx.bridge.state.value})
+
+    @get("/api/v1/feeds")
+    def feeds():
+        return _ok(ctx.feeds.summary())
+
+    @post("/api/v1/feeds/refresh")
+    def feeds_refresh():
+        reports = [r.to_dict() for r in ctx.feeds.refresh_due(ctx.clock.now())]
+        ctx.rules.blocklists.update(ctx.feeds.for_rules())
+        return _ok({"refreshed": reports, "loaded": ctx.rules.available_blocklists()})
+
+    @post("/api/v1/scan/run")
+    @limit(LIMIT_REMEDIATION)
+    def scan_run():
+        body = request.get_json(silent=True) or {}
+        targets = [ctx.devices.get(body["device_id"])] if body.get("device_id") else ctx.devices.list()
+        reports = []
+        for device in targets:
+            if device is None:
+                continue
+            report = ctx.scanner.scan_device(device, now=ctx.clock.now())
+            for detection in ctx.scanner.detections_for(report, device, now=ctx.clock.now()):
+                ctx.pipeline.submit(detection, now=ctx.clock.now())
+            reports.append(
+                {
+                    "device_id": report.device_id,
+                    "scanned": report.scanned,
+                    "skipped_reason": report.skipped_reason,
+                    "ports": report.ports,
+                    "findings": [f.to_dict() for f in report.findings],
+                    "duration_s": report.duration_s,
+                }
+            )
+        return _ok({"reports": reports, "cve": ctx.scanner.cve.stats()})
+
+    @get("/api/v1/geoip/<ip>")
+    def geoip(ip: str):
+        return _ok(ctx.geoip.lookup(ip))
+
+    @get("/api/v1/ota/history")
+    def ota_history():
+        return _ok(ctx.ota_repo.history())
+
+    @post("/api/v1/settings/mode")
+    def set_mode():
+        mode = str((request.get_json(silent=True) or {}).get("mode", ""))
+        try:
+            applied = auth.set_mode(g.session, mode)
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        return _ok({"mode": applied, "applies_to": "this session"})
+
+    @post("/api/v1/settings/llm")
+    def set_llm():
+        body = request.get_json(silent=True) or {}
+        ctx.llm.set_enabled(bool(body.get("enabled", True)))
+        return _ok({"enabled": ctx.llm.enabled, "note": "templates are always available"})
+
+    @get("/api/v1/diagnostics")
+    def diagnostics():
+        return _ok(_diagnostics(ctx))
+
+    flask_app.register_blueprint(bp)
+
+
+# ---------------------------------------------------------------------------
+def _device_traffic(ctx: Any, device_id: str, now: float, hours: int = 24) -> dict[str, Any]:
+    """Bucketed traffic for the dashboard chart."""
+    snapshots = ctx.metrics.all_snapshots(device_id, limit=2000)
+    buckets: dict[int, dict[str, float]] = {}
+    for snap in snapshots:
+        bucket = int(snap.ts // 3600) * 3600
+        entry = buckets.setdefault(bucket, {"bytes_out": 0.0, "bytes_in": 0.0, "dns_queries": 0.0})
+        entry["bytes_out"] += snap.bytes_out
+        entry["bytes_in"] += snap.bytes_in
+        entry["dns_queries"] += snap.dns_queries
+    series = [
+        {"ts": ts, **values}
+        for ts, values in sorted(buckets.items())
+        if ts >= now - hours * 3600
+    ]
+    return {"series": series, "contaminated_pct": round(ctx.metrics.contaminated_fraction(device_id) * 100, 2)}
+
+
+def _onboarding_warnings(ctx: Any) -> list[dict[str, str]]:
+    """OQ-01/OQ-02/OQ-04 surfaced in the UI instead of only in the report."""
+    warnings = []
+    if ctx.settings.topology == "behind_router":
+        warnings.append(
+            {
+                "id": "OQ-01",
+                "level": "warning",
+                "title": "Placement limits per-device attribution",
+                "detail": (
+                    "Between the modem and the router, the appliance sees one NAT'd address "
+                    "for every device. Per-device rules and behaviour learning need the "
+                    "appliance downstream of the router, or the router in bridge/AP mode."
+                ),
+            }
+        )
+    warnings.append(
+        {
+            "id": "OQ-02",
+            "level": "info",
+            "title": "A powered-off appliance is not bypassed",
+            "detail": (
+                "If the appliance loses power, traffic does not flow through it. Keep a "
+                "way to reconnect the router directly until a hardware bypass is fitted."
+            ),
+        }
+    )
+    if ctx.hal.mode != "real":
+        warnings.append(
+            {
+                "id": "SIM",
+                "level": "info",
+                "title": f"Running in {ctx.hal.mode} mode",
+                "detail": "Bridge, capture and firewall effects are simulated on this machine.",
+            }
+        )
+    return warnings
+
+
+def _diagnostics(ctx: Any) -> dict[str, Any]:
+    """``python -m sentrypi.diag`` in JSON form (file 04 §6 step 5)."""
+    import platform
+    import sys
+
+    counts = ctx.db.table_counts()
+    return {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "settings": {
+            "env": ctx.settings.env,
+            "hal": ctx.hal.mode,
+            "topology": ctx.settings.topology,
+            "cache": ctx.cache.backend_name(),
+            "llm_mode": ctx.settings.llm_mode,
+        },
+        "storage": {
+            "db_path": str(ctx.settings.db_path),
+            "schema_version": ctx.schema_version,
+            "journal_mode": ctx.db.journal_mode(),
+            "integrity_ok": ctx.db.integrity_check(),
+            "counts": counts,
+        },
+        "detection": {
+            "rules": len(ctx.rules.specs),
+            "rules_inert": ctx.rules.skipped,
+            "blocklists": ctx.rules.available_blocklists(),
+            "observations_by_kind": ctx.aggregator.counters(),
+        },
+        "anomaly": ctx.anomaly.summary(),
+        "audit_chain": ctx.remediation.verify_audit(),
+        "llm": ctx.llm.report(),
+        "privacy": ctx.geoip.privacy_report(),
+    }

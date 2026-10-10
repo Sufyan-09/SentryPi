@@ -1,0 +1,41 @@
+# MITRE ATT&CK mapping for SentryPi alerts (M09 / FR-25 / T-MT-01)
+#
+# Scope note (OQ-10): the FYP report cites T0814/T0830/T0839/T0843/T0871/T0885 as
+# "ATT&CK for ICS/IoT". Those IDs belong to the ICS matrix; there is no separate
+# "ATT&CK for IoT" or "Hardware" matrix at attack.mitre.org. We keep the report's
+# IDs because they are valid ICS techniques, and resolve tactic names from the ICS
+# tactic vocabulary so the UI never shows a technique without a tactic.
+#
+# Sentinel: rules with no honest mapping use the empty list, and the UI shows
+# "No published technique" rather than inventing one (T-MT-01 expects exactly that).
+
+techniques:
+  T0814: { name: "Denial of Service", tactic: "Impact" }
+  T0830: { name: "Adversary-in-the-Middle", tactic: "Collection" }
+  T0839: { name: "Module Firmware", tactic: "Persistence" }
+  T0840: { name: "Network Connection Enumeration", tactic: "Discovery" }
+  T0843: { name: "Program Download", tactic: "Lateral Movement" }
+  T0846: { name: "Remote System Discovery", tactic: "Discovery" }
+  T0869: { name: "Standard Application Layer Protocol", tactic: "Command and Control" }
+  T0884: { name: "Connection Proxy", tactic: "Command and Control" }
+  T0885: { name: "Commonly Used Port", tactic: "Command and Control" }
+  T1041: { name: "Exfiltration Over C2 Channel", tactic: "Exfiltration" }
+  T0871: { name: "Execution through API", tactic: "Execution" }
+
+# Suricata alert categories -> techniques. Applied before the default.
+suricata_category_map:
+  "A Network Trojan was detected": [T0869, T0885]
+  "Attempted Administrator Privilege Gain": [T0871]
+  "Attempted User Privilege Gain": [T0871]
+  "Potentially Bad Traffic": [T0885]
+  "Detection of a Network Scan": [T0840]
+  "Misc activity": []
+
+# Signals that are genuinely not a technique (availability/health, onboarding).
+non_technique_signals:
+  - SR-16
+  - HEALTH-*
+  - OTA-*
+  - ONBOARD-*
+
+default: []

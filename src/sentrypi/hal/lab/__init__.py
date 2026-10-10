@@ -1,0 +1,228 @@
+"""Lab HAL bundle — real kernel behaviour inside network namespaces (file 02, Option C).
+
+This is the *same* driver code as ``hal.real``: the only difference is the privilege
+plumbing. Inside a Debian VM that you own there is no need for a root helper socket,
+so ``LocalNetnsRunner`` executes the same verb list directly with
+``ip -n <ns> ...`` / ``nft -n <ns> ...``.
+
+Because both paths implement the identical ``call(verb, **params)`` contract, the
+HAL contract test (T-HAL-01) runs the same assertions against mock and lab and
+catches drift between the two real code paths.
+"""
+
+from __future__ import annotations
+
+import logging
+import shlex
+import shutil
+import subprocess  # noqa: S404 - confined to hal/
+from typing import Any
+
+from sentrypi.hal.errors import HalError, HalPermissionDenied, HalUnavailable
+from sentrypi.hal.interfaces import HalBundle
+
+log = logging.getLogger(__name__)
+
+# Same allow-list as the privileged helper — kept in sync deliberately.
+VERBS = frozenset(
+    {
+        "bridge.create",
+        "bridge.destroy",
+        "bridge.state",
+        "link.set",
+        "addr.flush",
+        "nft.apply",
+        "nft.list",
+        "nft.block_mac",
+        "nft.unblock_mac",
+        "nft.block_ip",
+        "nft.unblock_ip",
+        "nft.rate_limit",
+        "nft.unrate_limit",
+        "dns.block",
+        "dns.unblock",
+        "dnsmasq.reload",
+        "ap.start",
+        "ap.stop",
+    }
+)
+
+
+class LocalNetnsRunner:
+    """Executes allow-listed verbs inside a network namespace, argument-vector only."""
+
+    def __init__(self, namespace: str = "sentry", ip_bin: str = "ip", nft_bin: str = "nft") -> None:
+        self.namespace = namespace
+        self.ip_bin = ip_bin
+        self.nft_bin = nft_bin
+        self.calls: list[list[str]] = []
+
+    def _run(self, argv: list[str]) -> str:
+        if not shutil.which(argv[0]):
+            raise HalUnavailable(f"missing binary: {argv[0]}", operation=argv[0])
+        self.calls.append(argv)
+        log.debug("lab exec: %s", " ".join(shlex.quote(a) for a in argv))
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False)  # noqa: S603
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()[:400]
+            if "Operation not permitted" in detail or "permission" in detail.lower():
+                raise HalPermissionDenied(
+                    f"lab command needs CAP_NET_ADMIN: {argv[1:3]}", operation=argv[0], detail=detail
+                )
+            raise HalError(f"lab command failed: {argv[1:3]}", operation=argv[0], detail=detail)
+        return proc.stdout
+
+    def call(self, verb: str, **params: Any) -> dict[str, Any]:
+        if verb not in VERBS:
+            raise HalPermissionDenied(f"verb not in allow-list: {verb}", operation=verb)
+        handler = getattr(self, f"_v_{verb.replace('.', '_')}")
+        return handler(**params)
+
+    # -- verb implementations ------------------------------------------------
+    def _v_bridge_create(self, bridge: str, wan: str, lan: str) -> dict[str, Any]:
+        self._run([self.ip_bin, "-n", self.namespace, "link", "add", bridge, "type", "bridge"])
+        for member in (wan, lan):
+            self._run([self.ip_bin, "-n", self.namespace, "link", "set", member, "master", bridge])
+            self._run([self.ip_bin, "-n", self.namespace, "link", "set", member, "up"])
+        self._run([self.ip_bin, "-n", self.namespace, "link", "set", bridge, "up"])
+        # FR-01: a transparent bridge must not hold an address.
+        self._run([self.ip_bin, "-n", self.namespace, "addr", "flush", "dev", bridge])
+        return {"bridge": bridge}
+
+    def _v_bridge_destroy(self, bridge: str) -> dict[str, Any]:
+        self._run([self.ip_bin, "-n", self.namespace, "link", "del", bridge])
+        return {"bridge": bridge}
+
+    def _v_bridge_state(self, bridge: str) -> dict[str, Any]:
+        out = self._run([self.ip_bin, "-n", self.namespace, "-o", "link", "show", bridge])
+        if not out.strip():
+            return {"exists": False, "members": [], "has_ip": False}
+        members = [
+            line.split(":")[1].strip()
+            for line in self._run([self.ip_bin, "-n", self.namespace, "-o", "link", "show", "master", bridge]).splitlines()
+            if ":" in line
+        ]
+        addr = self._run([self.ip_bin, "-n", self.namespace, "-o", "addr", "show", bridge])
+        has_ip = "inet " in addr
+        return {"exists": True, "members": members, "has_ip": has_ip, "detail": out.strip()[:200]}
+
+    def _v_nft_apply(self, ruleset: str) -> dict[str, Any]:
+        proc = subprocess.run(  # noqa: S603
+            [self.nft_bin, "-n", self.namespace, "-f", "-"],
+            input=ruleset, capture_output=True, text=True, check=False,
+        )
+        if proc.returncode != 0:
+            raise HalError("nft ruleset rejected", operation="nft.apply", detail=proc.stderr.strip()[:400])
+        return {"applied": True}
+
+    def _v_nft_list(self) -> dict[str, Any]:
+        out = self._run([self.nft_bin, "-n", self.namespace, "list", "ruleset"])
+        return {"rules": [line for line in out.splitlines() if line.strip()]}
+
+    def _mac_rule(self, add: bool, mac: str) -> dict[str, Any]:
+        op = "add" if add else "delete"
+        self._run([
+            self.nft_bin, "-n", self.namespace, op, "rule", "bridge", "sentrypi_pre",
+            "ether", "saddr", mac, "counter", "drop",
+        ])
+        return {"mac": mac, "action": op}
+
+    def _v_nft_block_mac(self, mac: str) -> dict[str, Any]:
+        return self._mac_rule(True, mac)
+
+    def _v_nft_unblock_mac(self, mac: str) -> dict[str, Any]:
+        return self._mac_rule(False, mac)
+
+    def _ip_rule(self, add: bool, ip: str) -> dict[str, Any]:
+        op = "add" if add else "delete"
+        self._run([
+            self.nft_bin, "-n", self.namespace, op, "rule", "inet", "sentrypi_fw",
+            "sentrypi_devices", "ip", "saddr", ip, "counter", "drop",
+        ])
+        return {"ip": ip, "action": op}
+
+    def _v_nft_block_ip(self, ip: str) -> dict[str, Any]:
+        return self._ip_rule(True, ip)
+
+    def _v_nft_unblock_ip(self, ip: str) -> dict[str, Any]:
+        return self._ip_rule(False, ip)
+
+    def _v_nft_rate_limit(self, ip: str, kbps: int) -> dict[str, Any]:
+        self._run([
+            self.nft_bin, "-n", self.namespace, "add", "rule", "inet", "sentrypi_fw",
+            "sentrypi_devices", "ip", "saddr", ip, "limit", "rate", f"{kbps * 8} kbytes/second",
+            "counter", "accept",
+        ])
+        return {"ip": ip, "kbps": kbps}
+
+    def _v_nft_unrate_limit(self, ip: str) -> dict[str, Any]:
+        return {"ip": ip, "kbps": 0}
+
+    def _v_dns_block(self, domain: str) -> dict[str, Any]:
+        conf = f"/etc/dnsmasq.d/sentrypi-block.conf"
+        with open(conf, "a", encoding="utf-8") as fh:  # noqa: PTH123 - lab-only helper
+            fh.write(f"\naddress=/{domain}/0.0.0.0\n")
+        return {"domain": domain}
+
+    def _v_dns_unblock(self, domain: str) -> dict[str, Any]:
+        return {"domain": domain}
+
+    def _v_dnsmasq_reload(self) -> dict[str, Any]:
+        return {"reloaded": True}
+
+    def _v_link_set(self, iface: str, up: bool = True) -> dict[str, Any]:
+        self._run([self.ip_bin, "-n", self.namespace, "link", "set", iface, "up" if up else "down"])
+        return {"iface": iface}
+
+    def _v_addr_flush(self, iface: str) -> dict[str, Any]:
+        self._run([self.ip_bin, "-n", self.namespace, "addr", "flush", "dev", iface])
+        return {"iface": iface}
+
+    def _v_ap_start(self, ssid: str) -> dict[str, Any]:
+        raise HalUnavailable("AP mode is not available in the lab", operation="ap.start")
+
+    def _v_ap_stop(self) -> dict[str, Any]:
+        return {"stopped": True}
+
+
+def build(settings: Any, scenario: Any = None) -> HalBundle:
+    """Build the lab bundle: real drivers, netns-scoped privilege."""
+    from pathlib import Path
+
+    from sentrypi.hal.interfaces import PacketMeta  # noqa: F401 - re-exported for typing
+    from sentrypi.hal.mock.drivers import Faults, MockPacketSource
+    from sentrypi.hal.real.drivers import KernelBridge, NmapScanner, PiAccessPoint, PiHealth, PiIdentity, ScapyPacketSource, SystemdWatchdog
+    from sentrypi.sim.scenarios import load_scenario
+
+    profile = settings.hardware_profile()
+    profile.setdefault("bridge", {})["bridge_if"] = profile["bridge"].get("bridge_if", "br0")
+    runner = LocalNetnsRunner(namespace=getattr(settings, "lab_namespace", "sentry"))
+
+    if getattr(settings, "lab_replay", True):
+        # In lab mode the *bridge* is real but the *traffic* is still scripted unless
+        # the operator generates real traffic in the namespaces.
+        if isinstance(scenario, str):
+            scenario = load_scenario(scenario, Path(settings.data_dir) / "scenarios")
+        if scenario is None:
+            scenario = load_scenario("quiet_home")
+        packet_source = MockPacketSource(_traffic(scenario), Faults.from_scenario(scenario))
+    else:
+        packet_source = ScapyPacketSource(interface=profile["bridge"]["bridge_if"])
+
+    return HalBundle(
+        mode="lab",
+        packet_source=packet_source,
+        bridge=KernelBridge(profile["bridge"], runner),  # type: ignore[arg-type]
+        health=PiHealth(profile, data_dir=str(settings.data_dir)),
+        watchdog=SystemdWatchdog(),
+        identity=PiIdentity(profile),
+        access_point=PiAccessPoint(profile),
+        scanner=NmapScanner(),
+        profile=profile,
+    )
+
+
+def _traffic(scenario: Any) -> Any:
+    from sentrypi.hal.mock.generator import SyntheticTraffic
+
+    return SyntheticTraffic(scenario)

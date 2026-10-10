@@ -1,0 +1,330 @@
+# SentryPi static rule set (M07 / FR-12)
+#
+# 21 always-active rules. Every rule is data, so the engine never needs editing
+# to tune a threshold. `type` decides how the engine evaluates the rule:
+#
+#   metric   -> reduce(metric over window) COMPARATOR threshold
+#   event    -> count(observations matching `match` over window) COMPARATOR threshold
+#   baseline -> latest metric COMPARATOR multiplier * median(metric over baseline_window_s)
+#   time_box -> a metric/event rule that only evaluates inside `hours` (local time)
+#
+# `scope`: device | global.     `requires`: runtime data sets (M15) that must be
+# loaded for the rule to evaluate at all — an unloaded blocklist yields SKIPPED,
+# never a silent "no alert".
+#
+# Severities: info | low | medium | high | critical
+version: 1
+
+rules:
+  # ---- Rule 1: large outbound transfer (report §9.2, 500 MB/h -> High) ----
+  - id: SR-01
+    name: outbound_volume_high
+    description: A device sent more than 500 MB out in one hour.
+    type: metric
+    metric: bytes_out
+    reduce: sum
+    window_s: 3600
+    comparator: ">"
+    threshold: 524288000
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T1041, T0885]
+
+  # ---- Rule 2: large inbound transfer ----
+  - id: SR-02
+    name: inbound_volume_high
+    description: A device received more than 2 GB in one hour.
+    type: metric
+    metric: bytes_in
+    reduce: sum
+    window_s: 3600
+    comparator: ">"
+    threshold: 2147483648
+    severity: medium
+    scope: device
+    cooldown_s: 3600
+    mitre: [T0814]
+
+  # ---- Rule 3: sudden spike versus the device's own normal ----
+  - id: SR-03
+    name: outbound_spike_vs_baseline
+    description: A device sent more than 10x its normal amount of traffic.
+    type: baseline
+    metric: bytes_out
+    window_s: 3600
+    baseline_window_s: 604800
+    comparator: ">"
+    multiplier: 10
+    min_baseline_samples: 24
+    severity: medium
+    scope: device
+    cooldown_s: 1800
+    mitre: [T1041]
+
+  # ---- Rule 4: contact to a command-and-control style port ----
+  - id: SR-04
+    name: sensitive_port_contact
+    description: A device contacted a port commonly used by remote-control malware.
+    type: event
+    match: { kind: port_contact, dport_in: [23, 4444, 6667, 31337] }
+    window_s: 300
+    comparator: ">"
+    threshold: 0
+    severity: critical
+    scope: device
+    cooldown_s: 900
+    mitre: [T0839, T0843, T0885]
+
+  # ---- Rule 5: a device appeared after the grace period ----
+  - id: SR-05
+    name: new_device_post_grace
+    description: A device that was never reviewed joined the network.
+    type: event
+    match: { kind: device_new }
+    window_s: 60
+    comparator: ">"
+    threshold: 0
+    severity: medium
+    scope: device
+    cooldown_s: 600
+    mitre: [T0830]
+
+  # ---- Rule 6: contact with a known Tor exit node (needs M15) ----
+  - id: SR-06
+    name: tor_exit_contact
+    description: A device made contact with a known Tor exit node.
+    type: event
+    match: { kind: external_contact, dst_ip_in: $tor_exit }
+    window_s: 3600
+    comparator: ">"
+    threshold: 0
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    requires: [tor_exit]
+    mitre: [T0885, T0869]
+
+  # ---- Rule 7: contact with a blocklisted host (needs M15) ----
+  - id: SR-07
+    name: blocklisted_host_contact
+    description: A device made contact with a host on the malicious-address list.
+    type: event
+    match: { kind: external_contact, dst_ip_in: $firehol_level1 }
+    window_s: 3600
+    comparator: ">"
+    threshold: 0
+    severity: critical
+    scope: device
+    cooldown_s: 900
+    requires: [firehol_level1]
+    mitre: [T0885, T0869, T0839]
+
+  # ---- Rule 8: an unverified device talking to the outside world ----
+  - id: SR-08
+    name: unverified_device_external
+    description: An unverified device opened a lot of outside connections.
+    type: event
+    match: { kind: external_contact, device_trust_in: [unknown, new] }
+    window_s: 3600
+    comparator: ">"
+    threshold: 50
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0830, T0885]
+
+  # ---- Rule 9: outbound port scan ----
+  - id: SR-09
+    name: outbound_port_scan
+    description: A device scanned many addresses and ports in a short time.
+    type: event
+    match: { kind: port_contact }
+    window_s: 300
+    comparator: ">"
+    threshold: 100
+    distinct_field: dst_ip
+    distinct_threshold: 20
+    severity: critical
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0843, T0840]
+
+  # ---- Rule 10: excessive DNS lookups ----
+  - id: SR-10
+    name: dns_query_volume_high
+    description: A device asked the network to look up an unusual number of names.
+    type: metric
+    metric: dns_queries
+    reduce: sum
+    window_s: 3600
+    comparator: ">"
+    threshold: 2000
+    severity: medium
+    scope: device
+    cooldown_s: 3600
+    mitre: [T0839]
+
+  # ---- Rule 11: DNS tunnelling shape (long / high-entropy labels) ----
+  - id: SR-11
+    name: dns_tunnel_shape
+    description: Repeated very long or random-looking domain names, a data-smuggling pattern.
+    type: event
+    match: { kind: dns_query, min_label_len: 50 }
+    window_s: 600
+    comparator: ">"
+    threshold: 5
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0885, T0884]
+
+  # ---- Rule 12: connection fan-out (report §9.2, >500/h -> Critical) ----
+  - id: SR-12
+    name: contact_fanout
+    description: A device contacted more than 500 different outside addresses in an hour.
+    type: metric
+    metric: distinct_contacts
+    reduce: sum
+    window_s: 3600
+    comparator: ">"
+    threshold: 500
+    severity: critical
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0885, T0843]
+
+  # ---- Rule 13: inbound scan against one of our devices ----
+  - id: SR-13
+    name: inbound_port_scan
+    description: Something outside the network probed a device across many ports.
+    type: event
+    match: { kind: inbound_probe }
+    window_s: 60
+    comparator: ">"
+    threshold: 20
+    severity: high
+    scope: device
+    cooldown_s: 900
+    mitre: [T0840, T0843]
+
+  # ---- Rule 14: cleartext credentials protocol ----
+  - id: SR-14
+    name: cleartext_protocol
+    description: A device used a protocol that sends passwords without encryption.
+    type: event
+    match: { kind: port_contact, dport_in: [21, 23, 80, 8080] }
+    window_s: 3600
+    comparator: ">"
+    threshold: 0
+    severity: medium
+    scope: device
+    cooldown_s: 3600
+    mitre: [T0839, T0869]
+
+  # ---- Rule 15: DNS lookup of a blocklisted domain (needs M15) ----
+  - id: SR-15
+    name: blocklisted_domain_dns
+    description: A device tried to resolve a domain on the advertising-and-threat list.
+    type: event
+    match: { kind: dns_query, dns_name_in: $domain_blocklist }
+    window_s: 3600
+    comparator: ">"
+    threshold: 0
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    requires: [domain_blocklist]
+    mitre: [T0869, T0885]
+
+  # ---- Rule 16: a verified device fell completely silent ----
+  - id: SR-16
+    name: device_goes_silent
+    description: A device that normally reports in has sent nothing for a day.
+    type: event
+    match: { kind: device_silent }
+    window_s: 86400
+    comparator: ">"
+    threshold: 0
+    severity: low
+    scope: device
+    cooldown_s: 86400
+    mitre: []
+
+  # ---- Rule 17: unusual overnight transfer ----
+  - id: SR-17
+    name: overnight_bulk_transfer
+    description: A device sent a large amount of data in the middle of the night.
+    type: time_box
+    inner_type: metric
+    hours: [1, 2, 3, 4]
+    metric: bytes_out
+    reduce: sum
+    window_s: 3600
+    comparator: ">"
+    threshold: 104857600
+    severity: medium
+    scope: device
+    cooldown_s: 3600
+    mitre: [T1041]
+
+  # ---- Rule 18: repeated refused connections ----
+  - id: SR-18
+    name: repeated_failed_connections
+    description: A device repeatedly tried connections that were refused.
+    type: event
+    match: { kind: connection_refused }
+    window_s: 600
+    comparator: ">"
+    threshold: 50
+    severity: medium
+    scope: device
+    cooldown_s: 900
+    mitre: [T0814]
+
+  # ---- Rule 19: connection rate far above normal (time/baseline based) ----
+  - id: SR-19
+    name: connection_rate_high
+    description: A device opened new connections far faster than it normally does.
+    type: baseline
+    metric: connections
+    window_s: 300
+    baseline_window_s: 604800
+    comparator: ">"
+    multiplier: 3
+    min_baseline_samples: 24
+    min_absolute: 60
+    severity: medium
+    scope: device
+    cooldown_s: 900
+    mitre: [T0885]
+
+  # ---- Rule 20: address-identity conflict (ARP spoofing shape) ----
+  - id: SR-20
+    name: arp_identity_conflict
+    description: Two different machines claimed the same network address.
+    type: event
+    match: { kind: arp_conflict }
+    window_s: 300
+    comparator: ">"
+    threshold: 0
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0830, T0885]
+
+  # ---- Rule 21: a new device joined overnight (report §9.2 -> Medium) ----
+  - id: SR-21
+    name: new_device_overnight
+    description: A new device joined the network between midnight and 5 AM.
+    type: time_box
+    inner_type: event
+    hours: [0, 1, 2, 3, 4]
+    match: { kind: device_new }
+    window_s: 60
+    comparator: ">"
+    threshold: 0
+    severity: medium
+    scope: device
+    cooldown_s: 600
+    mitre: [T0830]

@@ -1,0 +1,129 @@
+/* SentryPi — Neural Midnight design tokens (UI-P01 §5).
+ *
+ * The single source of truth for colour, type, spacing, radius, elevation,
+ * motion and layout. Every other stylesheet references these; no other file
+ * may contain a literal colour.
+ *
+ * Contrast figures below are measured against the surface named in the comment
+ * (WCAG 2.x relative luminance). See docs/ui/contrast-report.md.
+ *
+ * Fonts: configured for Inter / Space Grotesk / IBM Plex Mono, SELF-HOSTED.
+ * The appliance must work offline (NFR-01), so there is deliberately no
+ * @font-face yet — the woff2 files are not in the repo. Until they are placed
+ * at src/sentrypi/web/static/fonts/ (see docs/ui/DESIGN_SYSTEM.md), browsers
+ * fall back to the system stack below. No network request is ever made.
+ */
+
+:root {
+  /* ── surfaces ───────────────────────────────────────────────── */
+  --bg-void: #080D19;       /* page background */
+  --bg-navy: #0D1524;       /* sidebar / secondary regions */
+  --bg-panel: #101A2B;      /* cards, panels */
+  --bg-elevated: #172338;   /* drawers, modals, hovered rows, popovers */
+
+  /* ── text ───────────────────────────────────────────────────── */
+  --text-primary: #F2F6FF;    /* 17.9:1 on void · 16.1:1 on panel · 14.5:1 on elevated */
+  --text-supporting: #A6B4C9; /* 9.2:1 · 8.3:1 · 7.5:1 */
+  --text-tertiary: #8A98B0;   /* 6.0:1 on panel · 5.4:1 on elevated — timestamps, captions */
+
+  /* ── accents ────────────────────────────────────────────────── */
+  --accent-cyan: #48E6E8;     /* primary actions, links, focus ring ONLY */
+  --accent-violet: #9A82FF;   /* SentryPi's own intelligence: explanations, learning */
+  --on-accent: #080D19;       /* text on solid accent fills (12.7:1 on cyan) */
+
+  /* ── status (always paired with an icon AND a text label) ───── */
+  --status-ok: #62E6A7;
+  --status-warn: #FFC66D;
+  --status-crit: #FF6B81;
+  --status-info: #A6B4C9;
+
+  /* ── borders ────────────────────────────────────────────────── */
+  --border-subtle: #253249;   /* decorative dividers only: 1.35:1 on panel — NOT a control boundary */
+  --border-control: #66758F;  /* 3.74:1 on panel — inputs, secondary buttons, checkboxes */
+
+  /* ── spacing (4px base) ─────────────────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* ── radius ─────────────────────────────────────────────────── */
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-overlay: 16px;
+  --radius-pill: 999px;
+
+  /* ── elevation: overlays only ───────────────────────────────── */
+  --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  /* ── motion ─────────────────────────────────────────────────── */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-exit: 140ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* ── layout ─────────────────────────────────────────────────── */
+  --bp-sm: 480px;
+  --bp-md: 768px;
+  --bp-lg: 1024px;
+  --bp-xl: 1440px;
+  --z-sticky: 10;
+  --z-drawer: 30;
+  --z-modal: 40;
+  --z-toast: 50;
+
+  /* ── type ───────────────────────────────────────────────────── */
+  --font-body: "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+
+  /* ── extra palette entries (kept here so no other file needs a literal) */
+  --scrim: rgba(0, 0, 0, 0.6);
+  --map-glow-1: rgba(72, 230, 232, 0.10);
+  --map-glow-2: rgba(255, 107, 129, 0.10);
+  --map-marker-bg: rgba(72, 230, 232, 0.28);
+  --sev-critical-text: #FFB4B0;   /* 11.4:1 on the critical tint below */
+
+  /* ── backwards-compatible aliases ───────────────────────────
+   * The JavaScript and older rules spoke a shorter vocabulary
+   * (--bg, --fg, --accent, --sev-*). They resolve to the tokens
+   * above so nothing else needs a raw colour.
+   */
+  --bg: var(--bg-void);
+  --bg-2: var(--bg-navy);
+  --bg-3: var(--bg-panel);
+  --line: var(--border-subtle);
+  --fg: var(--text-primary);
+  --fg-dim: var(--text-supporting);
+  --accent: var(--accent-cyan);
+  --ok: var(--status-ok);
+  --shadow: var(--shadow-overlay);
+  --radius: var(--radius-card);
+
+  --sev-info: var(--status-info);
+  --sev-low: var(--accent-cyan);
+  --sev-medium: var(--status-warn);
+  --sev-high: var(--status-warn);
+  --sev-critical: var(--status-crit);
+}
+
+/* Density and target size switch on ONE attribute set by applyMode().
+ * The app already writes data-mode="layman"; "home" is accepted as an alias
+ * so either vocabulary works without touching the client.
+ */
+body[data-mode="home"],
+body[data-mode="layman"] {
+  --density-body: 1rem;
+  --density-gap: var(--space-6);
+  --target-min: 44px;
+}
+
+body[data-mode="pro"] {
+  --density-body: 0.875rem;
+  --density-gap: var(--space-3);
+  --target-min: 32px;
+}

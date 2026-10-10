@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>SentryPi — Home Network Security</title>
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/base.css">
+<link rel="stylesheet" href="/css/components.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 2l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V5z' fill='none' stroke='%2348E6E8' stroke-width='1.75'/><polyline points='8.5 12 11 14.5 15.5 9.5' fill='none' stroke='%2348E6E8' stroke-width='1.75'/></svg>">
+</head>
+<body>
+
+<!-- ───────────────────────── sign in ───────────────────────── -->
+<section id="login-view" class="centered" hidden>
+  <form id="login-form" class="card login-card">
+    <h1>SentryPi</h1>
+    <p class="muted">Home network security, running on your own hardware.</p>
+    <label>Username <input name="username" autocomplete="username" value="admin" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <label id="totp-row" hidden>Two-factor code <input name="totp" inputmode="numeric" autocomplete="one-time-code"></label>
+    <button class="primary" type="submit">Sign in</button>
+    <p id="login-error" class="error" role="alert" hidden></p>
+    <details>
+      <summary class="muted">Lost your two-factor device?</summary>
+      <p class="muted small">Enter your recovery key. It works once, then disables two-factor and forces a password reset.</p>
+      <div class="row">
+        <input name="recovery" placeholder="Recovery key">
+        <button type="button" id="recovery-btn">Use key</button>
+      </div>
+    </details>
+  </form>
+</section>
+
+<!-- ───────────────────── forced password change ───────────────────── -->
+<section id="password-view" class="centered" hidden>
+  <form id="password-form" class="card login-card">
+    <h2>Choose a new password</h2>
+    <p class="muted">The appliance ships with a one-time password. Replace it before going further.</p>
+    <label>Current password <input name="current" type="password" required></label>
+    <label>New password <input name="new" type="password" minlength="8" required></label>
+    <button class="primary" type="submit">Set password</button>
+    <p id="password-error" class="error" role="alert" hidden></p>
+  </form>
+</section>
+
+<!-- ───────────────────────── dashboard ───────────────────────── -->
+<div id="app" hidden>
+  <header>
+    <div class="brand">
+      <span class="shield"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg></span>
+      <strong>SentryPi</strong>
+      <span id="env-pill" class="pill">dev</span>
+      <span id="hal-pill" class="pill">mock</span>
+    </div>
+    <div id="vitals" class="vitals"></div>
+    <div class="actions">
+      <div class="mode-toggle" role="group" aria-label="Display mode">
+        <button data-mode="layman" class="active">Home</button>
+        <button data-mode="pro">Professional</button>
+      </div>
+      <button id="signout" class="ghost">Sign out</button>
+    </div>
+  </header>
+
+  <div id="consent-banner" class="banner warning" hidden></div>
+  <div id="warnings"></div>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-overview"/></svg> Overview</button>
+    <button class="tab" data-tab="devices" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-devices"/></svg> Devices</button>
+    <button class="tab" data-tab="audit" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-audit"/></svg> Activity log</button>
+    <button class="tab" data-tab="system" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-system"/></svg> System</button>
+  </nav>
+
+  <main>
+    <!-- overview -->
+    <section class="tab-panel active" data-panel="overview">
+      <div class="grid">
+        <div class="card col-span-2">
+          <div class="card-head">
+            <h2>Recent activity</h2>
+            <span id="stream-state" class="pill ok">live</span>
+          </div>
+          <ul id="alert-feed" class="feed" aria-live="polite"></ul>
+        </div>
+
+        <div class="card">
+          <h2>Last 24 hours</h2>
+          <div id="severity-counts" class="counts"></div>
+          <h3 class="mt">Devices</h3>
+          <div id="device-counts" class="counts"></div>
+        </div>
+
+        <div class="card">
+          <h2>Network map</h2>
+          <p class="muted small">Destinations contacted by devices on this network. Marker size follows data volume.</p>
+          <div id="map" class="map" role="img" aria-label="Outbound destinations"></div>
+        </div>
+
+        <div class="card col-span-2">
+          <h2>Waiting on you</h2>
+          <ul id="queue-feed" class="feed"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- devices -->
+    <section class="tab-panel" data-panel="devices">
+      <div id="device-grid" class="grid device-grid"></div>
+    </section>
+
+    <!-- audit -->
+    <section class="tab-panel" data-panel="audit">
+      <div class="card">
+        <div class="card-head">
+          <h2>Activity log</h2>
+          <span id="audit-integrity" class="pill"></span>
+        </div>
+        <p class="muted small">
+          Every action that changes the network is recorded here and cannot be edited or
+          deleted. The log is also chained so tampering is detectable.
+        </p>
+        <table class="table">
+          <thead><tr><th>When</th><th>Action</th><th>Target</th><th>By</th><th>Result</th></tr></thead>
+          <tbody id="audit-rows"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Pending confirmations</h2>
+        <ul id="pending-feed" class="feed"></ul>
+      </div>
+    </section>
+
+    <!-- system -->
+    <section class="tab-panel" data-panel="system">
+      <div class="grid">
+        <div class="card">
+          <h2>Appliance</h2>
+          <dl id="system-dl" class="kv"></dl>
+        </div>
+        <div class="card">
+          <h2>Rules</h2>
+          <p class="muted small">All rules run continuously. A rule marked "inert" is waiting for a data set.</p>
+          <ul id="rules-list" class="feed compact"></ul>
+        </div>
+        <div class="card">
+          <h2>Privacy</h2>
+          <dl id="privacy-dl" class="kv"></dl>
+        </div>
+        <div class="card">
+          <h2>Diagnostics</h2>
+          <pre id="diagnostics" class="pre"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <p class="footnote muted small">
+    SentryPi never blocks a device without a confirmation, never updates itself without
+    asking, and never sends your device addresses off this network.
+  </p>
+</div>
+
+<!-- ───────────────────────── drawers ───────────────────────── -->
+<div id="drawer-backdrop" class="backdrop" hidden></div>
+
+<aside id="device-drawer" class="drawer" aria-hidden="true" hidden>
+  <header class="drawer-head">
+    <h2 id="drawer-title">Device</h2>
+    <button class="ghost" data-close-drawer aria-label="Close"><svg class="icon" aria-hidden="true"><use href="/icons.svg#act-close"/></svg></button>
+  </header>
+  <div id="drawer-body" class="drawer-body"></div>
+</aside>
+
+<div id="modal" class="modal-backdrop" hidden>
+  <div class="card modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <h2 id="modal-title">Confirm</h2>
+    <div id="modal-body"></div>
+    <div class="row end">
+      <button class="ghost" id="modal-cancel">Cancel</button>
+      <button class="danger" id="modal-confirm">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,279 @@
+"""M14 — notifications (FR-23, FR-24).
+
+ntfy by default, WhatsApp opt-in with ntfy as the fallback. Three constraints shape
+this module, all of them from the report:
+
+* **Only HIGH and above is pushed.** Medium stays in the dashboard (FR-23). This is
+  enforced by the pipeline, and re-asserted here so a direct caller cannot spam a phone.
+* **The payload is data-minimised (NFR-02 / T-NT-02).** The notification carries the
+  plain-English summary and a category word. It never carries a MAC, an internal IP, a
+  rule id, or a CVE. That is also why the topic is ``sentrypi-<hash(serial)>`` and not
+  the serial: the topic is a public channel on ntfy.sh.
+* **A failed channel must not lose the alert.** WhatsApp falls back to ntfy; ntfy
+  failure is logged and counted, and the alert is already in the database either way.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import requests
+
+from sentrypi.core.ids import topic_hash
+from sentrypi.core.models import Alert, Severity
+
+log = logging.getLogger(__name__)
+
+CATEGORY_WORDS = {
+    "rules": "network activity",
+    "anomaly": "unusual behaviour",
+    "suricata": "intrusion signature",
+    "scan": "vulnerability finding",
+    "health": "appliance health",
+    "system": "system notice",
+    "ota": "software update",
+}
+
+TTL_SECONDS = {
+    Severity.CRITICAL: 86400,
+    Severity.HIGH: 43200,
+    Severity.MEDIUM: 21600,
+    Severity.LOW: 3600,
+    Severity.INFO: 3600,
+}
+
+NTFY_PRIORITY = {
+    Severity.CRITICAL: "5",
+    Severity.HIGH: "4",
+    Severity.MEDIUM: "3",
+    Severity.LOW: "2",
+    Severity.INFO: "1",
+}
+
+
+class Notifier(Protocol):
+    def send_alert(self, alert: Alert) -> bool: ...
+
+    def available(self) -> bool: ...
+
+
+class NullNotifier:
+    """Used in tests and when notifications are switched off."""
+
+    def __init__(self) -> None:
+        self.sent: list[Alert] = []
+
+    def send_alert(self, alert: Alert) -> bool:
+        self.sent.append(alert)
+        return True
+
+    def available(self) -> bool:
+        return True
+
+
+class NtfyNotifier:
+    """Publishes to an ntfy topic. Topic is derived, never the raw serial (T-NT-04)."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://ntfy.sh",
+        topic_prefix: str = "sentrypi",
+        serial: str = "DEV",
+        session: requests.Session | None = None,
+        timeout_s: float = 8.0,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.topic = f"{topic_prefix}-{topic_hash(serial)}"
+        self.priority = NTFY_PRIORITY
+        self.timeout_s = timeout_s
+        self.session = session or requests.Session()
+        self.sent = 0
+        self.failures = 0
+
+    def available(self) -> bool:
+        return True
+
+    def endpoint(self) -> str:
+        return f"{self.base_url}/{self.topic}"
+
+    def send_alert(self, alert: Alert) -> bool:
+        if alert.severity < Severity.HIGH:
+            return False
+        return self.send(
+            title=self._title(alert),
+            body=self._body(alert),
+            priority=self.priority.get(alert.severity, "3"),
+            ttl=TTL_SECONDS.get(alert.severity, 3600),
+            tags=self._tags(alert),
+        )
+
+    def send(self, *, title: str, body: str, priority: str = "3", ttl: int = 3600,
+             tags: list[str] | None = None) -> bool:
+        headers = {
+            "Title": _ascii(title),
+            "Priority": priority,
+            "TTL": str(ttl),
+        }
+        if tags:
+            headers["Tags"] = ",".join(tags)
+        try:
+            response = self.session.post(
+                self.endpoint(), data=body.encode("utf-8"), headers=headers, timeout=self.timeout_s
+            )
+            response.raise_for_status()
+            self.sent += 1
+            return True
+        except requests.RequestException as exc:
+            self.failures += 1
+            log.warning("ntfy publish failed: %s", exc)
+            return False
+
+    @staticmethod
+    def _title(alert: Alert) -> str:
+        # Device names can contain non-latin1 characters; ntfy headers are latin1.
+        return f"SentryPi: {CATEGORY_WORDS.get(alert.source, 'alert')}"
+
+    @staticmethod
+    def _body(alert: Alert) -> str:
+        """Summary text only — no MAC, no internal IP, no rule id (T-NT-02)."""
+        summary = alert.translation or alert.description or alert.title
+        first = summary.splitlines()[0] if summary else ""
+        for prefix in ("WHAT HAPPENED:",):
+            if first.upper().startswith(prefix):
+                first = first[len(prefix):].strip()
+        device = _safe_device_name(alert.device_name)
+        return f"{device}: {first}"[:400]
+
+    @staticmethod
+    def _tags(alert: Alert) -> list[str]:
+        if alert.severity is Severity.CRITICAL:
+            return ["rotating_light"]
+        if alert.severity is Severity.HIGH:
+            return ["warning"]
+        return ["information_source"]
+
+
+class WhatsAppNotifier:
+    """WhatsApp Business Cloud API, with fallback (FR-24)."""
+
+    def __init__(
+        self,
+        *,
+        phone_id: str,
+        token: str,
+        recipient: str,
+        fallback: Notifier | None = None,
+        session: requests.Session | None = None,
+        timeout_s: float = 10.0,
+    ) -> None:
+        self.phone_id = phone_id
+        self.token = token
+        self.recipient = recipient
+        self.fallback = fallback
+        self.timeout_s = timeout_s
+        self.session = session or requests.Session()
+        self.token_invalid = False
+        self.failures = 0
+
+    def available(self) -> bool:
+        return bool(self.phone_id and self.token and self.recipient) and not self.token_invalid
+
+    def send_alert(self, alert: Alert) -> bool:
+        if alert.severity < Severity.HIGH:
+            return False
+        return self.send(NtfyNotifier._title(alert), NtfyNotifier._body(alert))
+
+    def send(self, title: str, body: str) -> bool:
+        if not self.available():
+            return self._fallback(f"{title}: {body}")
+        url = f"https://graph.facebook.com/v19.0/{self.phone_id}/messages"
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": self.recipient,
+            "type": "text",
+            "text": {"body": f"{title}\n{body}"[:900]},
+        }
+        try:
+            response = self.session.post(
+                url,
+                json=payload,
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=self.timeout_s,
+            )
+        except requests.RequestException as exc:
+            self.failures += 1
+            log.warning("WhatsApp send failed: %s", exc)
+            return self._fallback(f"{title}: {body}")
+        if response.status_code in {401, 403}:
+            # T-NT-03: the token expired. Stop trying and say so once.
+            self.token_invalid = True
+            log.error("WhatsApp token rejected (%s); falling back to ntfy", response.status_code)
+            return self._fallback(f"{title}: {body}")
+        if response.status_code >= 400:
+            self.failures += 1
+            log.warning("WhatsApp error %s: %s", response.status_code, response.text[:200])
+            return self._fallback(f"{title}: {body}")
+        return True
+
+    def _fallback(self, text: str) -> bool:
+        if self.fallback is None:
+            return False
+        log.info("WhatsApp unavailable; using fallback notifier")
+        return self.fallback.send(
+            title="SentryPi", body=text, priority="4", ttl=43200, tags=["warning"]
+        )
+
+
+@dataclass
+class NotifierReport:
+    primary: str
+    fallback: str | None
+    enabled: bool
+
+
+def build_notifier(
+    settings: Any, *, serial: str | None = None, session: requests.Session | None = None
+) -> Notifier:
+    """Pick the notifier from configuration; always returns something usable."""
+    ntfy = NtfyNotifier(
+        base_url=settings.ntfy_base,
+        topic_prefix=settings.ntfy_topic_prefix,
+        serial=serial or _serial_for(settings),
+        session=session,
+    )
+    if getattr(settings, "whatsapp_enabled", False) and getattr(settings, "whatsapp_token", ""):
+        return WhatsAppNotifier(
+            phone_id=settings.whatsapp_phone_id,
+            token=settings.whatsapp_token,
+            recipient=settings.whatsapp_to,
+            fallback=ntfy,
+            session=session,
+        )
+    return ntfy
+
+
+def _serial_for(settings: Any) -> str:
+    """The device id used for the topic hash. Falls back to a host-derived value."""
+    import socket as _socket
+
+    return _socket.gethostname() or "sentrypi"
+
+
+def _safe_device_name(name: str | None) -> str:
+    if not name:
+        return "A device"
+    # MACs and bare IPs must not reach a third party (NFR-02).
+    import re
+
+    if re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", name):
+        return "A device"
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", name):
+        return "A device"
+    return name[:60]
+
+
+def _ascii(value: str) -> str:
+    return value.encode("ascii", "replace").decode("ascii")

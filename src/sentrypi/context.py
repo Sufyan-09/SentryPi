@@ -1,0 +1,487 @@
+"""Application wiring.
+
+One place that constructs every component and one place that decides what a "tick"
+means. Everything else is a module that does not know what it is plugged into, which
+is what makes the same objects usable from a pytest, from the simulation runner, and
+from the Flask process.
+
+The tick order is the specification:
+
+1. capture  → frames become observations
+2. discovery→ new MACs become devices (and emit ``device_new``/``device_silent``)
+3. rules    → observations are evaluated into detections
+4. metrics  → rollups are stored and scored by the Isolation Forest
+5. policy   → the 24/48/72 h grace state machine advances
+6. health   → thermals, disk, throttling
+
+Steps 1–4 must stay in that order: the contamination guard (step 3) has to run before
+the Isolation Forest scores the same window (step 4).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from sentrypi.clock import Clock
+from sentrypi.core.events import EV_DEVICE_UPDATED, EV_SYSTEM, EventBus
+from sentrypi.core.models import MetricSnapshot, Observation
+from sentrypi.hal import HalBundle, load_hal
+from sentrypi.hal.interfaces import PacketMeta
+from sentrypi.services.alerts.mitre import MitreMapper
+from sentrypi.services.alerts.pipeline import AlertPipeline
+from sentrypi.services.anomaly.service import AnomalyService
+from sentrypi.services.bridge.manager import BridgeManager, BRIDGE_RULESET_PATH
+from sentrypi.services.capture.aggregator import MetricAggregator
+from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, OuiDb
+from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
+from sentrypi.services.health.monitor import HealthMonitor
+from sentrypi.services.llm.worker import LlmWorker, build_backend
+from sentrypi.services.notify.ntfy import build_notifier
+from sentrypi.services.remediation.service import RemediationService
+from sentrypi.services.rules.engine import RuleEngine, load_rules
+from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
+from sentrypi.settings import Settings, get_settings
+from sentrypi.storage.cache import build_cache
+from sentrypi.storage.db import Database
+from sentrypi.storage.repos import (
+    AlertRepo,
+    CveRepo,
+    DeviceRepo,
+    MetricRepo,
+    OtaRepo,
+    PendingActionRepo,
+    RemediationRepo,
+    SessionRepo,
+    SettingsRepo,
+    UserRepo,
+)
+from sentrypi.storage.retention import RetentionJob
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class TickReport:
+    packets: int = 0
+    new_devices: int = 0
+    observations: int = 0
+    detections: int = 0
+    stored_alerts: int = 0
+    snapshots: int = 0
+    trained: list[str] = field(default_factory=list)
+    health_alerts: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "packets": self.packets, "new_devices": self.new_devices,
+            "observations": self.observations, "detections": self.detections,
+            "stored_alerts": self.stored_alerts, "snapshots": self.snapshots,
+            "trained": list(self.trained), "health_alerts": self.health_alerts,
+        }
+
+
+class Application:
+    """The assembled appliance."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        clock: Clock | None = None,
+        scenario: Any = None,
+        hal: HalBundle | None = None,
+        notify: bool = True,
+    ) -> None:
+        self.settings = settings
+        self.clock = clock or Clock(time_scale=settings.time_scale)
+        self.bus = EventBus()
+
+        # --- storage ---------------------------------------------------
+        self.db = Database(settings.db_path)
+        self.schema_version = self.db.migrate()
+        self.cache = build_cache(settings.cache_backend, settings.redis_url)
+        self.devices = DeviceRepo(self.db)
+        self.metrics = MetricRepo(self.db)
+        self.alerts = AlertRepo(self.db)
+        self.pending = PendingActionRepo(self.db)
+        self.audit = RemediationRepo(self.db)
+        self.sessions = SessionRepo(self.db)
+        self.users = UserRepo(self.db)
+        self.settings_repo = SettingsRepo(self.db)
+        self.cve_repo = CveRepo(self.db)
+        self.ota_repo = OtaRepo(self.db)
+        self.retention = RetentionJob(
+            self.db,
+            retention_days=settings.retention_days,
+            warn_pct=settings.disk_warn_pct,
+            prune_pct=settings.disk_prune_pct,
+        )
+
+        # --- hardware --------------------------------------------------
+        self.hal = hal or load_hal(settings, scenario)
+        self.bridge = BridgeManager(
+            self.hal.bridge,
+            self.hal.watchdog,
+            wan_if=self.hal.profile.get("bridge", {}).get("wan_if", "eth0"),
+            lan_if=self.hal.profile.get("bridge", {}).get("lan_if", "eth1"),
+            watchdog_s=settings.bridge_watchdog_s,
+            on_event=lambda event, payload: self.bus.publish(
+                event if event.startswith("bridge") else EV_SYSTEM, payload
+            ),
+        )
+
+        # --- detection -------------------------------------------------
+        self.oui = OuiDb(settings.config_dir / "oui.txt")
+        self.discovery = DiscoveryService(self.devices, oui_db=self.oui)
+        self.mitre = MitreMapper(settings.config_dir / "mitre_map.yaml")
+        self.rules = RuleEngine(
+            load_rules(settings.config_dir / "static_rules.yaml"),
+            metric_repo=self.metrics,
+            trust_lookup=self._trust_of,
+            device_name_lookup=self._name_of,
+        )
+        self.mitre.verify_coverage(
+            [s.id for s in self.rules.specs],
+            {s.id: list(s.mitre) for s in self.rules.specs},
+        )
+        self.aggregator = MetricAggregator(bus=self.bus, mac_to_device=self._device_id_for_mac)
+        self.anomaly = AnomalyService(
+            self.metrics,
+            self.devices,
+            model_dir=settings.data_dir / "models",
+            settings_repo=self.settings_repo,
+            min_clean_snapshots=settings.anomaly_min_clean_snapshots,
+            min_days=settings.anomaly_min_days,
+            contamination_abort_pct=settings.anomaly_contamination_abort_pct,
+            extension_days=settings.anomaly_extension_days,
+            on_notice=lambda alert: self.pipeline.submit(
+                _as_detection(alert), now=alert.ts or self.clock.now()
+            ),
+        )
+
+        # --- translation and notification ------------------------------
+        self.serial = self._serial()
+        backend = build_backend(settings.llm_mode, settings.llm_model_path)
+        self.llm = LlmWorker(
+            backend=backend,
+            prompt_path=settings.config_dir / "translation.md",
+            on_translated=self._on_translated,
+            enabled=settings.llm_enabled,
+        )
+        self.notifier = build_notifier(settings, serial=self.serial) if notify else _NullNotifier()
+
+        # --- pipeline --------------------------------------------------
+        self.pipeline = AlertPipeline(
+            alerts=self.alerts,
+            devices=self.devices,
+            bus=self.bus,
+            mitre=self.mitre,
+            anomaly=self.anomaly,
+            translator=self.llm,
+            notifier=self.notifier,
+        )
+
+        # --- operations -------------------------------------------------
+        self.feeds = BlocklistManager(
+            data_dir=settings.data_dir / "feeds",
+            fixtures_dir=settings.config_dir / "feed_fixtures",
+        )
+        self.geoip = GeoIpResolver(
+            mmdb_path=settings.data_dir / "GeoLite2-Country.mmdb", cache=self.cache
+        )
+        self.health = HealthMonitor(
+            self.hal.health, disk_warn_pct=settings.disk_warn_pct, disk_prune_pct=settings.disk_prune_pct
+        )
+        self.scanner = VulnerabilityScanner(
+            self.hal.scanner,
+            cve_client=CveClient(cache=self.cache, api_key=settings.nvd_api_key),
+            cve_repo=self.cve_repo,
+        )
+        self.scan_scheduler = ScanScheduler(self.scanner)
+        self.remediation = RemediationService(
+            bridge=self.bridge,
+            pending=self.pending,
+            audit=self.audit,
+            devices=self.devices,
+            alerts=self.alerts,
+        )
+
+        self.grace = GracePolicy(
+            settings.grace_listen_h, settings.grace_review_h, settings.grace_fragile_h
+        )
+        self.discovery.grace = self.grace
+
+        self._packet_cursor: int = 0
+        self._time_origin: float | None = None
+        self._announced: set[str] = set()
+        self._trust_seeded = False
+        self._last_policy = 0.0
+        self._last_health = 0.0
+        self._last_train = 0.0
+        self._last_retention = 0.0
+        self._booted = False
+
+    # ------------------------------------------------------------------
+    # lookups used by the rules engine
+    # ------------------------------------------------------------------
+    def _trust_of(self, device_id: str) -> str:
+        device = self.devices.get(device_id)
+        return device.trust.value if device else "unknown"
+
+    def _name_of(self, device_id: str) -> str | None:
+        device = self.devices.get(device_id)
+        return device.display_name if device else None
+
+    def _device_id_for_mac(self, mac: str) -> str | None:
+        if not mac:
+            return None
+        device = self.devices.get_by_mac(mac)
+        return device.device_id if device else None
+
+    def _serial(self) -> str:
+        try:
+            return self.hal.identity.serial()
+        except Exception:  # noqa: BLE001
+            return "DEV000000000000"
+
+    def _on_translated(self, alert_id: str, text: str, status: str) -> None:
+        self.pipeline.attach_translation(alert_id, text, status)
+
+    # ------------------------------------------------------------------
+    # lifecycle
+    # ------------------------------------------------------------------
+    def start(self, *, activate_bridge: bool = False) -> None:
+        self.feeds.load_cached("tor_exit")
+        self.feeds.load_cached("firehol_level1")
+        self.feeds.load_cached("domain_blocklist")
+        self.rules.blocklists.update(self.feeds.for_rules())
+        self.hal.packet_source.start()
+        self.llm.start()
+        if activate_bridge:
+            report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
+            log.info("bridge activation: %s", report.to_dict())
+        self._booted = True
+
+    def stop(self) -> None:
+        self.hal.packet_source.stop()
+        self.llm.stop()
+        self.db.close()
+
+    # ------------------------------------------------------------------
+    # the tick
+    # ------------------------------------------------------------------
+    def tick(self, now: float | None = None, *, packets: list[PacketMeta] | None = None) -> TickReport:
+        now = now if now is not None else self.clock.now()
+        report = TickReport()
+
+        # 1. capture
+        frames = packets if packets is not None else self._drain(now)
+        report.packets = len(frames)
+        self._emit_announcements(now)
+        observations: list[Observation] = []
+        for meta in frames:
+            device_id = self._device_id_for_mac(meta.src_mac) or self._device_id_for_mac(meta.dst_mac)
+            if device_id is None:
+                event = self.discovery.observe_frame(meta.src_mac, meta.src_ip, meta.ts)
+                if event is not None:
+                    report.new_devices += 1
+                    observations.append(
+                        Observation(kind="device_new", device_id=event.device_id, ts=meta.ts,
+                                    fields={"detail": event.detail})
+                    )
+                device_id = self._device_id_for_mac(meta.src_mac)
+            observations.extend(self.aggregator.ingest(meta, device_id=device_id, now=meta.ts))
+
+        # 2. policy events become observations too
+        for event in self.discovery.apply_policy(now):
+            observations.append(
+                Observation(kind=event.kind, device_id=event.device_id, ts=now,
+                            fields={"detail": event.detail})
+            )
+            self.bus.publish(EV_DEVICE_UPDATED, {"device_id": event.device_id, "event": event.kind})
+
+        # 3. rules
+        for obs in observations:
+            self.rules.observe(obs)
+        report.observations = len(observations)
+        detections = self.rules.evaluate(now)
+        report.detections = len(detections)
+        for detection in detections:
+            if self.pipeline.submit(detection, now=detection.alert.ts or now) is not None:
+                report.stored_alerts += 1
+
+        # 4. metrics + anomaly
+        self._train_and_score(now, report)
+
+        # 5. housekeeping
+        if now - self._last_health > 60:
+            self._last_health = now
+            snapshot = self.health.check(now)
+            for detection in snapshot.alerts:
+                if self.pipeline.submit(detection, now=now) is not None:
+                    report.health_alerts += 1
+            self.bus.publish(EV_SYSTEM, {"health": snapshot.reading,
+                                         "self_protection": snapshot.self_protection})
+
+        if now - self._last_retention > 3600:
+            self._last_retention = now
+            self.retention.run(now, disk_used_pct=self.health.reading_disk())
+
+        if now - self._last_train > 900:
+            self._last_train = now
+            for device in self.devices.list():
+                if self.anomaly.maybe_train(device.device_id, now).get("trained"):
+                    report.trained.append(device.device_id)
+
+        return report
+
+    def _train_and_score(self, now: float, report: TickReport) -> None:
+        snapshots: list[MetricSnapshot] = []
+        for device in self.devices.list():
+            snapshot = self.aggregator.rollup(device.device_id, now, window_s=900)
+            if snapshot is None:
+                continue
+            self.metrics.upsert(snapshot)
+            snapshots.append(snapshot)
+        report.snapshots = len(snapshots)
+        for snapshot in snapshots:
+            detection = self.anomaly.score(snapshot, now)
+            if detection is not None:
+                report.detections += 1
+                if self.pipeline.submit(detection, now=now) is not None:
+                    report.stored_alerts += 1
+
+    def _drain(self, now: float) -> list[PacketMeta]:
+        """Mock mode: take the next batch of scripted frames (bounded per tick).
+
+        Scenario time is relative (0 .. duration); wall time is absolute. The first
+        tick fixes the offset so a scenario can be replayed from any starting epoch.
+        """
+        source = self.hal.packet_source
+        if not source.running or not hasattr(source, "traffic") or source.traffic is None:
+            return []
+        timeline = source.traffic.timeline()
+        if not timeline:
+            return []
+        if self._time_origin is None:
+            self._time_origin = now
+        elapsed = now - self._time_origin
+        batch: list[PacketMeta] = []
+        while self._packet_cursor < len(timeline) and len(batch) < 500:
+            ts, meta = timeline[self._packet_cursor]
+            if ts > elapsed:
+                break
+            # Re-stamp frames onto the wall clock so observations sort with everything else.
+            batch.append(
+                PacketMeta(
+                    ts=self._time_origin + meta.ts,
+                    src_mac=meta.src_mac,
+                    dst_mac=meta.dst_mac,
+                    src_ip=meta.src_ip,
+                    dst_ip=meta.dst_ip,
+                    proto=meta.proto,
+                    sport=meta.sport,
+                    dport=meta.dport,
+                    length=meta.length,
+                    is_outbound=meta.is_outbound,
+                    flags=meta.flags,
+                    dns_name=meta.dns_name,
+                )
+            )
+            self._packet_cursor += 1
+        return batch
+
+    def rewind(self, new_origin: float | None = None) -> None:
+        """Restart the scripted timeline (the runner loops scenarios)."""
+        self._packet_cursor = 0
+        self._time_origin = new_origin
+        self._announced.clear()
+        self.aggregator.reset()
+
+    def _emit_announcements(self, now: float) -> None:
+        """mDNS/SSDP enrichment plus the scenario's declared onboarding state."""
+        source = self.hal.packet_source
+        if not hasattr(source, "announcements") or self._time_origin is None:
+            return
+        elapsed = now - self._time_origin
+        for ann in source.announcements(elapsed):
+            key = f"{ann.mac}|{ann.service}"
+            if key in self._announced:
+                continue
+            self._announced.add(key)
+            self.discovery.observe_announcement(ann, now)
+
+        if self._trust_seeded:
+            return
+        declared = getattr(source, "declared_trust", None)
+        if not callable(declared):
+            self._trust_seeded = True
+            return
+        mapping = declared()
+        if not mapping:
+            return
+        self._trust_seeded = True
+        from sentrypi.core.models import TrustState
+
+        for mac, trust in mapping.items():
+            device = self.devices.get_by_mac(mac)
+            if device is None:
+                continue
+            try:
+                self.devices.set_trust(device.device_id, TrustState(trust))
+            except ValueError:
+                log.debug("scenario declared unknown trust %r for %s", trust, mac)
+
+    # ------------------------------------------------------------------
+    def status(self) -> dict[str, Any]:
+        return {
+            "env": self.settings.env,
+            "hal": self.hal.mode,
+            "topology": self.settings.topology,
+            "schema_version": self.schema_version,
+            "cache": self.cache.backend_name(),
+            "llm": self.llm.report(),
+            "rules": {"count": len(self.rules.specs), "inert": dict(self.rules.skipped),
+                      "blocklists": self.rules.available_blocklists()},
+            "bridge": self.bridge.status(),
+            "hal_capabilities": self.hal.describe()["capabilities"],
+            "devices": self.devices.count(),
+            "alerts": len(self.alerts.list(limit=1)),
+            "anomaly": self.anomaly.summary(),
+            "health": self.health.summary(),
+            "feeds": self.feeds.summary(),
+            "cve": self.scanner.cve.stats(),
+            "geoip": self.geoip.privacy_report(),
+            "counts": self.db.table_counts(),
+            "audit": self.remediation.verify_audit(),
+        }
+
+
+class _NullNotifier:
+    def __init__(self) -> None:
+        self.suppressed: list[str] = []
+
+    def send_alert(self, alert: Any) -> bool:
+        self.suppressed.append(alert.alert_id)
+        return False
+
+    def available(self) -> bool:
+        return False
+
+
+def _as_detection(alert: Any) -> Any:
+    from sentrypi.core.models import Detection
+
+    alert.dedup_key = alert.dedup_key or f"notice|{alert.rule_id}|{alert.device_id}"
+    return Detection(alert=alert, dedup_key=alert.dedup_key)
+
+
+def build_application(settings: Settings | None = None, **kwargs: Any) -> Application:
+    return Application(settings or get_settings(), **kwargs)
+
+
+def default_data_dir() -> Path:
+    return get_settings().data_dir

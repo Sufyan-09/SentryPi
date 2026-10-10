@@ -1,0 +1,18 @@
+# Runtime dependencies. Lock with: pip-compile pyproject.toml -o requirements.lock
+# Verified installable on CPython 3.14 (Windows x64) and CPython 3.11 (Debian 12 / Pi OS).
+flask>=3.0
+flask-socketio>=5.3
+flask-limiter>=3.5
+pydantic>=2.6
+pydantic-settings>=2.2
+PyYAML>=6.0
+bcrypt>=4.1
+PyJWT>=2.8
+pyotp>=2.9
+requests>=2.31
+
+# Optional, enabled per HAL mode / feature flag:
+#   ml      -> scikit-learn, numpy            (Isolation Forest backend)
+#   redis   -> redis                          (real cache instead of in-process)
+#   capture -> scapy, zeroconf, python-nmap   (real capture / discovery / scan)
+#   llm     -> llama-cpp-python               (Qwen2.5 INT4 inference)

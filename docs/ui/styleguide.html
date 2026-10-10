@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SentryPi — design system style guide</title>
+<link rel="stylesheet" href="../../src/sentrypi/web/static/css/tokens.css">
+<link rel="stylesheet" href="../../src/sentrypi/web/static/css/base.css">
+<link rel="stylesheet" href="../../src/sentrypi/web/static/css/components.css">
+<style>
+  /* Style-guide-only helpers: let one page show both densities side by side.
+     The product switches these on <body> via applyMode(); here we scope them. */
+  .d-home { --density-body: 1rem;    --density-gap: var(--space-6); --target-min: 44px; }
+  .d-pro  { --density-body: 0.875rem; --density-gap: var(--space-3); --target-min: 32px; }
+  .sg { max-width: 1200px; margin: 0 auto; padding: var(--space-6); }
+  .sg-section { border-top: 1px solid var(--border-subtle); padding: var(--space-6) 0; }
+  .sg-swatch { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
+  .sg-swatch div { border: 1px solid var(--border-subtle); border-radius: var(--radius-card); padding: var(--space-3); }
+  .sg-swatch .chip { height: 44px; border-radius: var(--radius-control); margin-bottom: var(--space-2); border: 1px solid var(--border-subtle); }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6); }
+  @media (max-width: 768px) { .split { grid-template-columns: 1fr; } }
+  .sg-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: var(--space-3); }
+  .sg-icons div { text-align: center; font-size: 0.7rem; color: var(--text-supporting); }
+  .sg-icons .icon { width: 24px; height: 24px; color: var(--text-primary); }
+  .sg-row { display: flex; gap: var(--space-3); flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body class="d-home">
+<!-- sprite inlined so the guide renders from the filesystem without a fetch -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><defs><style>symbol{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}symbol .fill{fill:currentColor;stroke:none}</style></defs>
+<symbol id="alert-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle class="fill" cx="12" cy="8" r="1"/></symbol>
+<symbol id="alert-low" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle class="fill" cx="12" cy="12" r="1.4"/></symbol>
+<symbol id="alert-medium" viewBox="0 0 24 24"><path d="M12 3 22 20H2z"/><line x1="12" y1="10" x2="12" y2="14"/><circle class="fill" cx="12" cy="17" r="0.9"/></symbol>
+<symbol id="alert-high" viewBox="0 0 24 24"><path d="M12 2l10 10-10 10L2 12z"/><line x1="12" y1="8" x2="12" y2="13"/><circle class="fill" cx="12" cy="16" r="0.9"/></symbol>
+<symbol id="alert-critical" viewBox="0 0 24 24"><path d="M8.5 2h7l5 6.5v6.5l-5 6.5h-7l-5-6.5V8.5z"/><line x1="12" y1="7" x2="12" y2="13"/><circle class="fill" cx="12" cy="16.5" r="1"/></symbol>
+<symbol id="shield-check" viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V5z"/><polyline points="8.5 12 11 14.5 15.5 9.5"/></symbol>
+<symbol id="dev-camera" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></symbol>
+<symbol id="dev-tv" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><line x1="9" y1="21" x2="15" y2="21"/></symbol>
+<symbol id="dev-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><line x1="11" y1="18.5" x2="13" y2="18.5"/></symbol>
+<symbol id="dev-bulb" viewBox="0 0 24 24"><path d="M9 17a6 6 0 1 1 6 0v2H9z"/><line x1="10" y1="21.5" x2="14" y2="21.5"/></symbol>
+<symbol id="dev-medical" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></symbol>
+<symbol id="dev-unknown" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.2 2.4c-.7.3-1 .8-1 1.6"/><circle class="fill" cx="12" cy="16.5" r="1"/></symbol>
+<symbol id="nav-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+<symbol id="nav-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2.5H4.5z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+<symbol id="nav-devices" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol>
+<symbol id="nav-network" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M12 11.5 6.5 17M12 11.5 17.5 17"/></symbol>
+<symbol id="nav-audit" viewBox="0 0 24 24"><line x1="5" y1="6" x2="19" y2="6"/><line x1="5" y1="12" x2="19" y2="12"/><line x1="5" y1="18" x2="13" y2="18"/></symbol>
+<symbol id="nav-system" viewBox="0 0 24 24"><polyline points="3 12 7 12 9.5 6 14.5 18 17 12 21 12"/></symbol>
+<symbol id="nav-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></symbol>
+<symbol id="nav-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.2 2.4c-.7.3-1 .8-1 1.6"/><circle class="fill" cx="12" cy="16.5" r="1"/></symbol>
+<symbol id="act-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+<symbol id="act-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-8 8"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+<symbol id="act-close" viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></symbol>
+<symbol id="act-chevron" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></symbol>
+<symbol id="act-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-1.5 6"/><polyline points="20 4 20 11 13 11"/></symbol>
+<symbol id="act-pause" viewBox="0 0 24 24"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></symbol>
+<symbol id="act-undo" viewBox="0 0 24 24"><path d="M4 9h11a5 5 0 0 1 0 10H8"/><polyline points="4 9 8 5 8 13"/></symbol>
+<symbol id="act-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><line x1="15" y1="15" x2="20" y2="20"/></symbol>
+<symbol id="act-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></symbol>
+<symbol id="act-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+<symbol id="act-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+<symbol id="dev-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
+<symbol id="dev-speaker" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2"/><circle cx="12" cy="14.5" r="3"/><circle class="fill" cx="12" cy="6.5" r="1"/></symbol>
+<symbol id="dev-printer" viewBox="0 0 24 24"><path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><rect x="7" y="15" width="10" height="6"/></symbol>
+<symbol id="dev-router" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><line x1="7" y1="13" x2="5" y2="4"/><line x1="17" y1="13" x2="19" y2="4"/><circle class="fill" cx="7.5" cy="16.5" r="1"/><circle class="fill" cx="12" cy="16.5" r="1"/></symbol>
+</svg>
+
+<main class="sg">
+  <header class="card" style="display:flex;gap:0.75rem;align-items:center">
+    <span class="shield"><svg class="icon" aria-hidden="true"><use href="#shield-check"/></svg></span>
+    <div>
+      <h1>Neural Midnight</h1>
+      <p class="muted small">SentryPi design-system reference. Toggle the density with the buttons below.</p>
+    </div>
+    <div class="mode-toggle" style="margin-left:auto" role="group" aria-label="Density">
+      <button id="btn-home" class="active">Home density</button>
+      <button id="btn-pro">Pro density</button>
+    </div>
+  </header>
+
+  <section class="sg-section">
+    <h2>Colour</h2>
+    <div class="sg-swatch">
+      <div><div class="chip" style="background:var(--bg-void)"></div>--bg-void</div>
+      <div><div class="chip" style="background:var(--bg-navy)"></div>--bg-navy</div>
+      <div><div class="chip" style="background:var(--bg-panel)"></div>--bg-panel</div>
+      <div><div class="chip" style="background:var(--bg-elevated)"></div>--bg-elevated</div>
+      <div><div class="chip" style="background:var(--accent-cyan)"></div>--accent-cyan</div>
+      <div><div class="chip" style="background:var(--accent-violet)"></div>--accent-violet</div>
+      <div><div class="chip" style="background:var(--status-ok)"></div>--status-ok</div>
+      <div><div class="chip" style="background:var(--status-warn)"></div>--status-warn</div>
+      <div><div class="chip" style="background:var(--status-crit)"></div>--status-crit</div>
+      <div><div class="chip" style="background:var(--border-control)"></div>--border-control</div>
+      <div><div class="chip" style="background:var(--border-subtle)"></div>--border-subtle (decorative)</div>
+    </div>
+  </section>
+
+  <section class="sg-section">
+    <h2>Typography</h2>
+    <h1>Hero / page title (Space Grotesk)</h1>
+    <h2>Section heading</h2>
+    <h3>Card title (Inter)</h3>
+    <p>Body copy in the current density. <span class="muted">Supporting text.</span></p>
+    <p class="small">Caption / small text.</p>
+    <p class="mono">AA:BB:CC:DD:EE:FF · 192.168.1.42 · SR-01 · 14:02:11Z</p>
+  </section>
+
+  <section class="sg-section">
+    <h2>Buttons</h2>
+    <div class="sg-row">
+      <button class="primary">Primary</button>
+      <button>Secondary</button>
+      <button class="ghost">Ghost</button>
+      <button class="destructive-outline">Destructive</button>
+      <button class="danger">Confirm and apply</button>
+      <button disabled>Disabled</button>
+    </div>
+  </section>
+
+  <section class="sg-section">
+    <h2>Badges, pills, severity</h2>
+    <div class="sg-row">
+      <span class="badge badge-info"><svg class="icon" aria-hidden="true"><use href="#alert-info"/></svg>Info</span>
+      <span class="badge badge-medium"><svg class="icon" aria-hidden="true"><use href="#alert-medium"/></svg>Medium</span>
+      <span class="badge badge-high"><svg class="icon" aria-hidden="true"><use href="#alert-high"/></svg>High</span>
+      <span class="badge badge-critical"><svg class="icon" aria-hidden="true"><use href="#alert-critical"/></svg>Critical</span>
+      <span class="badge badge-ok"><svg class="icon" aria-hidden="true"><use href="#shield-check"/></svg>Healthy</span>
+    </div>
+    <div class="sg-row" style="margin-top:0.75rem">
+      <span class="pill ok">live</span><span class="pill warn">reconnecting</span><span class="pill bad">throttled</span><span class="pill">dev</span>
+      <span class="trust verified">Yours</span><span class="trust new">New</span><span class="trust fragile">Fragile</span><span class="trust ignored">Ignored</span>
+    </div>
+  </section>
+
+  <section class="sg-section">
+    <h2>Alert feed</h2>
+    <ul class="feed">
+      <li class="sev-critical">
+        <div class="title"><strong>Traffic to a known command-and-control address</strong>
+          <span class="sev"><span class="glyph"><svg class="icon" aria-hidden="true"><use href="#alert-critical"/></svg></span><span>Critical</span></span></div>
+        <div class="explanation"><span class="label">SentryPi's explanation</span>
+          <p><strong>What happened</strong> A device contacted an address linked to malware.</p>
+          <p><strong>Why it matters</strong> This is often the first sign of an infection.</p>
+          <p><strong>What you can do</strong> Pause the device and check it.</p></div>
+        <div class="meta"><span>12s ago</span><span>Hallway camera</span><span class="mono">SR-09</span><span class="mono">T1071</span></div>
+      </li>
+      <li class="sev-medium">
+        <div class="title"><strong>Smart bulb is sending unusually large amounts of data</strong>
+          <span class="sev"><span class="glyph"><svg class="icon" aria-hidden="true"><use href="#alert-medium"/></svg></span><span>Medium</span></span></div>
+        <p class="translation">It has sent far more data than usual for this kind of device.</p>
+        <div class="meta"><span>12m ago</span><span>Smart bulb</span></div>
+      </li>
+      <li class="sev-info">
+        <div class="title"><strong>A new device joined the network</strong>
+          <span class="sev"><span class="glyph"><svg class="icon" aria-hidden="true"><use href="#alert-info"/></svg></span><span>Info</span></span></div>
+        <div class="meta"><span>1h ago</span><span>Unknown</span></div>
+      </li>
+    </ul>
+  </section>
+
+  <section class="sg-section">
+    <h2>Cards, table, kv</h2>
+    <div class="split">
+      <div class="card device-card">
+        <div class="dev-head">
+          <div><div class="dev-name">Hallway camera</div><div class="muted small">Generic manufacturer</div></div>
+          <span class="trust verified">Yours</span>
+        </div>
+        <div class="muted small">Behaving normally · last seen 2m ago</div>
+      </div>
+      <div class="card">
+        <table class="table">
+          <thead><tr><th>When</th><th>Action</th><th>Target</th></tr></thead>
+          <tbody>
+            <tr><td>2m ago</td><td>block_mac</td><td class="mono">AA:BB:CC:DD:EE:FF</td></tr>
+            <tr aria-selected="true"><td>1h ago</td><td>rate_limit</td><td class="mono">192.168.1.42</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <dl class="kv" style="margin-top:1rem">
+      <dt>Environment</dt><dd>dev</dd><dt>Hardware mode</dt><dd>mock</dd><dt>Schema</dt><dd>3</dd>
+    </dl>
+  </section>
+
+  <section class="sg-section">
+    <h2>Form, banners, states</h2>
+    <div class="split">
+      <label>Device label<input value="Hallway camera"></label>
+      <div class="sg-row">
+        <div class="banner warning" style="margin:0">Appliance placement limits per-device attribution.</div>
+      </div>
+      <div class="skeleton" style="height:64px"></div>
+      <div class="empty-state"><svg class="icon" aria-hidden="true"><use href="#nav-overview"/></svg>No devices seen yet.</div>
+      <div class="toast">Applied. You can undo this from the activity log.</div>
+    </div>
+  </section>
+
+  <section class="sg-section">
+    <h2>Icons</h2>
+    <div class="sg-icons">
+      <div><svg class="icon" aria-hidden="true"><use href="#alert-info"/></svg><br>alert-info</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#alert-medium"/></svg><br>alert-medium</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#alert-high"/></svg><br>alert-high</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#alert-critical"/></svg><br>alert-critical</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#shield-check"/></svg><br>shield-check</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#dev-camera"/></svg><br>dev-camera</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#dev-router"/></svg><br>dev-router</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#nav-overview"/></svg><br>nav-overview</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#nav-bell"/></svg><br>nav-bell</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#nav-settings"/></svg><br>nav-settings</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#act-copy"/></svg><br>act-copy</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#act-undo"/></svg><br>act-undo</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#act-search"/></svg><br>act-search</div>
+      <div><svg class="icon" aria-hidden="true"><use href="#act-lock"/></svg><br>act-lock</div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const setDensity = (mode) => {
+    document.body.className = mode === 'pro' ? 'd-pro' : 'd-home';
+    document.getElementById('btn-home').classList.toggle('active', mode !== 'pro');
+    document.getElementById('btn-pro').classList.toggle('active', mode === 'pro');
+  };
+  document.getElementById('btn-home').addEventListener('click', () => setDensity('home'));
+  document.getElementById('btn-pro').addEventListener('click', () => setDensity('pro'));
+</script>
+</body>
+</html>

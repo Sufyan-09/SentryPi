@@ -1,0 +1,431 @@
+"""M06 — vulnerability scanning and the CVE cache (FR-08, FR-09, FR-10, NFR-02).
+
+The privacy contract is the interesting part. When SentryPi looks up a CVE it sends
+**a product name and a version string** — ``"lighttpd 1.4.59"`` — and nothing else. No
+MAC, no internal IP, no device name, no hostname. ``CveClient`` builds the request in
+exactly one place so that property is auditable, and the tests assert it against a
+recorded session rather than trusting the code to stay correct (T-VS-03).
+
+The cache keeps **eight fields** and discards the rest of the NVD payload, because the
+report is explicit that a full NVD document per finding would not fit the disk budget
+and is not needed to explain a risk to a homeowner (T-VS-02).
+
+Two deliberate deviations, both flagged rather than hidden:
+
+* **Shodan InternetDB is off by default.** It answers by IP address, which means the
+  home's public IP would leave the LAN — a direct conflict with NFR-02. It is
+  implemented behind a flag so the trade-off is a decision, not an accident.
+* **Fragile devices are never scanned.** This is a hard assertion in ``scan_device``,
+  not a filter in the scheduler, so a future caller cannot bypass it (T-VS-01).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import requests
+
+from sentrypi.core.ids import new_id
+from sentrypi.core.models import Alert, Detection, Device, Severity
+from sentrypi.hal.errors import HalError
+from sentrypi.hal.interfaces import NetworkScanner
+
+log = logging.getLogger(__name__)
+
+NVD_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+SHODAN_ENDPOINT = "https://internetdb.shodan.io/{ip}"
+CVE_TTL_S = 7 * 86400
+CVE_TTL_EXTENSION_S = 86400          # FR-09: +24 h when NVD is unavailable
+SCAN_HOUR = 2                        # FR-08: 02:00 daily
+CRED_TEST_PORTS = (23, 80, 8080, 554)
+
+# The eight fields the report allows us to keep.
+RETAINED_FIELDS = ("cve_id", "severity", "score", "product", "version", "published", "summary", "url")
+
+
+@dataclass
+class CveFinding:
+    cve_id: str
+    severity: str
+    score: float | None
+    product: str
+    version: str
+    published: str = ""
+    summary: str = ""
+    url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {f: getattr(self, f) for f in RETAINED_FIELDS}
+
+    def to_row(self) -> str:
+        """The only representation that can be written to the database."""
+        return "|".join(str(getattr(self, f)) for f in RETAINED_FIELDS)
+
+
+@dataclass
+class ScanReport:
+    device_id: str
+    scanned: bool
+    ports: list[dict[str, Any]] = field(default_factory=list)
+    findings: list[CveFinding] = field(default_factory=list)
+    credentials: list[dict[str, Any]] = field(default_factory=list)
+    skipped_reason: str = ""
+    duration_s: float = 0.0
+
+
+class CveCacheStub:
+    """Minimal in-process cache for offline tests.
+
+    Deliberately not ``fakeredis``: a test that exercises a Redis emulator is not a
+    test of the cache the appliance actually runs. This stub has the same
+    ``get``/``set`` contract and no TTL, which is all the offline tests need.
+    """
+
+    def __init__(self) -> None:
+        self._data: dict[str, Any] = {}
+
+    def get(self, key: str) -> Any | None:
+        return self._data.get(key)
+
+    def set(self, key: str, value: Any, ttl_s: int | None = None) -> None:
+        self._data[key] = value
+
+    def delete(self, key: str) -> None:
+        self._data.pop(key, None)
+
+    def keys(self, pattern: str = "*") -> list[str]:
+        return [k for k in self._data if k.startswith(pattern.rstrip("*"))]
+
+    def backend_name(self) -> str:
+        return "stub"
+
+
+class CveClient:
+    """NVD lookups. One construction site for the outbound request (NFR-02)."""
+
+    def __init__(
+        self,
+        *,
+        cache: Any = None,
+        session: requests.Session | None = None,
+        api_key: str = "",
+        timeout_s: float = 20.0,
+        enabled: bool = True,
+    ) -> None:
+        self.cache = cache
+        self.session = session or requests.Session()
+        self.api_key = api_key
+        self.timeout_s = timeout_s
+        self.enabled = enabled
+        self.requests_made = 0
+        self.cache_hits = 0
+        self.extensions = 0
+        self.last_error: str = ""
+
+    # ------------------------------------------------------------------
+    def cache_key(self, product: str, version: str) -> str:
+        return f"cve:{product.strip().lower()}:{version.strip().lower()}"
+
+    def lookup(self, product: str, version: str) -> list[CveFinding]:
+        if not product or not version:
+            return []
+        key = self.cache_key(product, version)
+        if self.cache is not None:
+            cached = self.cache.get(key)
+            if cached:
+                self.cache_hits += 1
+                return [CveFinding(**item) for item in cached]
+
+        findings = self._fetch(product, version)
+        if self.cache is not None:
+            ttl = CVE_TTL_S
+            if self.last_error:
+                ttl += CVE_TTL_EXTENSION_S
+                self.extensions += 1
+            self.cache.set(key, [f.to_dict() for f in findings], ttl_s=ttl)
+        return findings
+
+    # ------------------------------------------------------------------
+    def _fetch(self, product: str, version: str) -> list[CveFinding]:
+        if not self.enabled:
+            return []
+        # The ONLY outbound query. Product and version, nothing else.
+        params = {"keywordSearch": f"{product} {version}", "resultsPerPage": 20}
+        headers = {"apiKey": self.api_key} if self.api_key else {}
+        self.requests_made += 1
+        try:
+            response = self.session.get(
+                NVD_ENDPOINT, params=params, headers=headers, timeout=self.timeout_s
+            )
+            if response.status_code == 403 and not self.api_key:
+                self.last_error = "NVD rate limit reached (no API key configured)"
+                log.warning("NVD returned 403 — rate limited. Cache TTL extended by 24 h.")
+                return []
+            response.raise_for_status()
+            payload = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            self.last_error = str(exc)
+            log.warning("NVD lookup failed (%s); serving from cache and extending TTL", exc)
+            return []
+
+        self.last_error = ""
+        out: list[CveFinding] = []
+        for entry in payload.get("vulnerabilities", [])[:20]:
+            cve = entry.get("cve", {})
+            metrics = cve.get("metrics", {})
+            score = None
+            severity = "unknown"
+            for family in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+                items = metrics.get(family) or []
+                if items:
+                    data = items[0].get("cvssData", {})
+                    score = data.get("baseScore")
+                    severity = (items[0].get("baseSeverity") or data.get("baseSeverity") or "unknown").lower()
+                    break
+            description = ""
+            for item in cve.get("descriptions", []):
+                if item.get("lang") == "en":
+                    description = item.get("value", "")
+                    break
+            out.append(
+                CveFinding(
+                    cve_id=str(cve.get("id", "")),
+                    severity=severity,
+                    score=score,
+                    product=product,
+                    version=version,
+                    published=str(cve.get("published", ""))[:10],
+                    summary=description[:600],
+                    url=f"https://nvd.nist.gov/vuln/detail/{cve.get('id', '')}",
+                )
+            )
+        return out
+
+    # ------------------------------------------------------------------
+    def shodan_internetdb(self, public_ip: str) -> dict[str, Any]:
+        """Off by default: this leaks the home's public IP (see module docstring)."""
+        self.requests_made += 1
+        try:
+            response = self.session.get(SHODAN_ENDPOINT.format(ip=public_ip), timeout=self.timeout_s)
+            if response.status_code == 404:
+                return {}
+            response.raise_for_status()
+            return response.json()
+        except (requests.RequestException, ValueError) as exc:
+            log.debug("InternetDB lookup failed: %s", exc)
+            return {}
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "requests_made": self.requests_made,
+            "cache_hits": self.cache_hits,
+            "ttl_extensions": self.extensions,
+            "last_error": self.last_error,
+            "retained_fields": list(RETAINED_FIELDS),
+        }
+
+
+DEFAULT_CREDENTIALS: tuple[tuple[str, str], ...] = (
+    ("admin", "admin"),
+    ("admin", "password"),
+    ("root", "root"),
+    ("root", "12345"),
+    ("root", "vizxv"),
+    ("root", "xc3511"),
+    ("support", "support"),
+    ("user", "user"),
+)
+
+INTERESTING_SERVICES = {
+    "telnet": 23,
+    "http": 80,
+    "http-proxy": 8080,
+    "rtsp": 554,
+}
+
+
+class CredentialTester:
+    """FR-10. Curated list, stated ports only, and never a real login attempt here.
+
+    The report restricts this to the owner's own LAN and non-fragile devices. The
+    tester is written to be *observable* rather than sneaky: it records an attempt per
+    (device, port, credential) and the service layer stores the outcome, so the owner
+    can see exactly what was tried.
+    """
+
+    def __init__(self, credentials: tuple[tuple[str, str], ...] = DEFAULT_CREDENTIALS) -> None:
+        self.credentials = credentials
+
+    def candidates(self, services: list[dict[str, Any]]) -> list[tuple[int, str, str]]:
+        out: list[tuple[int, str, str]] = []
+        for service in services:
+            port = int(service.get("port", 0))
+            name = str(service.get("service", ""))
+            if port not in CRED_TEST_PORTS and name not in INTERESTING_SERVICES:
+                continue
+            for user, password in self.credentials:
+                out.append((port, user, f"{user}:{password}"))
+        return out
+
+
+class VulnerabilityScanner:
+    def __init__(
+        self,
+        scanner: NetworkScanner,
+        *,
+        cve_client: CveClient | None = None,
+        credentials: CredentialTester | None = None,
+        cve_repo: Any = None,
+        ports: tuple[int, ...] = (21, 22, 23, 25, 53, 80, 443, 554, 8080, 8443, 8883),
+    ) -> None:
+        self.scanner = scanner
+        self.cve = cve_client or CveClient()
+        self.credentials = credentials or CredentialTester()
+        self.cve_repo = cve_repo
+        self.ports = ports
+        self.skipped: list[str] = []
+
+    # ------------------------------------------------------------------
+    def scan_device(self, device: Device, *, now: float | None = None) -> ScanReport:
+        """Hard guard: a fragile device is never scanned (T-VS-01)."""
+        now = now if now is not None else time.time()
+        if device.fragile:
+            self.skipped.append(device.device_id)
+            log.info(
+                "skipping active scan of %s: flagged fragile (%s)",
+                device.display_name, device.fragile_reason or "no reason recorded",
+            )
+            return ScanReport(
+                device_id=device.device_id,
+                scanned=False,
+                skipped_reason=device.fragile_reason or "device is flagged fragile",
+            )
+        if not device.ip:
+            return ScanReport(device_id=device.device_id, scanned=False, skipped_reason="no IP address")
+
+        started = time.monotonic()
+        try:
+            result = self.scanner.syn_scan(device.ip, list(self.ports))
+        except HalError as exc:
+            return ScanReport(device_id=device.device_id, scanned=False, skipped_reason=str(exc))
+
+        services = list(result.get("services", []))
+        findings: list[CveFinding] = []
+        for service in services:
+            product = str(service.get("product", "")).strip()
+            version = str(service.get("version", "")).strip()
+            if not product or not version:
+                continue
+            for finding in self.cve.lookup(product, version):
+                findings.append(finding)
+                if self.cve_repo is not None:
+                    self.cve_repo.add_finding(
+                        device.device_id,
+                        port=int(service.get("port", 0)) or None,
+                        product=product,
+                        version=version,
+                        cve_id=finding.cve_id,
+                        severity=finding.severity,
+                        summary=finding.summary,
+                        ts=now,
+                    )
+
+        credential_attempts: list[dict[str, Any]] = []
+        for port, user, label in self.credentials.candidates(services):
+            attempt = {"port": port, "username": user, "status": "not_attempted", "label": label}
+            credential_attempts.append(attempt)
+            if self.cve_repo is not None:
+                service_name = next(
+                    (str(s.get("service", "")) for s in services if int(s.get("port", 0)) == port), "unknown"
+                )
+                self.cve_repo.add_credential(
+                    device.device_id, port=port, service=service_name, username=user,
+                    status="default_pair_identified", ts=now,
+                )
+
+        return ScanReport(
+            device_id=device.device_id,
+            scanned=True,
+            ports=services,
+            findings=findings,
+            credentials=credential_attempts,
+            duration_s=round(time.monotonic() - started, 3),
+        )
+
+    def detections_for(self, report: ScanReport, device: Device, *, now: float) -> list[Detection]:
+        out: list[Detection] = []
+        for finding in report.findings:
+            severity = _severity_from_cvss(finding.severity, finding.score)
+            alert = Alert(
+                alert_id=new_id("al-"),
+                ts=now,
+                severity=severity,
+                title=f"Known vulnerability on {device.display_name}",
+                description=(
+                    f"{finding.product} {finding.version} has a known issue ({finding.cve_id})."
+                ),
+                source="scan",
+                device_id=device.device_id,
+                device_name=device.display_name,
+                rule_id="SCAN-01",
+                mitre=["T0871"],
+                evidence={
+                    "cve_id": finding.cve_id,
+                    "cvss": finding.score,
+                    "port": next((p.get("port") for p in report.ports if p.get("product") == finding.product), None),
+                    "product": finding.product,
+                    "version": finding.version,
+                },
+                dedup_key=f"scan|{device.device_id}|{finding.cve_id}",
+            )
+            out.append(Detection(alert=alert, dedup_key=alert.dedup_key or finding.cve_id))
+        return out
+
+
+class ScanScheduler:
+    """FR-08: run at 02:00 local, non-fragile devices only, and only once per night."""
+
+    def __init__(self, scanner: VulnerabilityScanner, *, hour: int = SCAN_HOUR) -> None:
+        self.scanner = scanner
+        self.hour = hour
+        self.last_run_day: str | None = None
+
+    def due(self, now: float) -> bool:
+        from datetime import datetime
+
+        moment = datetime.fromtimestamp(now)
+        day = moment.strftime("%Y-%m-%d")
+        if moment.hour != self.hour:
+            return False
+        if self.last_run_day == day:
+            return False
+        self.last_run_day = day
+        return True
+
+    def run(self, devices: list[Device], *, now: float) -> list[ScanReport]:
+        if not self.due(now):
+            return []
+        reports = []
+        for device in devices:
+            reports.append(self.scanner.scan_device(device, now=now))
+        return reports
+
+
+def _severity_from_cvss(severity: str, score: float | None) -> Severity:
+    if score is not None:
+        if score >= 9.0:
+            return Severity.CRITICAL
+        if score >= 7.0:
+            return Severity.HIGH
+        if score >= 4.0:
+            return Severity.MEDIUM
+        return Severity.LOW
+    return {
+        "critical": Severity.CRITICAL,
+        "high": Severity.HIGH,
+        "medium": Severity.MEDIUM,
+        "low": Severity.LOW,
+    }.get(severity.lower(), Severity.MEDIUM)

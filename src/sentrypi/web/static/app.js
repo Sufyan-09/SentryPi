@@ -1,0 +1,810 @@
+/* SentryPi dashboard client.
+ *
+ * No framework and no build step on purpose: the appliance must be able to serve its
+ * own UI with no network access and no Node toolchain (NFR-01). Everything below talks
+ * to the REST API and listens to the SSE stream.
+ *
+ * Layman mode is enforced twice: the server strips technical fields from responses,
+ * and this client additionally skips rendering anything technical. Hiding a field in
+ * the DOM is not a security control, so the server does the real work.
+ */
+'use strict';
+
+const state = {
+  token: null,
+  session: null,
+  mode: 'layman',
+  alerts: [],
+  devices: [],
+  limits: {},
+  lastEventId: 0,
+};
+
+/* Severity always carries an icon name AND a word (never colour alone).
+ * The icons are sprite symbols, drawn from the shared design system. */
+const SEVERITY = {
+  info:     { icon: 'alert-info',     label: 'Info',     rank: 0 },
+  low:      { icon: 'alert-low',      label: 'Low',      rank: 1 },
+  medium:   { icon: 'alert-medium',   label: 'Medium',   rank: 2 },
+  high:     { icon: 'alert-high',     label: 'High',     rank: 3 },
+  critical: { icon: 'alert-critical', label: 'Critical', rank: 4 },
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/* Build an inline sprite icon. Uses the SVG namespace explicitly because
+ * createElement('svg') yields an HTML element that will not render inside a
+ * <use>. Decorative by default. */
+function icon(name) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `/icons.svg#${name}`);
+  svg.append(use);
+  return svg;
+}
+
+/* ── tiny helpers ───────────────────────────────────────────────── */
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === 'class') node.className = value;
+    else if (key === 'hidden') node.hidden = Boolean(value);
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (value !== undefined && value !== null) node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function bytes(value) {
+  const n = Number(value) || 0;
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
+}
+
+function ago(ts) {
+  if (!ts) return '—';
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts)));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
+
+function toast(message, kind = '') {
+  const node = el('div', { class: `toast ${kind}` }, message);
+  $('#toasts').append(node);
+  setTimeout(() => node.remove(), 6000);
+}
+
+/* ── API ────────────────────────────────────────────────────────── */
+
+async function api(path, options = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const response = await fetch(path, { ...options, headers });
+  const text = await response.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text }; }
+  if (!response.ok) {
+    const error = new Error((body && body.error && body.error.message) || `HTTP ${response.status}`);
+    error.status = response.status;
+    error.code = body && body.error && body.error.code;
+    error.body = body;
+    throw error;
+  }
+  return body;
+}
+
+/* ── authentication ─────────────────────────────────────────────── */
+
+function show(view) {
+  for (const id of ['login-view', 'password-view', 'app']) $(`#${id}`).hidden = true;
+  if (view) $(`#${view}`).hidden = false;
+}
+
+async function doLogin(form) {
+  const data = new FormData(form);
+  const body = {
+    username: data.get('username'),
+    password: data.get('password'),
+    totp: data.get('totp') || undefined,
+  };
+  try {
+    const result = await api('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) });
+    state.token = result.token;
+    state.session = result.session;
+    applyMode(result.session.mode || 'layman'); // syncs the toggle, not just the data
+    localStorage.setItem('sentrypi.token', state.token);
+    await afterLogin();
+  } catch (error) {
+    if (error.code === 'totp_required') {
+      $('#totp-row').hidden = false;
+      $('#login-error').textContent = 'Enter the code from your authenticator app.';
+    } else {
+      $('#login-error').textContent = error.message;
+    }
+    $('#login-error').hidden = false;
+  }
+}
+
+async function afterLogin() {
+  if (state.session && state.session.must_change) {
+    show('password-view');
+    return;
+  }
+  show('app');
+  await refreshAll();
+  connectStream();
+}
+
+async function changePassword(form) {
+  const data = new FormData(form);
+  try {
+    const result = await api('/api/v1/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current: data.get('current'), new: data.get('new') }),
+    });
+    state.token = result.token;
+    if (result.session) state.session = result.session; // clears must_change
+    localStorage.setItem('sentrypi.token', state.token);
+    toast('Password updated.', 'ok');
+    await afterLogin();
+  } catch (error) {
+    $('#password-error').textContent = error.message;
+    $('#password-error').hidden = false;
+  }
+}
+
+async function useRecoveryKey() {
+  const key = $('#login-form').elements.recovery.value;
+  if (!key) return;
+  try {
+    const result = await api('/api/v1/auth/recovery', {
+      method: 'POST', body: JSON.stringify({ key }),
+    });
+    $('#login-error').hidden = true;
+    toast(`Temporary password: ${result.temporary_password} — sign in and change it.`, 'ok');
+    $('#login-form').elements.password.value = result.temporary_password;
+  } catch (error) {
+    $('#login-error').textContent = error.message;
+    $('#login-error').hidden = false;
+  }
+}
+
+/* ── live stream ────────────────────────────────────────────────── */
+
+let stream = null;
+
+function connectStream() {
+  if (stream) stream.close();
+  stream = new EventSource('/api/v1/events/stream');
+  stream.addEventListener('hello', () => setStreamState('live', 'ok'));
+  stream.addEventListener('alert.new', (event) => {
+    const alert = JSON.parse(event.data);
+    const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
+    if (!exists) {
+      state.alerts.unshift(alert);
+      state.alerts = state.alerts.slice(0, 200);
+      renderFeed(state.alerts);
+      if (alert.severity === 'high' || alert.severity === 'critical') {
+        toast(alert.title);
+      }
+    }
+  });
+  stream.addEventListener('alert.translated', () => refreshAlerts());
+  stream.addEventListener('device.updated', () => refreshDevices());
+  stream.addEventListener('system.status', (event) => renderVitals(JSON.parse(event.data)));
+  stream.addEventListener('error', () => {
+    setStreamState('reconnecting', 'warn');
+  });
+  stream.addEventListener('open', () => setStreamState('live', 'ok'));
+}
+
+function setStreamState(text, kind) {
+  const pill = $('#stream-state');
+  if (!pill) return;
+  pill.textContent = text;
+  pill.className = `pill ${kind}`;
+}
+
+/* ── rendering ──────────────────────────────────────────────────── */
+
+function renderVitals(payload) {
+  const health = (payload && payload.health) || {};
+  const box = $('#vitals');
+  box.innerHTML = '';
+  if (health.unavailable) return;
+  const temp = Number(health.cpu_temp_c ?? 0);
+  const disk = Number(health.disk_used_pct ?? 0);
+  box.append(
+    el('span', { class: `pill ${temp >= 80 ? 'bad' : temp >= 70 ? 'warn' : ''}` }, `temp ${temp.toFixed(0)}°C`),
+    el('span', { class: `pill ${disk >= 90 ? 'bad' : disk >= 80 ? 'warn' : ''}` }, `disk ${disk.toFixed(0)}%`),
+    el('span', { class: `pill ${health.throttled ? 'bad' : 'ok'}` }, health.throttled ? 'throttled' : 'healthy'),
+  );
+}
+
+function renderFeed(alerts) {
+  const list = $('#alert-feed');
+  list.innerHTML = '';
+  if (!alerts.length) {
+    list.append(el('li', { class: 'empty' }, 'Nothing has happened yet. That is usually good news.'));
+    return;
+  }
+  for (const alert of alerts) list.append(alertItem(alert));
+}
+
+function alertItem(alert) {
+  const meta = SEVERITY[alert.severity] || SEVERITY.info;
+  const item = el('li', { class: `sev-${alert.severity}` });
+  item.append(
+    el('div', { class: 'title' },
+      el('strong', {}, alert.title),
+      el('span', { class: 'sev' },
+        el('span', { class: 'glyph' }, icon(meta.icon)),
+        el('span', {}, meta.label)),
+    ),
+  );
+  if (alert.translation) {
+    const body = alert.translation
+      .split('\n')
+      .filter((line) => !line.startsWith('Technical detail:'))
+      .join('\n')
+      .replace(/^(WHAT HAPPENED|WHY IT MATTERS|WHAT TO DO):\s*/gm, '');
+    item.append(el('p', { class: 'translation' }, body));
+  } else if (alert.description) {
+    item.append(el('p', { class: 'translation' }, alert.description));
+  } else if (alert.translation_status === 'pending') {
+    item.append(el('p', { class: 'translation muted' }, 'Preparing a plain-English summary…'));
+  }
+
+  const bits = [ago(alert.ts)];
+  if (alert.device_name) bits.push(alert.device_name);
+  if (state.mode === 'pro' && alert.rule_id) bits.push(alert.rule_id);
+  if (state.mode === 'pro' && alert.mitre && alert.mitre.length) bits.push(alert.mitre.join(', '));
+  if (alert.acknowledged) bits.push('acknowledged');
+  item.append(el('div', { class: 'meta' }, bits.map((b) => el('span', {}, b))));
+
+  if (state.mode === 'pro' && alert.translation && alert.translation.includes('Technical detail:')) {
+    item.append(el('p', { class: 'technical' },
+      alert.translation.split('Technical detail:')[1].trim()));
+  }
+  if (!alert.acknowledged) {
+    item.append(el('div', { class: 'row end' },
+      el('button', {
+        class: 'ghost small',
+        onclick: async () => {
+          await api(`/api/v1/alerts/${alert.alert_id}/acknowledge`, { method: 'POST', body: '{}' });
+          alert.acknowledged = true;
+          renderFeed(state.alerts);
+        },
+      }, 'Acknowledge')));
+  }
+  return item;
+}
+
+function sparkline(series) {
+  const width = 260, height = 40, pad = 2;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'spark');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  const values = series.map((p) => Number(p.bytes_out) + Number(p.bytes_in));
+  if (!values.length) return svg;
+  const max = Math.max(...values, 1);
+  const step = values.length > 1 ? (width - pad * 2) / (values.length - 1) : 0;
+  const points = values.map((v, i) => {
+    const x = pad + i * step;
+    const y = height - pad - (v / max) * (height - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  line.setAttribute('points', points.join(' '));
+  line.setAttribute('fill', 'none');
+  line.setAttribute('stroke', 'var(--accent-cyan)');
+  line.setAttribute('stroke-width', '1.6');
+  svg.append(line);
+  return svg;
+}
+
+function renderDevices() {
+  const grid = $('#device-grid');
+  grid.innerHTML = '';
+  if (!state.devices.length) {
+    grid.append(el('div', { class: 'card empty' }, 'No devices seen yet.'));
+    return;
+  }
+  for (const device of state.devices) {
+    const card = el('div', {
+      class: 'card device-card',
+      onclick: () => openDevice(device.device_id),
+    });
+    card.append(
+      el('div', { class: 'dev-head' },
+        el('div', {},
+          el('div', { class: 'dev-name' }, device.display_name),
+          el('div', { class: 'muted small' }, device.vendor || 'Unidentified manufacturer')),
+        el('span', { class: `trust ${device.trust}` }, device.trust)),
+    );
+    if (state.mode === 'pro') {
+      card.append(el('div', { class: 'muted small' },
+        `${device.mac} · ${device.ip || 'no address'}`));
+    }
+    card.append(sparkline((device.traffic && device.traffic.series) || []));
+    if (device.fragile) {
+      card.append(el('div', { class: 'muted small' },
+        `Not actively scanned: ${device.fragile_reason || 'flagged fragile'}`));
+    }
+    grid.append(card);
+  }
+}
+
+function renderCounts() {
+  const counts = state.counts || {};
+  const box = $('#severity-counts');
+  box.innerHTML = '';
+  for (const level of ['critical', 'high', 'medium', 'low', 'info']) {
+    const n = (counts.last_24h && counts.last_24h[level]) || 0;
+    box.append(el('div', { class: `count sev-${level}` },
+      el('b', {}, String(n)),
+      el('span', { class: 'count-label' }, icon(SEVERITY[level].icon), ' ' + SEVERITY[level].label)));
+  }
+  const dev = $('#device-counts');
+  dev.innerHTML = '';
+  const byTrust = {};
+  for (const d of state.devices) byTrust[d.trust] = (byTrust[d.trust] || 0) + 1;
+  for (const [key, value] of Object.entries(byTrust)) {
+    dev.append(el('div', { class: 'count' }, el('b', {}, String(value)), el('span', {}, key)));
+  }
+}
+
+function renderQueue() {
+  const list = $('#queue-feed');
+  list.innerHTML = '';
+  const pending = state.devices.filter((d) => d.trust === 'new' || d.trust === 'unknown');
+  if (!pending.length) {
+    list.append(el('li', { class: 'empty' }, 'Nothing is waiting for your review.'));
+    return;
+  }
+  for (const device of pending) {
+    list.append(el('li', {},
+      el('div', { class: 'title' },
+        el('strong', {}, device.display_name),
+        el('span', { class: 'muted small' }, `first seen ${ago(device.first_seen)}`)),
+      el('p', { class: 'muted small' },
+        `Unreviewed for ${Math.round((device.grace && device.grace.age_hours) || 0)} hours. ` +
+        'It becomes treated as fragile at 72 hours.'),
+      el('div', { class: 'row end' },
+        el('button', {
+          class: 'ghost', onclick: () => verifyDevice(device.device_id, false),
+        }, 'Not mine — ignore'),
+        el('button', {
+          class: 'primary', onclick: () => verifyDevice(device.device_id, true),
+        }, 'This is mine'))));
+  }
+}
+
+async function verifyDevice(deviceId, trusted) {
+  try {
+    await api(`/api/v1/devices/${deviceId}/verify`, {
+      method: 'POST', body: JSON.stringify({ trusted }),
+    });
+    toast(trusted ? 'Device confirmed.' : 'Device ignored.', 'ok');
+    await refreshDevices();
+    renderQueue();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/* ── device drawer ──────────────────────────────────────────────── */
+
+async function openDevice(deviceId) {
+  const drawer = $('#device-drawer');
+  const body = $('#drawer-body');
+  body.innerHTML = '';
+  drawer.hidden = false;
+  drawer.setAttribute('aria-hidden', 'false');
+  $('#drawer-backdrop').hidden = false;
+  $('#drawer-title').textContent = 'Loading…';
+
+  let device;
+  try {
+    device = await api(`/api/v1/devices/${deviceId}`);
+  } catch (error) {
+    toast(error.message, 'error');
+    closeDrawer();
+    return;
+  }
+
+  $('#drawer-title').textContent = device.display_name;
+  const facts = [
+    ['Status', device.trust],
+    ['First seen', ago(device.first_seen)],
+    ['Last seen', ago(device.last_seen)],
+  ];
+  if (state.mode === 'pro') {
+    facts.push(['MAC', device.mac], ['Address', device.ip || '—'], ['Class', device.device_class]);
+  }
+  if (device.fragile) facts.push(['Scan policy', `never scanned — ${device.fragile_reason || 'fragile'}`]);
+
+  body.append(el('dl', { class: 'kv' },
+    facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))])));
+
+  if (device.traffic && device.traffic.series && device.traffic.series.length) {
+    body.append(el('div', {},
+      el('h3', {}, 'Traffic'),
+      sparkline(device.traffic.series)));
+  }
+
+  if (device.model) {
+    body.append(el('h3', {}, state.mode === 'pro' ? 'Behaviour model' : 'Learning'));
+    body.append(el('p', { class: 'muted small' },
+      device.model.ready
+        ? `Learned from ${device.model.training_rows} normal samples. ${device.model.contamination_pct}% of recent activity was excluded from training.`
+        : `Still learning (${device.model.clean_snapshots} clean samples so far). Alerts will start once there is enough normal behaviour.`));
+  }
+
+  if (state.mode === 'pro' && (device.findings || []).length) {
+    body.append(el('h3', {}, 'Known issues'));
+    const list = el('ul', { class: 'feed compact' });
+    for (const finding of device.findings) {
+      list.append(el('li', {},
+        el('div', { class: 'title' },
+          el('strong', {}, finding.cve_id),
+          el('span', { class: `sev sev-${finding.severity}` }, finding.severity)),
+        el('p', { class: 'small' }, finding.summary)));
+    }
+    body.append(list);
+  }
+
+  if ((device.alerts || []).length) {
+    body.append(el('h3', {}, 'Recent activity'));
+    const list = el('ul', { class: 'feed compact' });
+    for (const alert of device.alerts.slice(0, 12)) list.append(alertItem(alert));
+    body.append(list);
+  }
+
+  body.append(el('h3', {}, 'Actions'));
+  const actions = el('div', { class: 'row' });
+  const targets = [['Block this device', 'block_mac', device.mac]];
+  if (device.ip) {
+    targets.push(['Block its address', 'block_ip', device.ip]);
+    targets.push(['Slow it down', 'rate_limit', device.ip]);
+  }
+  for (const [label, action, target] of targets) {
+    actions.append(el('button', {
+      onclick: () => requestRemediation(action, target, device.device_id, label),
+    }, label));
+  }
+  body.append(actions,
+    el('p', { class: 'muted small' },
+      'Nothing is applied until you confirm. Every action is written to the activity log.'));
+}
+
+function closeDrawer() {
+  $('#device-drawer').hidden = true;
+  $('#device-drawer').setAttribute('aria-hidden', 'true');
+  $('#drawer-backdrop').hidden = true;
+}
+
+/* ── remediation (two-phase) ────────────────────────────────────── */
+
+async function requestRemediation(action, target, deviceId, label) {
+  let request;
+  try {
+    request = await api('/api/v1/remediation/request', {
+      method: 'POST',
+      body: JSON.stringify({ action, target, device_id: deviceId }),
+    });
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+
+  const summary = {
+    block_mac: 'This device will be disconnected from the network immediately.',
+    block_ip: 'Traffic to and from this address will be dropped.',
+    rate_limit: 'This device will be slowed down but will stay connected.',
+  }[action] || 'This changes how the device can use the network.';
+
+  $('#modal-title').textContent = label;
+  $('#modal-body').innerHTML = '';
+  $('#modal-body').append(
+    el('p', {}, summary),
+    el('p', { class: 'muted small' },
+      `Target: ${target}. The change is recorded against your account.`),
+    el('p', { class: 'muted small' },
+      'If you are not in the same room as the device, consider whether you can undo this easily.'),
+  );
+
+  const confirmButton = $('#modal-confirm');
+  const cancelButton = $('#modal-cancel');
+  confirmButton.textContent = 'Confirm and apply';
+  confirmButton.disabled = false;
+
+  const close = () => { $('#modal').hidden = true; };
+  cancelButton.onclick = close;
+  confirmButton.onclick = async () => {
+    confirmButton.disabled = true;
+    try {
+      const result = await api('/api/v1/remediation/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ action_id: request.action_id, confirm_token: request.confirm_token }),
+      });
+      close();
+      if (result.ok) toast('Applied. You can undo this from the activity log.', 'ok');
+      else toast(result.error || 'The action could not be applied.', 'error');
+      await refreshAudit();
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      confirmButton.disabled = false;
+    }
+  };
+  $('#modal').hidden = false;
+}
+
+/* ── audit ──────────────────────────────────────────────────────── */
+
+async function refreshAudit() {
+  try {
+    const [history, verification, pending] = await Promise.all([
+      api('/api/v1/remediation/history?limit=100'),
+      api('/api/v1/remediation/audit-verify'),
+      api('/api/v1/remediation/pending'),
+    ]);
+    $('#audit-integrity').textContent = verification.ok
+      ? `chain verified (${verification.entries} entries)` : `chain broken at row ${verification.first_bad_row}`;
+    $('#audit-integrity').className = `pill ${verification.ok ? 'ok' : 'bad'}`;
+
+    const rows = $('#audit-rows');
+    rows.innerHTML = '';
+    if (!history.length) {
+      rows.append(el('tr', {}, el('td', { colspan: '5', class: 'empty' }, 'No actions taken yet.')));
+    }
+    for (const entry of history) {
+      rows.append(el('tr', {},
+        el('td', {}, ago(entry.ts)),
+        el('td', {}, entry.action),
+        el('td', {}, entry.target),
+        el('td', {}, entry.actor),
+        el('td', {}, entry.status)));
+    }
+
+    const list = $('#pending-feed');
+    list.innerHTML = '';
+    if (!pending.length) {
+      list.append(el('li', { class: 'empty' }, 'No actions are waiting for confirmation.'));
+    }
+    for (const item of pending) {
+      list.append(el('li', {},
+        el('div', { class: 'title' },
+          el('strong', {}, `${item.action} → ${item.target}`),
+          el('span', { class: 'muted small' }, ago(item.requested_ts))),
+        el('p', { class: 'muted small' }, `Requested by ${item.requested_by}. Expires if not confirmed.`)));
+    }
+  } catch { /* the audit tab is not critical */ }
+}
+
+/* ── system ─────────────────────────────────────────────────────── */
+
+async function refreshSystem() {
+  try {
+    const diagnostics = await api('/api/v1/diagnostics');
+    $('#diagnostics').textContent = JSON.stringify(diagnostics, null, 2);
+
+    const dl = $('#system-dl');
+    dl.innerHTML = '';
+    const facts = [
+      ['Environment', diagnostics.settings.env],
+      ['Hardware mode', diagnostics.settings.hal],
+      ['Placement', diagnostics.settings.topology],
+      ['Cache', diagnostics.settings.cache],
+      ['Translation', diagnostics.settings.llm_mode],
+      ['Schema', diagnostics.storage.schema_version],
+      ['Database', diagnostics.storage.integrity_ok ? 'integrity ok' : 'CHECK FAILED'],
+    ];
+    for (const [k, v] of facts) dl.append(el('dt', {}, k), el('dd', {}, String(v)));
+
+    const privacy = $('#privacy-dl');
+    privacy.innerHTML = '';
+    const p = diagnostics.privacy || {};
+    privacy.append(
+      el('dt', {}, 'Private addresses sent out'), el('dd', {}, 'never'),
+      el('dt', {}, 'Blocked lookups'), el('dd', {}, String(p.private_addresses_blocked ?? 0)),
+      el('dt', {}, 'GeoLite2 database'), el('dd', {}, p.geolite2_loaded ? 'loaded' : 'not installed (using the online fallback for public addresses only)'),
+      el('dt', {}, 'LLM'), el('dd', {}, (diagnostics.llm && diagnostics.llm.enabled) ? 'enabled' : 'disabled — templates in use'),
+    );
+
+    const rules = await api('/api/v1/rules');
+    const list = $('#rules-list');
+    list.innerHTML = '';
+    for (const rule of rules) {
+      list.append(el('li', {},
+        el('div', { class: 'title' },
+          el('strong', {}, `${rule.id} · ${rule.name.replace(/_/g, ' ')}`),
+          el('span', { class: `sev sev-${rule.severity}` }, rule.severity)),
+        state.mode === 'pro' ? el('p', { class: 'muted small' }, rule.description) : null,
+        rule.status === 'inert' ? el('p', { class: 'muted small' }, `Waiting for data: ${rule.status_detail}`) : null));
+    }
+  } catch { /* ignore */ }
+}
+
+/* ── refresh ────────────────────────────────────────────────────── */
+
+async function refreshAlerts() {
+  state.alerts = await api('/api/v1/alerts?limit=100');
+  renderFeed(state.alerts);
+}
+
+async function refreshDevices() {
+  state.devices = await api('/api/v1/devices');
+  renderDevices();
+  renderCounts();
+}
+
+async function refreshAll() {
+  try {
+    const [status, alerts, devices, counts, onboarding] = await Promise.all([
+      api('/api/v1/status'),
+      api('/api/v1/alerts?limit=100'),
+      api('/api/v1/devices'),
+      api('/api/v1/alerts/summary'),
+      api('/api/v1/onboarding/state'),
+    ]);
+    state.alerts = alerts;
+    state.devices = devices;
+    state.counts = counts;
+    state.status = status;
+
+    $('#env-pill').textContent = status.env;
+    $('#hal-pill').textContent = status.hal;
+    renderFeed(alerts);
+    renderDevices();
+    renderCounts();
+    renderQueue();
+    renderVitals({ health: status.health && status.health.reading });
+    renderMap(status);
+
+    if (!onboarding.consent) {
+      const banner = $('#consent-banner');
+      banner.hidden = false;
+      banner.innerHTML = '';
+      banner.append(
+        el('strong', {}, 'Before monitoring starts'),
+        el('p', { class: 'small' }, onboarding.consent_text),
+        el('button', {
+          class: 'primary',
+          onclick: async () => {
+            await api('/api/v1/onboarding/consent', { method: 'POST', body: JSON.stringify({ accepted: true }) });
+            banner.hidden = true;
+            toast('Consent recorded.', 'ok');
+          },
+        }, 'I confirm and accept'));
+    }
+
+    const warnings = $('#warnings');
+    warnings.innerHTML = '';
+    for (const warning of onboarding.warnings || []) {
+      warnings.append(el('div', { class: `banner ${warning.level}` },
+        el('strong', {}, warning.title),
+        el('p', { class: 'small' }, warning.detail)));
+    }
+
+    $('#device-grid').dataset.ready = '1';
+  } catch (error) {
+    if (error.status === 401) signOut();
+    else toast(error.message, 'error');
+  }
+}
+
+function renderMap(status) {
+  const map = $('#map');
+  map.innerHTML = '';
+  const rng = (seed) => {
+    let x = Math.sin(seed) * 10000;
+    return x - Math.floor(x);
+  };
+  const entries = Object.entries((status.geoip && status.geoip.by_country) || {});
+  const fallback = state.devices.slice(0, 8).map((d, i) => [
+    d.display_name, (d.traffic && d.traffic.series)
+      ? d.traffic.series.reduce((sum, p) => sum + Number(p.bytes_out), 0) : 1000 + i * 500,
+  ]);
+  const items = entries.length ? entries : fallback;
+  if (!items.length) {
+    map.append(el('div', { class: 'legend' }, 'No outbound traffic recorded yet.'));
+    return;
+  }
+  const max = Math.max(...items.map(([, v]) => Number(v) || 1), 1);
+  items.slice(0, 14).forEach(([label, value], index) => {
+    const size = 22 + Math.sqrt((Number(value) || 1) / max) * 46;
+    const marker = el('div', {
+      class: 'marker',
+      title: `${label} — ${bytes(value)}`,
+      style: `left:${(8 + rng(index + 1) * 84).toFixed(1)}%;top:${(12 + rng(index + 7) * 72).toFixed(1)}%;width:${size}px;height:${size}px;`,
+    }, size > 34 ? label.slice(0, 3) : '');
+    map.append(marker);
+  });
+  map.append(el('div', { class: 'legend' },
+    'Marker size follows outbound volume. Coordinates are illustrative; no address leaves this network.'));
+}
+
+/* ── wiring ─────────────────────────────────────────────────────── */
+
+function signOut() {
+  state.token = null;
+  localStorage.removeItem('sentrypi.token');
+  if (stream) stream.close();
+  show('login-view');
+}
+
+function applyMode(mode) {
+  state.mode = mode;
+  $$('.mode-toggle button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  document.body.dataset.mode = mode;
+  renderFeed(state.alerts);
+  renderDevices();
+}
+
+function setMode(mode) {
+  applyMode(mode);
+  api('/api/v1/settings/mode', { method: 'POST', body: JSON.stringify({ mode }) }).catch(() => {});
+}
+
+function wire() {
+  $('#login-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    doLogin(event.target);
+  });
+  $('#password-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    changePassword(event.target);
+  });
+  $('#recovery-btn').addEventListener('click', useRecoveryKey);
+  $('#signout').addEventListener('click', signOut);
+  $$('.mode-toggle button').forEach((button) => {
+    button.addEventListener('click', () => setMode(button.dataset.mode));
+  });
+  $$('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      $$('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+      $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab.dataset.tab));
+      if (tab.dataset.tab === 'audit') refreshAudit();
+      if (tab.dataset.tab === 'system') refreshSystem();
+    });
+  });
+  $('[data-close-drawer]').addEventListener('click', closeDrawer);
+  $('#drawer-backdrop').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { closeDrawer(); $('#modal').hidden = true; }
+  });
+  setInterval(() => { if (state.token) refreshDevices().catch(() => {}); }, 20000);
+  setInterval(() => { if (state.token) refreshAlerts().catch(() => {}); }, 45000);
+}
+
+async function boot() {
+  wire();
+  const saved = localStorage.getItem('sentrypi.token');
+  if (!saved) { show('login-view'); return; }
+  state.token = saved;
+  try {
+    state.session = await api('/api/v1/auth/session');
+    applyMode(state.session.mode || 'layman');
+    await afterLogin();
+  } catch {
+    signOut();
+  }
+}
+
+boot();

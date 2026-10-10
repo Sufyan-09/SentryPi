@@ -1,0 +1,286 @@
+"""M04 — capture aggregation (FR-11, FR-13).
+
+Turns ``PacketMeta`` into the two things the rest of the system consumes:
+
+* **Observations** — discrete evidence for the rules engine (a DNS query, a contact to
+  port 23, a refused connection, an ARP identity conflict).
+* **Metric accumulators** — the five per-device features that become a
+  ``MetricSnapshot`` on each rollup, and the Isolation Forest's input.
+
+Split deliberately: the rules engine wants events with identity (which port? which
+name?), the model wants numbers. Deriving both from one pass keeps the cost of adding
+a metric to one line instead of one module.
+
+``EveTailer`` ingests Suricata's ``eve.json``. It tolerates a truncated final line,
+which is what happens every time Suricata rotates the file — a tailer that crashes on
+that is a tailer that silently stops detecting (REL-04).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from sentrypi.core.events import EV_METRICS_TICK, EventBus
+from sentrypi.core.models import MetricSnapshot, Observation
+from sentrypi.hal.interfaces import PacketMeta
+
+log = logging.getLogger(__name__)
+
+DNS_DPI_PORTS = {53, 5353}
+CLEARTEXT_PORTS = {21, 23, 80, 8080}
+
+
+@dataclass
+class _Accumulator:
+    bytes_out: float = 0.0
+    bytes_in: float = 0.0
+    distinct_contacts: set[str] = field(default_factory=set)
+    dns_queries: float = 0.0
+    connections: float = 0.0
+
+    def reset(self) -> None:
+        self.bytes_out = self.bytes_in = self.dns_queries = self.connections = 0.0
+        self.distinct_contacts = set()
+
+
+class MetricAggregator:
+    """Single pass from frames to observations plus rolling per-device counters."""
+
+    def __init__(self, *, bus: EventBus | None = None, mac_to_device: Any = None) -> None:
+        self.bus = bus
+        self.mac_to_device = mac_to_device or (lambda mac: None)
+        self._acc: dict[str, _Accumulator] = defaultdict(_Accumulator)
+        self._last_rollup: dict[str, float] = {}
+        self._ip_to_mac: dict[str, str] = {}
+        self._counts: dict[str, int] = defaultdict(int)
+
+    # ------------------------------------------------------------------
+    def ingest(self, meta: PacketMeta, *, device_id: str | None = None, now: float | None = None) -> list[Observation]:
+        """Convert one frame into observations. Returns them (the caller fans out)."""
+        ts = now if now is not None else meta.ts
+        device_id = device_id or self.mac_to_device(meta.src_mac) or self.mac_to_device(meta.dst_mac)
+        if not device_id:
+            device_id = f"mac:{meta.src_mac}"
+
+        acc = self._acc[device_id]
+        out: list[Observation] = []
+
+        # -- ARP: identity conflicts are a L2 attack shape (SR-20)
+        if meta.proto == "arp":
+            if meta.src_ip and meta.src_mac:
+                previous = self._ip_to_mac.get(meta.src_ip)
+                if previous and previous != meta.src_mac:
+                    out.append(
+                        Observation(
+                            kind="arp_conflict",
+                            device_id=device_id,
+                            ts=ts,
+                            fields={
+                                "ip": meta.src_ip,
+                                "mac_a": previous,
+                                "mac_b": meta.src_mac,
+                            },
+                        )
+                    )
+                self._ip_to_mac[meta.src_ip] = meta.src_mac
+            return out
+
+        # -- DNS (SR-10, SR-11, SR-15)
+        if meta.dns_name:
+            acc.dns_queries += 1
+            out.append(
+                Observation(
+                    kind="dns_query",
+                    device_id=device_id,
+                    ts=ts,
+                    fields={"dns_name": meta.dns_name, "dport": meta.dport},
+                )
+            )
+            # SR-10 is a threshold rule on the dns_queries metric, so the metric stream
+            # needs a sample too — not just the discrete event.
+            out.append(
+                Observation(
+                    kind="metric", device_id=device_id, ts=ts, metric="dns_queries", value=1.0
+                )
+            )
+
+        # -- volume (SR-01, SR-02, SR-03, SR-17)
+        if meta.is_outbound:
+            acc.bytes_out += meta.length
+            out.append(
+                Observation(kind="metric", device_id=device_id, ts=ts, metric="bytes_out", value=meta.length)
+            )
+            if meta.dst_ip and meta.dst_is_external:
+                new_contact = meta.dst_ip not in acc.distinct_contacts
+                acc.distinct_contacts.add(meta.dst_ip)
+                out.append(
+                    Observation(
+                        kind="external_contact",
+                        device_id=device_id,
+                        ts=ts,
+                        fields={"dst_ip": meta.dst_ip, "dport": meta.dport},
+                    )
+                )
+                if new_contact:
+                    # SR-12 counts distinct contacts; the metric is a *new* contact, not
+                    # every packet, or the rule would fire on packet volume instead.
+                    out.append(
+                        Observation(
+                            kind="metric",
+                            device_id=device_id,
+                            ts=ts,
+                            metric="distinct_contacts",
+                            value=1.0,
+                        )
+                    )
+        else:
+            acc.bytes_in += meta.length
+            out.append(
+                Observation(kind="metric", device_id=device_id, ts=ts, metric="bytes_in", value=meta.length)
+            )
+
+        # -- connections and ports (SR-04, SR-09, SR-13, SR-14, SR-18, SR-19)
+        if meta.proto == "tcp" and meta.dport is not None:
+            inbound = not meta.is_outbound and "SYN" in (meta.flags or "")
+            if inbound:
+                out.append(
+                    Observation(
+                        kind="inbound_probe",
+                        device_id=device_id,
+                        ts=ts,
+                        fields={"dport": meta.dport, "src_ip": meta.src_ip},
+                    )
+                )
+            elif "SYN" in (meta.flags or ""):
+                acc.connections += 1
+                out.append(
+                    Observation(
+                        kind="port_contact",
+                        device_id=device_id,
+                        ts=ts,
+                        fields={
+                            "dport": meta.dport,
+                            "dst_ip": meta.dst_ip,
+                            "cleartext": meta.dport in CLEARTEXT_PORTS,
+                        },
+                    )
+                )
+                out.append(
+                    Observation(
+                        kind="metric",
+                        device_id=device_id,
+                        ts=ts,
+                        metric="connections",
+                        value=1.0,
+                    )
+                )
+            if "RST" in (meta.flags or ""):
+                out.append(
+                    Observation(
+                        kind="connection_refused",
+                        device_id=device_id,
+                        ts=ts,
+                        fields={"dport": meta.dport, "dst_ip": meta.dst_ip},
+                    )
+                )
+
+        for obs in out:
+            self._counts[obs.kind] += 1
+        return out
+
+    # ------------------------------------------------------------------
+    def rollup(self, device_id: str, now: float, *, window_s: int = 3600) -> MetricSnapshot | None:
+        """Emit a snapshot and reset the counters. ``window_s`` is the sample interval."""
+        acc = self._acc.get(device_id)
+        if acc is None:
+            return None
+        last = self._last_rollup.get(device_id)
+        if last is not None and (now - last) < window_s * 0.5:
+            return None
+        snapshot = MetricSnapshot(
+            device_id=device_id,
+            ts=now,
+            bytes_out=acc.bytes_out,
+            bytes_in=acc.bytes_in,
+            distinct_contacts=float(len(acc.distinct_contacts)),
+            dns_queries=acc.dns_queries,
+            connections=acc.connections,
+        )
+        acc.reset()
+        self._last_rollup[device_id] = now
+        if self.bus is not None:
+            self.bus.publish(EV_METRICS_TICK, snapshot.to_dict())
+        return snapshot
+
+    def rollup_all(self, now: float, *, window_s: int = 3600) -> list[MetricSnapshot]:
+        return [s for dev in list(self._acc) if (s := self.rollup(dev, now, window_s=window_s)) is not None]
+
+    def counters(self) -> dict[str, int]:
+        return dict(self._counts)
+
+    def reset(self) -> None:
+        self._acc.clear()
+        self._last_rollup.clear()
+        self._ip_to_mac.clear()
+        self._counts.clear()
+
+
+class EveTailer:
+    """Follows Suricata's ``eve.json`` and yields parsed alert records (REL-04)."""
+
+    def __init__(self, path: str | Path, *, from_start: bool = True) -> None:
+        self.path = Path(path)
+        self._position = 0 if from_start else self._size()
+        self._inode: int | None = None
+        self.malformed = 0
+
+    def _size(self) -> int:
+        try:
+            return self.path.stat().st_size
+        except OSError:
+            return 0
+
+    def poll(self) -> list[dict[str, Any]]:
+        """Read new complete lines. A partial trailing line is left for next time."""
+        if not self.path.exists():
+            return []
+        stat = self.path.stat()
+        if self._inode is not None and stat.st_ino != self._inode:
+            log.info("eve.json rotated; restarting from the top")
+            self._position = 0
+        self._inode = stat.st_ino
+        if stat.st_size < self._position:
+            self._position = 0
+
+        events: list[dict[str, Any]] = []
+        with self.path.open("r", encoding="utf-8", errors="replace") as fh:
+            fh.seek(self._position)
+            for line in fh:
+                if not line.endswith("\n"):
+                    break  # truncated final line — try again after the next write
+                self._position += len(line.encode("utf-8"))
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    self.malformed += 1
+                    log.debug("skipping malformed eve.json line (%d so far)", self.malformed)
+                    continue
+                if record.get("event_type") == "alert":
+                    events.append(record)
+        return events
+
+    def stream(self, stop: threading.Event, interval: float = 0.5) -> Iterator[dict[str, Any]]:
+        while not stop.is_set():
+            yield from self.poll()
+            time.sleep(interval)

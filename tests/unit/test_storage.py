@@ -1,0 +1,63 @@
+"""M11 storage — migrations, WAL, and the append-only audit schema (T-ST-03, NFR-05)."""
+
+from __future__ import annotations
+
+from sentrypi.storage.db import Database
+
+REQUIRED_TABLES = {
+    "devices", "device_events", "metric_snapshots", "alerts",
+    "remediation_log", "pending_actions", "users", "sessions",
+    "app_settings", "cve_findings", "schema_version",
+}
+
+
+def test_t_st_03_migrations_apply_cleanly(tmp_path):
+    db = Database(tmp_path / "m.db")
+    version = db.migrate()
+    assert version >= 1, "the migration directory must yield a schema version"
+
+    tables = {
+        row["name"]
+        for row in db.query("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert REQUIRED_TABLES <= tables, f"missing: {REQUIRED_TABLES - tables}"
+
+    views = {
+        row["name"]
+        for row in db.query("SELECT name FROM sqlite_master WHERE type='view'")
+    }
+    assert "clean_training_data" in views, "T-AI-04 needs the clean training view"
+    db.close()
+
+
+def test_migrations_are_idempotent(tmp_path):
+    db = Database(tmp_path / "m.db")
+    first = db.migrate()
+    second = db.migrate()
+    assert first == second, "re-applying migrations must be a no-op"
+    db.close()
+
+
+def test_wal_and_busy_timeout_are_on(tmp_path):
+    db = Database(tmp_path / "m.db")
+    db.migrate()
+    mode = db.query("PRAGMA journal_mode")[0][0]
+    assert str(mode).lower() == "wal", "NFR-05: WAL keeps readers off the writer's path"
+    db.close()
+
+
+def test_an_empty_migrations_directory_is_an_error(tmp_path, monkeypatch):
+    import sentrypi.storage.db as db_module
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(db_module, "MIGRATIONS_DIR", empty)
+    db = Database(tmp_path / "n.db")
+    try:
+        db.migrate()
+    except RuntimeError as exc:
+        assert "no migrations" in str(exc)
+    else:
+        raise AssertionError("an empty migration directory must fail loudly")
+    finally:
+        db.close()

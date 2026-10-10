@@ -1,0 +1,42 @@
+[Unit]
+Description=SentryPi home network security appliance
+Documentation=file:///opt/sentrypi/deploy/README.md
+After=sentrypi-helper.service network-online.target
+Wants=network-online.target
+Requires=sentrypi-helper.service
+
+[Service]
+Type=simple
+User=sentrypi
+Group=sentrypi
+WorkingDirectory=/opt/sentrypi
+Environment=SENTRYPI_HAL=real
+Environment=SENTRYPI_ENV=prod
+Environment=SENTRYPI_DATA_DIR=/var/lib/sentrypi
+Environment=SENTRYPI_DB_PATH=/var/lib/sentrypi/sentrypi.db
+Environment=SENTRYPI_CONFIG_DIR=/opt/sentrypi/config
+Environment=PYTHONUNBUFFERED=1
+# SENTRYPI_SECRET_KEY lives here (0600, root:sentrypi); T-CF-01 refuses to boot
+# env=prod with the default secret, so this file must exist on a real appliance.
+EnvironmentFile=-/etc/sentrypi.env
+# Bound to loopback by default: the management interface is separate from the
+# data path (FR-01). Set SENTRYPI_HOST=0.0.0.0 in /etc/sentrypi.env only if the
+# LAN-side exposure has been reviewed.
+ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --host 127.0.0.1 --port 5000
+Restart=on-failure
+RestartSec=3
+
+# AF_PACKET capture on br0 (M04) without running the app as root.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/sentrypi
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

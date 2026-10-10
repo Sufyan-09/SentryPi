@@ -1,0 +1,710 @@
+"""M11 — repositories.
+
+One class per aggregate. Rules the tests actually assert on:
+
+* ``MetricRepo.clean_snapshots`` reads the ``clean_training_data`` **view**, never the
+  table, so a contaminated row cannot be trained on (FR-14 / T-AI-04).
+* ``MetricRepo.mark_contaminated`` is synchronous — it commits before returning, so a
+  rule that fires mid-training is recorded before the detector's caller resumes.
+* ``RemediationRepo.append`` is hash-chained; ``verify_chain`` detects tampering that
+  bypassed the append-only triggers.
+* ``AlertRepo.insert`` deduplicates on ``dedup_key`` within a cooldown window so a
+  rule that keeps being true produces one alert per episode (T-SR-*c).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+from typing import Any
+
+from sentrypi.core.ids import new_id, new_token, normalise_mac, stable_id
+from sentrypi.core.models import (
+    Alert,
+    Device,
+    DeviceClass,
+    MetricSnapshot,
+    RemediationAction,
+    Severity,
+    TrustState,
+)
+from sentrypi.storage.db import Database
+
+log = logging.getLogger(__name__)
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _j(value: Any) -> str:
+    return json.dumps(value, default=str)
+
+
+def _loads(value: str | None, default: Any) -> Any:
+    if not value:
+        return default
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return default
+
+
+# ---------------------------------------------------------------------------
+class DeviceRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def upsert(self, device: Device) -> Device:
+        device.mac = normalise_mac(device.mac)
+        if not device.device_id:
+            device.device_id = stable_id(device.mac)
+        self.db.execute(
+            """
+            INSERT INTO devices (device_id, mac, ip, hostname, vendor, model, device_class, trust,
+                                 fragile, fragile_reason, first_seen, last_seen, services, labels, notes)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(mac) DO UPDATE SET
+                ip        = COALESCE(excluded.ip, devices.ip),
+                hostname  = COALESCE(excluded.hostname, devices.hostname),
+                vendor    = COALESCE(excluded.vendor, devices.vendor),
+                model     = COALESCE(excluded.model, devices.model),
+                last_seen = MAX(devices.last_seen, excluded.last_seen),
+                services  = excluded.services
+            """,
+            (
+                device.device_id, device.mac, device.ip, device.hostname, device.vendor, device.model,
+                device.device_class.value, device.trust.value, int(device.fragile), device.fragile_reason,
+                device.first_seen, device.last_seen, _j(device.services), _j(device.labels), device.notes,
+            ),
+        )
+        stored = self.get_by_mac(device.mac)
+        return stored or device
+
+    def get(self, device_id: str) -> Device | None:
+        row = self.db.query_one("SELECT * FROM devices WHERE device_id = ?", (device_id,))
+        return None if row is None else self._row(row)
+
+    def get_by_mac(self, mac: str) -> Device | None:
+        row = self.db.query_one("SELECT * FROM devices WHERE mac = ?", (mac,))
+        return None if row is None else self._row(row)
+
+    def ensure(self, mac: str, *, ip: str | None = None, ts: float | None = None, **fields: Any) -> Device:
+        """Get-or-create by MAC. The one entry point discovery should use."""
+        mac = normalise_mac(mac)
+        existing = self.get_by_mac(mac)
+        now = ts if ts is not None else _now()
+        if existing is not None:
+            changed = False
+            if ip and ip != existing.ip:
+                existing.ip = ip
+                changed = True
+            for key, value in fields.items():
+                if value is not None and getattr(existing, key, None) != value:
+                    setattr(existing, key, value)
+                    changed = True
+            existing.last_seen = now
+            self._touch(existing)
+            return existing
+        # Drop explicit ``None`` values: they mean "nothing learned this time", and
+        # passing them to the dataclass would clobber a field's default (a None
+        # ``device_class`` used to crash the trust lookup).
+        clean = {k: v for k, v in fields.items() if v is not None}
+        device = Device(
+            device_id=stable_id(mac),
+            mac=mac,
+            ip=ip,
+            first_seen=now,
+            last_seen=now,
+            **clean,
+        )
+        return self.upsert(device)
+
+    def _touch(self, device: Device) -> None:
+        self.db.execute(
+            """
+            UPDATE devices SET ip=?, hostname=COALESCE(?, hostname), vendor=COALESCE(?, vendor),
+                model=COALESCE(?, model), device_class=?, last_seen=?, services=?, labels=?
+            WHERE device_id=?
+            """,
+            (
+                device.ip, device.hostname, device.vendor, device.model, device.device_class.value,
+                device.last_seen, _j(device.services), _j(device.labels), device.device_id,
+            ),
+        )
+
+    def set_trust(self, device_id: str, trust: TrustState, *, fragile: bool | None = None,
+                  reason: str | None = None) -> None:
+        if fragile is None:
+            self.db.execute("UPDATE devices SET trust=? WHERE device_id=?", (trust.value, device_id))
+            return
+        self.db.execute(
+            "UPDATE devices SET trust=?, fragile=?, fragile_reason=? WHERE device_id=?",
+            (trust.value, int(fragile), reason, device_id),
+        )
+
+    def list(self, *, trust: str | None = None, limit: int = 500) -> list[Device]:
+        if trust:
+            rows = self.db.query(
+                "SELECT * FROM devices WHERE trust=? ORDER BY last_seen DESC LIMIT ?", (trust, limit)
+            )
+        else:
+            rows = self.db.query("SELECT * FROM devices ORDER BY last_seen DESC LIMIT ?", (limit,))
+        return [self._row(r) for r in rows]
+
+    def count(self) -> int:
+        return int(self.db.scalar("SELECT COUNT(*) FROM devices") or 0)
+
+    def add_event(self, device_id: str, kind: str, *, ts: float | None = None, detail: str = "") -> None:
+        self.db.execute(
+            "INSERT INTO device_events (device_id, ts, kind, detail) VALUES (?,?,?,?)",
+            (device_id, ts if ts is not None else _now(), kind, detail),
+        )
+
+    def events(self, device_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT ts, kind, detail FROM device_events WHERE device_id=? ORDER BY ts DESC LIMIT ?",
+            (device_id, limit),
+        )
+        return [dict(r) for r in rows]
+
+    @staticmethod
+    def _row(row: Any) -> Device:
+        return Device(
+            device_id=row["device_id"],
+            mac=row["mac"],
+            ip=row["ip"],
+            hostname=row["hostname"],
+            vendor=row["vendor"],
+            model=row["model"],
+            device_class=DeviceClass(row["device_class"]),
+            trust=TrustState(row["trust"]),
+            fragile=bool(row["fragile"]),
+            fragile_reason=row["fragile_reason"],
+            first_seen=row["first_seen"],
+            last_seen=row["last_seen"],
+            services=_loads(row["services"], []),
+            labels=_loads(row["labels"], []),
+            notes=row["notes"],
+        )
+
+
+# ---------------------------------------------------------------------------
+class MetricRepo:
+    """Snapshot store. ``clean_snapshots`` is the trainer's only legal input."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def upsert(self, snap: MetricSnapshot) -> None:
+        self.db.execute(
+            """
+            INSERT INTO metric_snapshots (device_id, ts, bytes_out, bytes_in, distinct_contacts,
+                                          dns_queries, connections)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(device_id, ts) DO UPDATE SET
+                bytes_out=excluded.bytes_out, bytes_in=excluded.bytes_in,
+                distinct_contacts=excluded.distinct_contacts, dns_queries=excluded.dns_queries,
+                connections=excluded.connections
+            """,
+            (snap.device_id, snap.ts, snap.bytes_out, snap.bytes_in, snap.distinct_contacts,
+             snap.dns_queries, snap.connections),
+        )
+
+    def mark_contaminated(self, device_id: str, ts_from: float, ts_to: float, rule_id: str) -> int:
+        """FR-14: synchronous, committed immediately, never reversible by deletion."""
+        cursor = self.db.execute(
+            """
+            UPDATE metric_snapshots
+               SET is_contaminated=1, contamination_rule=?
+             WHERE device_id=? AND ts>=? AND ts<=? AND is_contaminated=0
+            """,
+            (rule_id, device_id, ts_from, ts_to),
+        )
+        return int(cursor.rowcount or 0)
+
+    def clean_snapshots(self, device_id: str, limit: int = 10_000) -> list[MetricSnapshot]:
+        rows = self.db.query(
+            "SELECT * FROM clean_training_data WHERE device_id=? ORDER BY ts ASC LIMIT ?",
+            (device_id, limit),
+        )
+        return [self._row(r) for r in rows]
+
+    def all_snapshots(self, device_id: str, limit: int = 10_000) -> list[MetricSnapshot]:
+        rows = self.db.query(
+            "SELECT * FROM metric_snapshots WHERE device_id=? ORDER BY ts ASC LIMIT ?",
+            (device_id, limit),
+        )
+        return [self._row(r) for r in rows]
+
+    def clean_count(self, device_id: str) -> int:
+        return int(
+            self.db.scalar("SELECT COUNT(*) FROM clean_training_data WHERE device_id=?", (device_id,)) or 0
+        )
+
+    def total_count(self, device_id: str) -> int:
+        return int(
+            self.db.scalar("SELECT COUNT(*) FROM metric_snapshots WHERE device_id=?", (device_id,)) or 0
+        )
+
+    def contaminated_fraction(self, device_id: str) -> float:
+        total = self.total_count(device_id)
+        if total == 0:
+            return 0.0
+        return round(1.0 - self.clean_count(device_id) / total, 4)
+
+    def baseline_median(self, device_id: str, metric: str, since_ts: float) -> float | None:
+        """Median of a clean metric over a window — feeds the SR-03/SR-19 baseline rules."""
+        if metric not in MetricSnapshot.FEATURES:
+            raise ValueError(f"unknown metric: {metric}")
+        rows = self.db.query(
+            f"SELECT {metric} AS v FROM clean_training_data WHERE device_id=? AND ts>=? ORDER BY v",
+            (device_id, since_ts),
+        )
+        values = [float(r["v"]) for r in rows if r["v"] is not None]
+        if len(values) < 5:
+            return None
+        mid = len(values) // 2
+        return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
+    def latest(self, device_id: str) -> MetricSnapshot | None:
+        row = self.db.query_one(
+            "SELECT * FROM metric_snapshots WHERE device_id=? ORDER BY ts DESC LIMIT 1", (device_id,)
+        )
+        return None if row is None else self._row(row)
+
+    def purge_before(self, cutoff_ts: float, *, keep_contaminated: bool = True) -> int:
+        """FR-28 retention. Contaminated rows are forensic evidence and are kept."""
+        if keep_contaminated:
+            cursor = self.db.execute(
+                "DELETE FROM metric_snapshots WHERE ts < ? AND is_contaminated = 0", (cutoff_ts,)
+            )
+        else:
+            cursor = self.db.execute("DELETE FROM metric_snapshots WHERE ts < ?", (cutoff_ts,))
+        return int(cursor.rowcount or 0)
+
+    @staticmethod
+    def _row(row: Any) -> MetricSnapshot:
+        return MetricSnapshot(
+            device_id=row["device_id"],
+            ts=row["ts"],
+            bytes_out=row["bytes_out"],
+            bytes_in=row["bytes_in"],
+            distinct_contacts=row["distinct_contacts"],
+            dns_queries=row["dns_queries"],
+            connections=row["connections"],
+        )
+
+
+# ---------------------------------------------------------------------------
+class AlertRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def insert(self, alert: Alert, *, cooldown_s: int = 0) -> bool:
+        """Insert unless an identical ``dedup_key`` fired inside ``cooldown_s``.
+
+        Returns True when a new row was written. Deduplication is what makes
+        "fires exactly once per qualifying episode" true (T-SR-*).
+
+        When no ``dedup_key`` is supplied one is derived from the alert's identity,
+        because the safe default for a security appliance is one alert per episode,
+        not one per evaluation tick.
+        """
+        if not alert.dedup_key:
+            alert.dedup_key = "|".join(
+                str(part) for part in (alert.source, alert.rule_id, alert.device_id) if part
+            )
+        if alert.dedup_key and cooldown_s > 0:
+            existing = self.db.query_one(
+                "SELECT ts FROM alerts WHERE dedup_key=? AND ts >= ? ORDER BY ts DESC LIMIT 1",
+                (alert.dedup_key, alert.ts - cooldown_s),
+            )
+            if existing is not None:
+                return False
+        self.db.execute(
+            """
+            INSERT OR REPLACE INTO alerts (alert_id, ts, severity, title, description, source,
+                device_id, device_name, rule_id, mitre, evidence, translation, translation_status,
+                acknowledged, dedup_key)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                alert.alert_id, alert.ts, alert.severity.value, alert.title, alert.description,
+                alert.source, alert.device_id, alert.device_name, alert.rule_id, _j(alert.mitre),
+                _j(alert.evidence), alert.translation, alert.translation_status,
+                int(alert.acknowledged), alert.dedup_key,
+            ),
+        )
+        return True
+
+    def get(self, alert_id: str) -> Alert | None:
+        row = self.db.query_one("SELECT * FROM alerts WHERE alert_id=?", (alert_id,))
+        return None if row is None else self._row(row)
+
+    def list(self, *, limit: int = 100, severity: str | None = None,
+             device_id: str | None = None) -> list[Alert]:
+        sql = "SELECT * FROM alerts WHERE 1=1"
+        params: list[Any] = []
+        if severity:
+            sql += " AND severity=?"
+            params.append(severity)
+        if device_id:
+            sql += " AND device_id=?"
+            params.append(device_id)
+        sql += " ORDER BY ts DESC LIMIT ?"
+        params.append(limit)
+        return [self._row(r) for r in self.db.query(sql, params)]
+
+    def pending_translation(self, limit: int = 20) -> list[Alert]:
+        rows = self.db.query(
+            "SELECT * FROM alerts WHERE translation_status='pending' ORDER BY ts ASC LIMIT ?", (limit,)
+        )
+        return [self._row(r) for r in rows]
+
+    def set_translation(self, alert_id: str, text: str, status: str = "done") -> None:
+        self.db.execute(
+            "UPDATE alerts SET translation=?, translation_status=? WHERE alert_id=?",
+            (text, status, alert_id),
+        )
+
+    def acknowledge(self, alert_id: str, value: bool = True) -> None:
+        self.db.execute("UPDATE alerts SET acknowledged=? WHERE alert_id=?", (int(value), alert_id))
+
+    def counts_by_severity(self, since_ts: float) -> dict[str, int]:
+        rows = self.db.query(
+            "SELECT severity, COUNT(*) AS n FROM alerts WHERE ts>=? GROUP BY severity", (since_ts,)
+        )
+        return {r["severity"]: int(r["n"]) for r in rows}
+
+    def purge_before(self, cutoff_ts: float) -> int:
+        return int(self.db.execute("DELETE FROM alerts WHERE ts < ?", (cutoff_ts,)).rowcount or 0)
+
+    @staticmethod
+    def _row(row: Any) -> Alert:
+        return Alert(
+            alert_id=row["alert_id"],
+            ts=row["ts"],
+            severity=Severity(row["severity"]),
+            title=row["title"],
+            description=row["description"],
+            source=row["source"],
+            device_id=row["device_id"],
+            device_name=row["device_name"],
+            rule_id=row["rule_id"],
+            mitre=_loads(row["mitre"], []),
+            evidence=_loads(row["evidence"], {}),
+            translation=row["translation"],
+            translation_status=row["translation_status"],
+            acknowledged=bool(row["acknowledged"]),
+            dedup_key=row["dedup_key"],
+        )
+
+
+# ---------------------------------------------------------------------------
+class RemediationRepo:
+    """Append-only, hash-chained audit log (FR-22).
+
+    ``row_hash = sha256(prev_hash || canonical(fields))``. SQLite triggers already
+    make UPDATE/DELETE impossible through the API; the chain additionally detects a
+    direct file edit, which the triggers cannot.
+    """
+
+    GENESIS = "0" * 64
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def _last_hash(self) -> str:
+        row = self.db.query_one("SELECT row_hash FROM remediation_log ORDER BY id DESC LIMIT 1")
+        return self.GENESIS if row is None else str(row["row_hash"])
+
+    @staticmethod
+    def _digest(prev_hash: str, payload: dict[str, Any]) -> str:
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256((prev_hash + canonical).encode("utf-8")).hexdigest()
+
+    def append(
+        self,
+        *,
+        action_id: str,
+        action: str,
+        target: str,
+        actor: str,
+        status: str,
+        device_id: str | None = None,
+        alert_id: str | None = None,
+        params: dict[str, Any] | None = None,
+        result: str | None = None,
+        error: str | None = None,
+        rollback_of: str | None = None,
+        ts: float | None = None,
+    ) -> str:
+        ts = ts if ts is not None else _now()
+        params = params or {}
+        prev = self._last_hash()
+        payload = {
+            "action_id": action_id, "ts": ts, "action": action, "target": target,
+            "device_id": device_id, "alert_id": alert_id, "actor": actor, "status": status,
+            "params": params, "result": result, "error": error, "rollback_of": rollback_of,
+        }
+        digest = self._digest(prev, payload)
+        self.db.execute(
+            """
+            INSERT INTO remediation_log (action_id, ts, action, target, device_id, alert_id, actor,
+                status, params, result, error, rollback_of, prev_hash, row_hash)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (action_id, ts, action, target, device_id, alert_id, actor, status, _j(params),
+             result, error, rollback_of, prev, digest),
+        )
+        return digest
+
+    def list(self, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self.db.query("SELECT * FROM remediation_log ORDER BY ts DESC LIMIT ?", (limit,))
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["params"] = _loads(item["params"], {})
+            out.append(item)
+        return out
+
+    def for_action(self, action_id: str) -> list[dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT * FROM remediation_log WHERE action_id=? ORDER BY id ASC", (action_id,)
+        )
+        return [dict(r) for r in rows]
+
+    def verify_chain(self) -> tuple[bool, str | None]:
+        """Recompute every hash. Returns ``(ok, first_bad_id)``."""
+        prev = self.GENESIS
+        for row in self.db.query("SELECT * FROM remediation_log ORDER BY id ASC"):
+            payload = {
+                "action_id": row["action_id"], "ts": row["ts"], "action": row["action"],
+                "target": row["target"], "device_id": row["device_id"], "alert_id": row["alert_id"],
+                "actor": row["actor"], "status": row["status"], "params": _loads(row["params"], {}),
+                "result": row["result"], "error": row["error"], "rollback_of": row["rollback_of"],
+            }
+            expected = self._digest(prev, payload)
+            if expected != row["row_hash"] or prev != row["prev_hash"]:
+                return False, str(row["id"])
+            prev = row["row_hash"]
+        return True, None
+
+
+# ---------------------------------------------------------------------------
+class PendingActionRepo:
+    """Two-phase destructive actions (FR-22, T-RM-01)."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def create(self, action: RemediationAction, ttl_s: int = 300) -> RemediationAction:
+        action.confirm_token = action.confirm_token or new_token(16)
+        self.db.execute(
+            """
+            INSERT INTO pending_actions (action_id, action, target, device_id, alert_id, requested_by,
+                requested_ts, confirm_token, status, params, expires_ts)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (action.action_id, action.action, action.target, action.device_id, action.alert_id,
+             action.requested_by, action.requested_ts, action.confirm_token, action.status,
+             _j(action.params), action.requested_ts + ttl_s),
+        )
+        return action
+
+    def get(self, action_id: str) -> RemediationAction | None:
+        row = self.db.query_one("SELECT * FROM pending_actions WHERE action_id=?", (action_id,))
+        return None if row is None else self._row(row)
+
+    def list_pending(self) -> list[RemediationAction]:
+        rows = self.db.query(
+            "SELECT * FROM pending_actions WHERE status='pending' ORDER BY requested_ts DESC"
+        )
+        return [self._row(r) for r in rows]
+
+    def set_status(self, action_id: str, status: str, *, error: str | None = None) -> None:
+        self.db.execute(
+            "UPDATE pending_actions SET status=?, error=? WHERE action_id=?", (status, error, action_id)
+        )
+
+    def expired(self, now: float) -> list[str]:
+        rows = self.db.query(
+            "SELECT action_id FROM pending_actions WHERE status='pending' AND expires_ts < ?", (now,)
+        )
+        return [str(r["action_id"]) for r in rows]
+
+    @staticmethod
+    def _row(row: Any) -> RemediationAction:
+        return RemediationAction(
+            action_id=row["action_id"],
+            action=row["action"],
+            target=row["target"],
+            device_id=row["device_id"],
+            requested_ts=row["requested_ts"],
+            requested_by=row["requested_by"],
+            status=row["status"],
+            confirm_token=row["confirm_token"],
+            alert_id=row["alert_id"],
+            params=_loads(row["params"], {}),
+            error=row["error"],
+        )
+
+
+# ---------------------------------------------------------------------------
+class UserRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def create(self, username: str, password_hash: str, *, must_change: bool = True,
+               recovery_hash: str | None = None) -> str:
+        user_id = new_id("u-")
+        self.db.execute(
+            """
+            INSERT INTO users (user_id, username, password_hash, must_change, recovery_hash, created_ts)
+            VALUES (?,?,?,?,?,?)
+            """,
+            (user_id, username.lower(), password_hash, int(must_change), recovery_hash, _now()),
+        )
+        return user_id
+
+    def get_by_username(self, username: str) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT * FROM users WHERE username=?", (username.lower(),))
+        return None if row is None else dict(row)
+
+    def get(self, user_id: str) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT * FROM users WHERE user_id=?", (user_id,))
+        return None if row is None else dict(row)
+
+    def count(self) -> int:
+        return int(self.db.scalar("SELECT COUNT(*) FROM users") or 0)
+
+    def update(self, user_id: str, **fields: Any) -> None:
+        if not fields:
+            return
+        columns = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE users SET {columns} WHERE user_id=?", (*fields.values(), user_id))
+
+    def record_login(self, user_id: str, ok: bool) -> None:
+        if ok:
+            self.db.execute(
+                "UPDATE users SET last_login_ts=?, failed_attempts=0 WHERE user_id=?", (_now(), user_id)
+            )
+        else:
+            self.db.execute("UPDATE users SET failed_attempts=failed_attempts+1 WHERE user_id=?", (user_id,))
+
+
+class SessionRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def create(self, user_id: str, ttl_s: int, *, user_agent: str = "", remote_addr: str = "") -> str:
+        session_id = new_id("s-")
+        now = _now()
+        self.db.execute(
+            """
+            INSERT INTO sessions (session_id, user_id, created_ts, last_seen_ts, expires_ts, revoked,
+                user_agent, remote_addr)
+            VALUES (?,?,?,?,?,0,?,?)
+            """,
+            (session_id, user_id, now, now, now + ttl_s, user_agent[:200], remote_addr[:64]),
+        )
+        return session_id
+
+    def get(self, session_id: str) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT * FROM sessions WHERE session_id=?", (session_id,))
+        return None if row is None else dict(row)
+
+    def touch(self, session_id: str) -> None:
+        self.db.execute("UPDATE sessions SET last_seen_ts=? WHERE session_id=?", (_now(), session_id))
+
+    def revoke(self, session_id: str) -> None:
+        self.db.execute("UPDATE sessions SET revoked=1 WHERE session_id=?", (session_id,))
+
+    def revoke_all(self, user_id: str) -> None:
+        self.db.execute("UPDATE sessions SET revoked=1 WHERE user_id=?", (user_id,))
+
+    def revoke_all_except(self, user_id: str, keep_session_id: str) -> int:
+        """Kill every session but one — used after a password change."""
+        cursor = self.db.execute(
+            "UPDATE sessions SET revoked=1 WHERE user_id=? AND session_id<>?",
+            (user_id, keep_session_id),
+        )
+        return int(cursor.rowcount or 0)
+
+
+class SettingsRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def get(self, key: str, default: Any = None) -> Any:
+        row = self.db.query_one("SELECT value FROM app_settings WHERE key=?", (key,))
+        return default if row is None else _loads(row["value"], default)
+
+    def set(self, key: str, value: Any) -> None:
+        self.db.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, _j(value)),
+        )
+
+    def all(self) -> dict[str, Any]:
+        return {r["key"]: _loads(r["value"], None) for r in self.db.query("SELECT key, value FROM app_settings")}
+
+
+class CveRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def add_finding(self, device_id: str, *, port: int | None, product: str, version: str,
+                    cve_id: str, severity: str, summary: str, ts: float | None = None) -> None:
+        self.db.execute(
+            """
+            INSERT OR REPLACE INTO cve_findings (device_id, ts, port, product, version, cve_id,
+                severity, summary)
+            VALUES (?,?,?,?,?,?,?,?)
+            """,
+            (device_id, ts if ts is not None else _now(), port, product, version, cve_id, severity,
+             summary[:600]),
+        )
+
+    def for_device(self, device_id: str) -> list[dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT * FROM cve_findings WHERE device_id=? ORDER BY severity DESC, ts DESC", (device_id,)
+        )
+        return [dict(r) for r in rows]
+
+    def add_credential(self, device_id: str, *, port: int, service: str, username: str,
+                       status: str, ts: float | None = None) -> None:
+        self.db.execute(
+            """
+            INSERT OR REPLACE INTO device_credentials_found (device_id, ts, port, service, username, status)
+            VALUES (?,?,?,?,?,?)
+            """,
+            (device_id, ts if ts is not None else _now(), port, service, username, status),
+        )
+
+    def credentials_for_device(self, device_id: str) -> list[dict[str, Any]]:
+        rows = self.db.query("SELECT * FROM device_credentials_found WHERE device_id=?", (device_id,))
+        return [dict(r) for r in rows]
+
+
+class OtaRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def record(self, *, to_version: str, sha256: str, signature_ok: bool, status: str,
+               from_version: str | None = None, detail: str = "") -> None:
+        self.db.execute(
+            """
+            INSERT INTO ota_history (ts, from_version, to_version, sha256, signature_ok, status, detail)
+            VALUES (?,?,?,?,?,?,?)
+            """,
+            (_now(), from_version, to_version, sha256, int(signature_ok), status, detail[:600]),
+        )
+
+    def history(self, limit: int = 20) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.db.query(
+            "SELECT * FROM ota_history ORDER BY ts DESC LIMIT ?", (limit,)
+        )]

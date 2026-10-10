@@ -1,0 +1,217 @@
+"""M02 — hardware abstraction contracts (D-01, D-02).
+
+The application's only coupling to hardware. ``Ports and adapters``: business logic
+depends on these Protocols, never on Scapy, ``subprocess``, ``/sys`` or ``nft``.
+
+Acceptance for M02 (file 03): *no module outside ``hal/`` imports Scapy-sniff,
+``subprocess`` or touches ``/sys``*. ``tests/unit/test_hal_boundary.py`` enforces it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+# ---------------------------------------------------------------------------
+# Value objects crossing the boundary
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PacketMeta:
+    """Metadata extracted from one frame. Payload bytes never leave the HAL."""
+
+    ts: float
+    src_mac: str
+    dst_mac: str
+    src_ip: str | None = None
+    dst_ip: str | None = None
+    proto: str = "ip"
+    sport: int | None = None
+    dport: int | None = None
+    length: int = 0
+    is_outbound: bool = True
+    flags: str = ""                 # TCP flags, e.g. "SYN", "RST" (refused connection)
+    dns_name: str | None = None      # queried name when proto == "dns"
+
+    @property
+    def dst_is_external(self) -> bool:
+        return bool(self.dst_ip) and not (
+            self.dst_ip.startswith(("10.", "192.168.", "127.", "169.254.", "224.", "239.", "255."))
+            or self.dst_ip.startswith("172.16.")
+            or self.dst_ip.startswith("172.")
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceAnnouncement:
+    """Normalised mDNS / SSDP output (M05)."""
+
+    kind: str            # mdns | ssdp
+    mac: str | None
+    ip: str | None
+    hostname: str | None = None
+    service: str | None = None
+    model: str | None = None
+    firmware: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class HealthReading:
+    cpu_temp_c: float
+    throttled: bool
+    throttled_flags: int
+    disk_used_pct: float
+    fan_rpm: int | None
+    uptime_s: float
+    load_avg: float
+
+
+@dataclass(frozen=True, slots=True)
+class BridgeState:
+    name: str
+    exists: bool
+    member_interfaces: list[str]
+    has_ip: bool
+    detail: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Ports
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class PacketSource(Protocol):
+    """Yields frame metadata from the bridge (real: Scapy; mock: pcap/generator)."""
+
+    def frames(self) -> Iterator[PacketMeta]: ...
+
+    def start(self) -> None: ...
+
+    def stop(self) -> None: ...
+
+    @property
+    def running(self) -> bool: ...
+
+
+@runtime_checkable
+class BridgeController(Protocol):
+    """Transparent L2 bridge + firewall effects (FR-01, FR-02, FR-21)."""
+
+    def create(self, wan_if: str, lan_if: str) -> None: ...
+
+    def verify(self, timeout_s: int = 90) -> bool: ...
+
+    def remove(self) -> None: ...
+
+    def state(self) -> BridgeState: ...
+
+    def load_ruleset(self, path: str) -> None: ...
+
+    def block_mac(self, mac: str) -> None: ...
+
+    def unblock_mac(self, mac: str) -> None: ...
+
+    def block_ip(self, ip: str) -> None: ...
+
+    def unblock_ip(self, ip: str) -> None: ...
+
+    def rate_limit(self, ip: str, kbps: int) -> None: ...
+
+    def unrate_limit(self, ip: str) -> None: ...
+
+    def dns_block(self, domain: str) -> None: ...
+
+    def unblock_dns(self, domain: str) -> None: ...
+
+    def list_rules(self) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class SystemHealth(Protocol):
+    """Thermals, disk, throttling, self-protection status (M19, NFR-07)."""
+
+    def read(self) -> HealthReading: ...
+
+    def disk_used_pct(self, path: str | None = None) -> float: ...
+
+    def boot_is_read_only(self) -> bool | None: ...
+
+    def luks_status(self) -> dict[str, Any] | None: ...
+
+
+@runtime_checkable
+class Watchdog(Protocol):
+    """systemd notify + the 90 s bridge-verification timer (FR-02)."""
+
+    def arm(self, timeout_s: int, on_expire: Any) -> None: ...
+
+    def disarm(self) -> None: ...
+
+    def notify_ready(self) -> None: ...
+
+    def notify_watchdog(self) -> None: ...
+
+    @property
+    def armed(self) -> bool: ...
+
+
+@runtime_checkable
+class DeviceIdentity(Protocol):
+    """Stable device identity for the ntfy topic hash and recovery key (FR-22)."""
+
+    def serial(self) -> str: ...
+
+
+@runtime_checkable
+class AccessPointController(Protocol):
+    """AP mode for onboarding Scenario B (FR-04)."""
+
+    def start_ap(self, ssid: str, password: str | None = None) -> None: ...
+
+    def stop_ap(self) -> None: ...
+
+    def status(self) -> str: ...
+
+
+@runtime_checkable
+class NetworkScanner(Protocol):
+    """Active scan primitive used by M06 — mockable so fragile devices are never hit."""
+
+    def syn_scan(self, ip: str, ports: list[int], timeout_s: float = 30) -> dict[str, Any]: ...
+
+
+# ---------------------------------------------------------------------------
+# Aggregate
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class HalBundle:
+    """Everything the application receives, whichever mode is active."""
+
+    mode: str
+    packet_source: PacketSource
+    bridge: BridgeController
+    health: SystemHealth
+    watchdog: Watchdog
+    identity: DeviceIdentity
+    access_point: AccessPointController
+    scanner: NetworkScanner
+    profile: dict[str, Any] = field(default_factory=dict)
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "profile": self.profile.get("profile"),
+            "interfaces": self.profile.get("bridge", {}),
+            "capabilities": {
+                "kernel_bridge": self.mode in {"lab", "real"},
+                "real_capture": self.mode in {"lab", "real"},
+                "real_scan": self.mode in {"lab", "real"},
+                "themals": self.mode == "real",
+            },
+        }
