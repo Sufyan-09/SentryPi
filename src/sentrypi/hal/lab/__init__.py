@@ -137,7 +137,7 @@ class LocalNetnsRunner:
         op = "add" if add else "delete"
         self._run([
             self.nft_bin, "-n", self.namespace, op, "rule", "inet", "sentrypi_fw",
-            "sentrypi_devices", "ip", "saddr", ip, "counter", "drop",
+            "devices", "ip", "saddr", ip, "counter", "drop",
         ])
         return {"ip": ip, "action": op}
 
@@ -150,7 +150,7 @@ class LocalNetnsRunner:
     def _v_nft_rate_limit(self, ip: str, kbps: int) -> dict[str, Any]:
         self._run([
             self.nft_bin, "-n", self.namespace, "add", "rule", "inet", "sentrypi_fw",
-            "sentrypi_devices", "ip", "saddr", ip, "limit", "rate", f"{kbps * 8} kbytes/second",
+            "devices", "ip", "saddr", ip, "limit", "rate", f"{kbps * 8} kbytes/second",
             "counter", "accept",
         ])
         return {"ip": ip, "kbps": kbps}
@@ -189,7 +189,7 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
     """Build the lab bundle: real drivers, netns-scoped privilege."""
     from pathlib import Path
 
-    from sentrypi.hal.interfaces import PacketMeta  # noqa: F401 - re-exported for typing
+    from sentrypi.hal.interfaces import PacketMeta, PacketSource  # noqa: F401 - re-exported for typing
     from sentrypi.hal.mock.drivers import Faults, MockPacketSource
     from sentrypi.hal.real.drivers import KernelBridge, NmapScanner, PiAccessPoint, PiHealth, PiIdentity, ScapyPacketSource, SystemdWatchdog
     from sentrypi.sim.scenarios import load_scenario
@@ -198,6 +198,7 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
     profile.setdefault("bridge", {})["bridge_if"] = profile["bridge"].get("bridge_if", "br0")
     runner = LocalNetnsRunner(namespace=getattr(settings, "lab_namespace", "sentry"))
 
+    packet_source: PacketSource
     if getattr(settings, "lab_replay", True):
         # In lab mode the *bridge* is real but the *traffic* is still scripted unless
         # the operator generates real traffic in the namespaces.

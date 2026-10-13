@@ -98,16 +98,27 @@ jobs:
 
       # nft needs CAP_NET_ADMIN even for a dry run (-c). Run it as root inside a fresh,
       # throwaway network namespace so it can never see or alter the runner's own ruleset.
+      - name: Confirm nftables tooling is installed and report its version
+        run: |
+          set -euo pipefail
+          command -v nft
+          nft --version
+
       - name: Ruleset passes the kernel's check (nft -c)
-        run: sudo unshare --net -- nft -c -f deploy/nftables/sentrypi.nft
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- nft -c -f deploy/nftables/sentrypi.nft
 
       - name: Negative control (a broken ruleset must be rejected)
         run: |
+          set -euo pipefail
           printf 'table inet broken {\n chain c { type filter hook nonsense priority 0; }\n}\n' > "$RUNNER_TEMP/broken.nft"
-          if sudo unshare --net -- nft -c -f "$RUNNER_TEMP/broken.nft"; then
+          if sudo unshare --net -- nft -c -f "$RUNNER_TEMP/broken.nft" > "$RUNNER_TEMP/broken.out" 2>&1; then
+            cat "$RUNNER_TEMP/broken.out"
             echo "::error::nft -c accepted an invalid ruleset; the check above proves nothing"
             exit 1
           fi
+          echo "malformed ruleset rejected as expected"
 
   lint:
     name: Lint and type check (ratchet)

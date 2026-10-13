@@ -57,7 +57,7 @@ table inet sentrypi_fw {
     }
 
     chain devices {
-        type filter hook forward priority filter; policy accept;
+        type filter hook forward priority 0; policy accept;
 
         # FR-21: rate limiting first — a slow device is better than a disconnected one.
         ip saddr @rate_limited_ips limit rate over 512 kbytes/second counter drop
@@ -68,10 +68,12 @@ table inet sentrypi_fw {
     }
 
     chain egress_guard {
-        type filter hook output priority filter; policy accept;
+        type filter hook output priority 0; policy accept;
         # The appliance does not scan arbitrary networks (report §20.3). This is a
         # tripwire, not a security boundary: if detection ever tries to reach a private
-        # address range outside its own subnet, it is logged rather than silently allowed.
-        counter
+        # address range outside its own subnet, it is logged and allowed so the operator
+        # can see the behaviour without silently breaking the LAN.
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } \
+            log prefix "egress-guard: " counter accept
     }
 }

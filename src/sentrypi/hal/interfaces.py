@@ -37,10 +37,11 @@ class PacketMeta:
 
     @property
     def dst_is_external(self) -> bool:
-        return bool(self.dst_ip) and not (
-            self.dst_ip.startswith(("10.", "192.168.", "127.", "169.254.", "224.", "239.", "255."))
-            or self.dst_ip.startswith("172.16.")
-            or self.dst_ip.startswith("172.")
+        dst_ip = self.dst_ip or ""
+        return bool(dst_ip) and not (
+            dst_ip.startswith(("10.", "192.168.", "127.", "169.254.", "224.", "239.", "255."))
+            or dst_ip.startswith("172.16.")
+            or dst_ip.startswith("172.")
         )
 
 
