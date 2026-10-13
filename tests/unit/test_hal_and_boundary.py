@@ -115,6 +115,16 @@ class TestArchitecturalBoundary:
             + ", ".join(offenders)
         )
 
+    def test_nft_ruleset_uses_valid_priority_forms_and_the_runtime_chain_name(self):
+        ruleset = (Path(__file__).resolve().parents[2] / "deploy" / "nftables" / "sentrypi.nft").read_text(encoding="utf-8")
+
+        assert "priority filter" not in ruleset
+        assert "type filter hook forward priority 0; policy accept;" in ruleset
+        assert "type filter hook output priority 0; policy accept;" in ruleset
+        assert "log prefix \"egress-guard: \" counter accept" in ruleset
+        assert "sentrypi_devices" not in ruleset
+        assert "chain devices" in ruleset
+
 
 class TestHalContract:
     """T-HAL-01: the same assertions must hold for every HAL implementation."""
