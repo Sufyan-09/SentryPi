@@ -124,6 +124,7 @@ class TestArchitecturalBoundary:
         assert "log prefix \"egress-guard: \" counter accept" in ruleset
         assert "sentrypi_devices" not in ruleset
         assert "chain devices" in ruleset
+        assert "ether type ip6 accept" not in ruleset
 
 
 class TestHalContract:
