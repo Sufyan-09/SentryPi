@@ -39,6 +39,9 @@ NVD_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 SHODAN_ENDPOINT = "https://internetdb.shodan.io/{ip}"
 CVE_TTL_S = 7 * 86400
 CVE_TTL_EXTENSION_S = 86400          # FR-09: +24 h when NVD is unavailable
+# A legitimately empty answer is worth caching, but only briefly: a failed lookup
+# used to be stored as "no CVEs" for a week, so one NVD outage blinded the scanner.
+CVE_EMPTY_TTL_S = 3600
 SCAN_HOUR = 2                        # FR-08: 02:00 daily
 CRED_TEST_PORTS = (23, 80, 8080, 554)
 
@@ -141,11 +144,20 @@ class CveClient:
 
         findings = self._fetch(product, version)
         if self.cache is not None:
-            ttl = CVE_TTL_S
-            if self.last_error:
-                ttl += CVE_TTL_EXTENSION_S
+            if findings:
+                ttl = CVE_TTL_S
+                if self.last_error:
+                    ttl += CVE_TTL_EXTENSION_S
+                    self.extensions += 1
+                self.cache.set(key, [f.to_dict() for f in findings], ttl_s=ttl)
+            elif not self.last_error:
+                # NVD answered and genuinely had nothing; cache that briefly.
+                self.cache.set(key, [], ttl_s=CVE_EMPTY_TTL_S)
+            else:
+                # The failure extended the life of whatever is already cached; what
+                # it must not do is store "no CVEs" for a week (the next scan would
+                # otherwise report a clean device while NVD is unreachable).
                 self.extensions += 1
-            self.cache.set(key, [f.to_dict() for f in findings], ttl_s=ttl)
         return findings
 
     # ------------------------------------------------------------------
@@ -153,7 +165,10 @@ class CveClient:
         if not self.enabled:
             return []
         # The ONLY outbound query. Product and version, nothing else.
-        params = {"keywordSearch": f"{product} {version}", "resultsPerPage": 20}
+        params: dict[str, str | int] = {
+            "keywordSearch": f"{product} {version}",
+            "resultsPerPage": 20,
+        }
         headers = {"apiKey": self.api_key} if self.api_key else {}
         self.requests_made += 1
         try:
@@ -341,9 +356,12 @@ class VulnerabilityScanner:
                 service_name = next(
                     (str(s.get("service", "")) for s in services if int(s.get("port", 0)) == port), "unknown"
                 )
+                # This list is a *candidate* set: no login is attempted here, so the
+                # record must not claim a working default credential. It previously
+                # said "default_pair_identified" for all eight pairs unconditionally.
                 self.cve_repo.add_credential(
                     device.device_id, port=port, service=service_name, username=user,
-                    status="default_pair_identified", ts=now,
+                    status="candidate_pair", ts=now,
                 )
 
         return ScanReport(

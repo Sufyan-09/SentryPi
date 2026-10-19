@@ -129,8 +129,15 @@ class AlertPipeline:
                 if candidate.ip == src_ip:
                     device = candidate
                     break
+        # flow_id alone is shared by every signature that fires on one flow; using
+        # it as the primary key let a second alert overwrite the first.
+        signature_id = event.get("alert", {}).get("signature_id")
         alert = Alert(
-            alert_id=str(event.get("flow_id", "")) or f"suri-{int(now)}",
+            alert_id=(
+                f"suri-{signature_id}-{event.get('flow_id')}"
+                if event.get("flow_id") is not None
+                else f"suri-{int(now)}-{signature_id}"
+            ),
             ts=float(event.get("timestamp", now)) if isinstance(event.get("timestamp"), (int, float)) else now,
             severity=severity,
             title=signature,

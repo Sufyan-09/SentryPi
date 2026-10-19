@@ -124,6 +124,26 @@ class TestActions:
         with pytest.raises(ConfirmationRequired):
             svc.rollback(request.action_id, actor="admin", now=NOW)
 
+    def test_a_completed_rollback_cannot_be_repeated(self, service):
+        """Idempotency: the pending row must move to rolled_back, not stay executed."""
+        svc, bundle = service
+        request = svc.request(action="block_mac", target="84:0D:8E:AA:BB:CC", actor="admin", now=NOW)
+        svc.confirm(request.action_id, request.confirm_token, actor="admin", now=NOW)
+
+        assert svc.rollback(request.action_id, actor="admin", now=NOW)["ok"] is True
+        assert svc.pending.get(request.action_id).status == "rolled_back"
+        assert bundle.bridge.blocked_macs == set()
+
+        with pytest.raises(ConfirmationRequired):
+            svc.rollback(request.action_id, actor="admin", now=NOW)
+
+    def test_only_the_requesting_operator_may_confirm(self, service):
+        svc, bundle = service
+        request = svc.request(action="block_mac", target="84:0D:8E:AA:BB:CC", actor="admin", now=NOW)
+        with pytest.raises(ConfirmationRequired):
+            svc.confirm(request.action_id, request.confirm_token, actor="someone-else", now=NOW)
+        assert bundle.bridge.blocked_macs == set()
+
 
 class TestInputValidation:
     @pytest.mark.parametrize(
@@ -203,13 +223,15 @@ class TestAudit:
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.Attribute) and node.attr in {
-                    "execute", "confirm", "block_mac", "block_ip", "rate_limit", "dns_block"
-                }:
-                    if isinstance(node.value, ast.Name) and node.value.id in {
-                        "remediation", "ctx", "self", "app", "svc"
-                    }:
-                        callers.append(f"{path.name}:{node.lineno} {node.attr}")
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr in {
+                        "execute", "confirm", "block_mac", "block_ip", "rate_limit", "dns_block"
+                    }
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in {"remediation", "ctx", "self", "app", "svc"}
+                ):
+                    callers.append(f"{path.name}:{node.lineno} {node.attr}")
         offenders = [
             entry for entry in callers
             if "routes.py" not in entry and "manager.py" not in entry and "test" not in entry

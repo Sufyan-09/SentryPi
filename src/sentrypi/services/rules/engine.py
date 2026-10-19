@@ -24,6 +24,7 @@ Three design points the tests depend on:
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
@@ -49,6 +50,10 @@ COMPARATORS: dict[str, Callable[[float, float], bool]] = {
 
 # How long a device's observation history is kept when no rule needs it.
 MAX_WINDOW_S = 86400 * 8
+# Hard cap per (rule, device) window. The time horizon alone is not a bound: a
+# busy device can emit thousands of observations a second, and an 8-day deque of
+# every frame is a slow out-of-memory bug on a 4 GB Pi.
+MAX_WINDOW_ITEMS = 20_000
 
 
 @dataclass(slots=True)
@@ -141,6 +146,9 @@ class RuleEngine:
         self.specs = list(specs)
         self.metric_repo = metric_repo
         self.blocklists: dict[str, set[str]] = blocklists or {}
+        self._blocklist_networks: dict[str, list[Any]] = {}
+        for name in self.blocklists:
+            self._index_blocklist(name)
         self.trust_lookup = trust_lookup or (lambda device_id: "unknown")
         self.device_name_lookup = device_name_lookup or (lambda device_id: None)
 
@@ -154,22 +162,66 @@ class RuleEngine:
     def set_blocklist(self, name: str, values: set[str]) -> None:
         """M15 hands us a freshly pulled list; rules pick it up on the next tick."""
         self.blocklists[name] = values
+        self._index_blocklist(name)
         self.skipped.pop(name, None)
+
+    def _index_blocklist(self, name: str) -> None:
+        """Pre-parse CIDR entries once, so matching is not string comparison.
+
+        SR-07's FireHOL feed is a list of networks; comparing a destination IP
+        against "1.2.3.0/24" as text never matched, which left a critical rule
+        permanently inert.
+        """
+        networks: list[Any] = []
+        for entry in self.blocklists.get(name, set()):
+            if "/" not in entry:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                log.warning("ignoring malformed blocklist network %r in %s", entry, name)
+        if networks:
+            self._blocklist_networks[name] = networks
+        else:
+            self._blocklist_networks.pop(name, None)
+
+    def _blocklist_match(self, name: str, candidate: Any) -> bool:
+        values = self.blocklists.get(name)
+        if not values or candidate is None:
+            return False
+        text = str(candidate)
+        if text in values:
+            return True
+        networks = self._blocklist_networks.get(name)
+        if not networks:
+            return False
+        try:
+            address = ipaddress.ip_address(text)
+        except ValueError:
+            return False
+        return any(address in network for network in networks if network.version == address.version)
 
     def available_blocklists(self) -> dict[str, int]:
         return {k: len(v) for k, v in self.blocklists.items()}
 
     # -- ingest ------------------------------------------------------------
     def observe(self, obs: Observation) -> None:
-        if obs.kind == "metric" and obs.metric:
-            window = self._metric_windows[(obs.device_id, obs.metric)]
-            window.append((obs.ts, float(obs.value)))
+        if obs.kind == "metric":
+            if obs.metric:
+                metric_window = self._metric_windows[(obs.device_id, obs.metric)]
+                metric_window.append((obs.ts, float(obs.value)))
+                _trim(metric_window)
+            # Metric observations are read from ``_metric_windows`` only. Copying
+            # every one of them into an event window was pure memory growth.
             return
         for spec in self.specs:
             if spec.effective_type in {"event", "baseline"} and obs.kind in _kinds_for(spec):
-                self._event_windows[(spec.id, obs.device_id)].append((obs.ts, obs.fields))
-        # Keep a generic window so baseline rules can find their metric events too.
-        self._event_windows[(obs.kind, obs.device_id)].append((obs.ts, obs.fields))
+                event_window = self._event_windows[(spec.id, obs.device_id)]
+                event_window.append((obs.ts, obs.fields))
+                _trim(event_window)
+        generic = self._event_windows[(obs.kind, obs.device_id)]
+        generic.append((obs.ts, obs.fields))
+        _trim(generic)
 
     def _prune(self, now: float) -> None:
         horizon = now - MAX_WINDOW_S
@@ -178,10 +230,10 @@ class RuleEngine:
                 window.popleft()
             if not window:
                 del self._metric_windows[key]
-        for key, window in list(self._event_windows.items()):
-            while window and window[0][0] < horizon:
-                window.popleft()
-            if not window:
+        for key, event_window in list(self._event_windows.items()):
+            while event_window and event_window[0][0] < horizon:
+                event_window.popleft()
+            if not event_window:
                 del self._event_windows[key]
 
     # -- evaluation --------------------------------------------------------
@@ -333,7 +385,7 @@ class RuleEngine:
                     candidate = str(candidate).rstrip(".").lower()
                     if not any(candidate == v or candidate.endswith("." + v) for v in values):
                         return False
-                elif candidate not in values:
+                elif not self._blocklist_match(name, candidate):
                     return False
             elif fields.get(key) != expected:
                 return False
@@ -398,3 +450,11 @@ class RuleEngine:
 def _kinds_for(spec: RuleSpec) -> set[str]:
     kind = spec.match.get("kind")
     return {kind} if kind else set()
+
+
+def _trim(window: deque[Any]) -> None:
+    """Keep each window bounded even during a sustained packet flood."""
+    overflow = len(window) - MAX_WINDOW_ITEMS
+    if overflow > 0:
+        for _ in range(overflow):
+            window.popleft()

@@ -39,7 +39,7 @@ from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, 
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.health.monitor import HealthMonitor
 from sentrypi.services.llm.worker import LlmWorker, build_backend
-from sentrypi.services.notify.ntfy import build_notifier
+from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
@@ -61,6 +61,11 @@ from sentrypi.storage.repos import (
 from sentrypi.storage.retention import RetentionJob
 
 log = logging.getLogger(__name__)
+
+# Capture is intentionally batched: a tick that tries to process an unbounded
+# backlog stops being a tick. Overflow stays queued in the driver (and is counted
+# there) rather than being dropped silently by the application.
+PACKETS_PER_TICK = 500
 
 
 @dataclass
@@ -85,6 +90,14 @@ class TickReport:
 
 class Application:
     """The assembled appliance."""
+
+    # Attached after construction by ``create_app`` (auth / runner) and by the live
+    # tick loop. Declared here so type checkers see them without this module having
+    # to import the API or simulation layers, which import it right back.
+    auth: Any
+    runner: Any
+    tick_thread: Any
+    pipeline: AlertPipeline
 
     def __init__(
         self,
@@ -171,7 +184,11 @@ class Application:
             on_translated=self._on_translated,
             enabled=settings.llm_enabled,
         )
-        self.notifier = build_notifier(settings, serial=self.serial) if notify else _NullNotifier()
+        self.notifier = (
+            QueuedNotifier(build_notifier(settings, serial=self.serial))
+            if notify
+            else _NullNotifier()
+        )
 
         # --- pipeline --------------------------------------------------
         self.pipeline = AlertPipeline(
@@ -216,6 +233,9 @@ class Application:
 
         self._packet_cursor: int = 0
         self._time_origin: float | None = None
+        # MAC -> device_id. The tick looks this up for every frame; without the
+        # cache that was two or three SQL queries per packet.
+        self._mac_cache: dict[str, str] = {}
         self._announced: set[str] = set()
         self._trust_seeded = False
         self._last_policy = 0.0
@@ -238,8 +258,14 @@ class Application:
     def _device_id_for_mac(self, mac: str) -> str | None:
         if not mac:
             return None
+        cached = self._mac_cache.get(mac)
+        if cached is not None:
+            return cached
         device = self.devices.get_by_mac(mac)
-        return device.device_id if device else None
+        if device is None:
+            return None
+        self._mac_cache[mac] = device.device_id
+        return device.device_id
 
     def _serial(self) -> str:
         try:
@@ -258,6 +284,11 @@ class Application:
         self.feeds.load_cached("firehol_level1")
         self.feeds.load_cached("domain_blocklist")
         self.rules.blocklists.update(self.feeds.for_rules())
+        for device in self.devices.list(limit=5000):
+            self._mac_cache[device.mac] = device.device_id
+            # Persisted models were previously written but never restored, so a
+            # restart silently retrained everything from scratch.
+            self.anomaly.load_existing(device.device_id)
         self.hal.packet_source.start()
         self.llm.start()
         if activate_bridge:
@@ -268,6 +299,9 @@ class Application:
     def stop(self) -> None:
         self.hal.packet_source.stop()
         self.llm.stop()
+        stop_notifier = getattr(self.notifier, "stop", None)
+        if callable(stop_notifier):
+            stop_notifier()
         self.db.close()
 
     # ------------------------------------------------------------------
@@ -295,13 +329,19 @@ class Application:
                 device_id = self._device_id_for_mac(meta.src_mac)
             observations.extend(self.aggregator.ingest(meta, device_id=device_id, now=meta.ts))
 
-        # 2. policy events become observations too
-        for event in self.discovery.apply_policy(now):
-            observations.append(
-                Observation(kind=event.kind, device_id=event.device_id, ts=now,
-                            fields={"detail": event.detail})
-            )
-            self.bus.publish(EV_DEVICE_UPDATED, {"device_id": event.device_id, "event": event.kind})
+        # 2. policy events become observations too. The 24/48/72 h state machine is
+        # measured in hours: running it on every one-second tick meant a full
+        # device scan 86,400 times a day for no benefit.
+        if now - self._last_policy >= 60:
+            self._last_policy = now
+            for event in self.discovery.apply_policy(now):
+                observations.append(
+                    Observation(kind=event.kind, device_id=event.device_id, ts=now,
+                                fields={"detail": event.detail})
+                )
+                self.bus.publish(
+                    EV_DEVICE_UPDATED, {"device_id": event.device_id, "event": event.kind}
+                )
 
         # 3. rules
         for obs in observations:
@@ -355,22 +395,28 @@ class Application:
                     report.stored_alerts += 1
 
     def _drain(self, now: float) -> list[PacketMeta]:
-        """Mock mode: take the next batch of scripted frames (bounded per tick).
+        """Take the next batch of frames, bounded per tick.
 
-        Scenario time is relative (0 .. duration); wall time is absolute. The first
-        tick fixes the offset so a scenario can be replayed from any starting epoch.
+        Two sources, one contract: the mock replays a scripted timeline against the
+        simulated clock, while the real/lab source hands over what its capture
+        buffer already holds. Previously only the mock path existed, so on a Pi
+        every captured frame sat in the driver's queue forever.
         """
         source = self.hal.packet_source
-        if not source.running or not hasattr(source, "traffic") or source.traffic is None:
+        if not source.running:
             return []
-        timeline = source.traffic.timeline()
+        traffic = getattr(source, "traffic", None)
+        if traffic is None:
+            drain = getattr(source, "drain", None)
+            return list(drain(PACKETS_PER_TICK)) if callable(drain) else []
+        timeline = traffic.timeline()
         if not timeline:
             return []
         if self._time_origin is None:
             self._time_origin = now
         elapsed = now - self._time_origin
         batch: list[PacketMeta] = []
-        while self._packet_cursor < len(timeline) and len(batch) < 500:
+        while self._packet_cursor < len(timeline) and len(batch) < PACKETS_PER_TICK:
             ts, meta = timeline[self._packet_cursor]
             if ts > elapsed:
                 break
@@ -398,6 +444,7 @@ class Application:
         """Restart the scripted timeline (the runner loops scenarios)."""
         self._packet_cursor = 0
         self._time_origin = new_origin
+        self._last_policy = 0.0
         self._announced.clear()
         self.aggregator.reset()
 
@@ -449,7 +496,7 @@ class Application:
             "bridge": self.bridge.status(),
             "hal_capabilities": self.hal.describe()["capabilities"],
             "devices": self.devices.count(),
-            "alerts": len(self.alerts.list(limit=1)),
+            "alerts": self.alerts.count(),
             "anomaly": self.anomaly.summary(),
             "health": self.health.summary(),
             "feeds": self.feeds.summary(),
@@ -463,6 +510,9 @@ class Application:
 class _NullNotifier:
     def __init__(self) -> None:
         self.suppressed: list[str] = []
+
+    def stop(self) -> None:
+        return
 
     def send_alert(self, alert: Any) -> bool:
         self.suppressed.append(alert.alert_id)

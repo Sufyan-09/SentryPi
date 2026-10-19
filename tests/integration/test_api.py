@@ -56,6 +56,18 @@ def login(client, password: str = PASSWORD):
     )
 
 
+def _alert_payload(events: list[dict]) -> dict:
+    """Pick the alert out of the feed by name, never by position.
+
+    A running appliance publishes ``metrics.tick`` and ``system.status`` around the
+    same time, so ``events[0]`` is not necessarily the alert.
+    """
+    for item in events:
+        if item["event"] == "alert.new":
+            return item["payload"]
+    raise AssertionError(f"no alert.new event in the feed: {[e['event'] for e in events]}")
+
+
 def full_access(client) -> dict[str, str]:
     """Log in with the seeded password, rotate it, return headers with a fresh token."""
     resp = login(client)
@@ -352,11 +364,56 @@ class TestDashboardContract:
         assert resp.status_code == 200
         assert re.search(r"T0\d{3}", _json.dumps(resp.get_json())), "no technique ids served"
 
-    def test_events_feed_is_readable(self, api):
+    def test_events_feed_requires_auth_and_honours_layman_mode(self, api):
+        """The live feed is not a public back door into the technical detail.
+
+        Regression: both /events/recent and /events/stream were unauthenticated and
+        broadcast unfiltered alert payloads (rule id, MITRE, addresses), bypassing
+        the T-UI-02 stripping that the REST layer performs.
+        """
+        client, ctx = api
+
+        assert client.get("/api/v1/events/recent").status_code == 401
+        assert client.get("/api/v1/events/stream").status_code == 401
+
+        ctx.bus.publish("alert.new", Alert(
+            alert_id="al-feed", ts=ctx.clock.now(), severity=Severity.HIGH,
+            title="Unusual upload", source="rules", device_id="dev-feed",
+            device_name="front-door-camera", rule_id="SR-01", mitre=["T1041"],
+            evidence={"src_ip": "192.168.1.9", "observed": 1_000_000},
+        ).to_dict())
+
+        headers = full_access(client)
+        layman = client.get("/api/v1/events/recent", headers=headers)
+        assert layman.status_code == 200
+        payload = _alert_payload(layman.get_json()["events"])
+        for key in ("rule_id", "mitre", "evidence", "device_id", "src_ip"):
+            assert key not in payload, f"{key} leaked through the live feed"
+        assert payload["alert_id"] == "al-feed"
+
+        client.post("/api/v1/settings/mode", json={"mode": "pro"}, headers=headers)
+        pro = client.get("/api/v1/events/recent", headers=headers).get_json()
+        assert _alert_payload(pro["events"])["rule_id"] == "SR-01"
+
+    def test_query_parameters_are_validated_not_trusted(self, api):
+        """``?limit=abc`` used to be a 500; it is a client error."""
         client, _ctx = api
-        resp = client.get("/api/v1/events/recent")
+        headers = full_access(client)
+        for path in ("/api/v1/alerts?limit=abc", "/api/v1/remediation/history?limit=abc",
+                     "/api/v1/alerts?limit=0"):
+            resp = client.get(path, headers=headers)
+            assert resp.status_code == 400, f"{path} -> {resp.status_code}"
+            assert resp.get_json()["error"]["code"] == "bad_request"
+
+    def test_event_stream_accepts_a_query_token_for_event_source(self, api):
+        """EventSource cannot set headers, so ?token= is the supported transport."""
+        client, _ctx = api
+        headers = full_access(client)
+        token = headers["Authorization"].split()[1]
+        resp = client.get(f"/api/v1/events/stream?token={token}", buffered=False)
         assert resp.status_code == 200
-        assert isinstance(resp.get_json()["events"], list)
+        assert resp.headers["Content-Type"].startswith("text/event-stream")
+        resp.close()
 
 
 # ---------------------------------------------------------------------------
@@ -421,3 +478,44 @@ class TestRemediationFlow:
         )
         assert resp.status_code == 400
         assert resp.get_json()["error"]["code"] == "invalid_target"
+
+
+# ---------------------------------------------------------------------------
+# session lifetime, and the boolean fields that are easy to get backwards
+# ---------------------------------------------------------------------------
+class TestSessionLifetime:
+    def test_the_jwt_can_be_rotated_while_the_session_is_alive(self, api):
+        """OQ-05: a 15-minute JWT must not sign an active operator out."""
+        client, _ctx = api
+        headers = full_access(client)
+
+        refreshed = client.post("/api/v1/auth/refresh", json={}, headers=headers)
+        assert refreshed.status_code == 200, refreshed.get_json()
+        token = refreshed.get_json()["token"]
+        assert token and token != headers["Authorization"].split()[1]
+        assert client.get("/api/v1/auth/session", headers=_bearer(token)).status_code == 200
+        assert client.get("/api/v1/alerts", headers=_bearer(token)).status_code == 200
+
+    def test_a_signed_out_session_cannot_rotate_its_token(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        assert client.post("/api/v1/auth/logout", json={}, headers=headers).status_code == 200
+        assert client.post("/api/v1/auth/refresh", json={}, headers=headers).status_code == 401
+
+
+class TestBooleanFields:
+    def test_a_json_false_un_verifies_a_device(self, api):
+        """``bool("false")`` is True: the API must not read "false" as trusted."""
+        from sentrypi.core.models import TrustState
+
+        client, ctx = api
+        headers = full_access(client)
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:01")
+
+        resp = client.post(
+            f"/api/v1/devices/{device.device_id}/verify",
+            json={"trusted": False},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.get_json()
+        assert ctx.devices.get(device.device_id).trust is TrustState.IGNORED

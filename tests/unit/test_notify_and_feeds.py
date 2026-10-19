@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from sentrypi.core.models import Alert, Severity
@@ -55,6 +57,45 @@ class TestNtfy:
         for severity in (Severity.INFO, Severity.LOW, Severity.MEDIUM):
             assert notifier.send_alert(alert(severity)) is False
         assert notifier.sent == 2
+
+    def test_a_slow_endpoint_cannot_stall_the_detection_tick(self):
+        """A push endpoint that takes seconds to time out used to block the tick."""
+        from sentrypi.services.notify.ntfy import QueuedNotifier
+
+        class Slow:
+            def __init__(self) -> None:
+                self.seen: list[str] = []
+
+            def available(self) -> bool:
+                return True
+
+            def send_alert(self, item: Alert) -> bool:
+                time.sleep(0.6)
+                self.seen.append(item.alert_id)
+                return True
+
+        inner = Slow()
+        notifier = QueuedNotifier(inner)
+        started = time.monotonic()
+        assert notifier.send_alert(alert()) is True
+        assert time.monotonic() - started < 0.3, "the caller must not wait for the phone"
+        notifier.stop()
+        assert inner.seen == ["al-1"], "the alert must still be delivered"
+
+    def test_a_failing_endpoint_does_not_raise_into_the_pipeline(self):
+        from sentrypi.services.notify.ntfy import QueuedNotifier
+
+        class Broken:
+            def available(self) -> bool:
+                return True
+
+            def send_alert(self, item: Alert) -> bool:
+                raise RuntimeError("endpoint down")
+
+        notifier = QueuedNotifier(Broken())
+        assert notifier.send_alert(alert()) is True
+        notifier.stop()
+        assert notifier.failed == 1
 
     def test_t_nt_02_the_payload_carries_no_identifier(self, mock_http):
         notifier = NtfyNotifier(session=mock_http, serial="DEVTEST")

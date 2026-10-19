@@ -9,6 +9,7 @@ Acceptance for M02 (file 03): *no module outside ``hal/`` imports Scapy-sniff,
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -37,12 +38,35 @@ class PacketMeta:
 
     @property
     def dst_is_external(self) -> bool:
-        dst_ip = self.dst_ip or ""
-        return bool(dst_ip) and not (
-            dst_ip.startswith(("10.", "192.168.", "127.", "169.254.", "224.", "239.", "255."))
-            or dst_ip.startswith("172.16.")
-            or dst_ip.startswith("172.")
-        )
+        """True when the destination is a routable, globally reachable address.
+
+        Parsed with ``ipaddress`` rather than string prefixes: a prefix check
+        misclassified every 172.0.0.0/8 address as private (172.16/12 is private,
+        172.32/12 is not) and treated carrier-grade NAT (100.64/10) as public.
+        """
+        return is_global_address(self.dst_ip)
+
+
+def is_global_address(value: str | None) -> bool:
+    """True for a routable public IP, False for private/loopback/link-local/reserved."""
+    if not value:
+        return False
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return addr.is_global and not addr.is_multicast
+
+
+def is_local_address(value: str | None) -> bool:
+    """True for an address that belongs to the home network side of the bridge."""
+    if not value:
+        return False
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_unspecified
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,9 +7,9 @@ import pytest
 from sentrypi.core.models import Device, DeviceClass, Severity, TrustState
 from sentrypi.services.vulnscan.scanner import (
     RETAINED_FIELDS,
+    CredentialTester,
     CveCacheStub,
     CveClient,
-    CredentialTester,
     VulnerabilityScanner,
     _severity_from_cvss,
 )
@@ -126,6 +126,17 @@ class TestCveClient:
         assert len(mock_http.requests) == before
         assert scanner.cve.stats()["cache_hits"] == 1
 
+    def test_a_failed_lookup_is_not_cached_as_no_vulnerabilities(self, mock_http):
+        mock_http.queue("nvd.nist.gov", type(mock_http.default)(503, {}))
+        cache = MemoryCache()
+        client = CveClient(cache=cache, session=mock_http)
+
+        assert client.lookup("lighttpd", "1.4.59") == []
+        assert client.last_error
+        assert cache.get(client.cache_key("lighttpd", "1.4.59")) is None, (
+            "an NVD outage must not be remembered as a clean device"
+        )
+
     def test_missing_product_or_version_makes_no_request(self, scanner, mock_http):
         assert scanner.cve.lookup("", "1.0") == []
         assert scanner.cve.lookup("lighttpd", "") == []
@@ -199,6 +210,9 @@ class TestCredentials:
         scanner.detections_for(report, device_obj, now=NOW)
         stored = repos.cve.credentials_for_device(device_obj.device_id)
         assert stored, "the owner must be able to see exactly what was tried"
+        assert {row["status"] for row in stored} == {"candidate_pair"}, (
+            "no login is attempted, so nothing may be reported as a working default"
+        )
 
     def test_a_fragile_device_gets_no_credential_attempts(self, scanner, repos):
         device_obj = repos.devices.ensure("70:B3:D5:11:22:33")

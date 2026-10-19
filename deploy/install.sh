@@ -46,7 +46,12 @@ if [ ! -x "$PREFIX/.venv/bin/python" ]; then
     python3 -m venv "$PREFIX/.venv"
 fi
 "$PREFIX/.venv/bin/pip" install --quiet --upgrade pip
-"$PREFIX/.venv/bin/pip" install --quiet -e "$PREFIX"
+# The appliance captures packets and scans devices, so the capture extra is not
+# optional here. Override with SENTRYPI_EXTRAS (e.g. "capture,redis,llm").
+EXTRAS="${SENTRYPI_EXTRAS:-capture}"
+"$PREFIX/.venv/bin/pip" install --quiet -e "${PREFIX}[${EXTRAS}]"
+"$PREFIX/.venv/bin/python" -c 'import scapy, nmap, zeroconf' \
+    || { echo "capture dependencies are missing; packet capture would not start" >&2; exit 1; }
 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX/.venv" 2>/dev/null || true
 
 echo "==> writing $ENV_FILE"

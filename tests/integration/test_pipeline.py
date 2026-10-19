@@ -77,6 +77,60 @@ class TestScenarioReplay:
             assert "what happened:" in text
             assert "what to do:" in text
 
+    def test_the_mac_lookup_is_cached_and_never_caches_a_miss(self, application):
+        """The tick resolves a device for every frame; that must not be a query each time."""
+        device = application.devices.ensure("AA:BB:CC:DD:EE:02")
+        assert application._device_id_for_mac("AA:BB:CC:DD:EE:02") == device.device_id
+        assert application._device_id_for_mac("AA:BB:CC:DD:EE:02") == device.device_id
+        assert application._mac_cache["AA:BB:CC:DD:EE:02"] == device.device_id
+
+        assert application._device_id_for_mac("00:00:00:00:00:99") is None
+        assert "00:00:00:00:00:99" not in application._mac_cache, (
+            "a device seen later must still be discovered"
+        )
+
+    def test_two_signatures_on_one_flow_stay_two_alerts(self, repos):
+        """FR-11: ``flow_id`` identifies a conversation, not a detection.
+
+        Using it as the alert id let the second signature on a flow overwrite the
+        first, so a brute-force attempt could hide behind a benign scan.
+        """
+        pipeline = self._pipeline(repos)
+        base = {
+            "flow_id": 4242, "src_ip": "192.168.50.41", "dest_ip": "8.8.8.8",
+            "dest_port": 443, "proto": "TCP", "timestamp": START,
+        }
+        for signature_id, signature in ((2010935, "ET POLICY outbound"), (2027757, "ET MALWARE c2")):
+            pipeline.handle_suricata(
+                {**base, "alert": {"signature_id": signature_id, "signature": signature,
+                                  "severity": 2, "category": "A Network Trojan was detected"}},
+                now=START,
+            )
+
+        stored = repos.alerts.list(limit=10)
+        assert len(stored) == 2, "the second signature overwrote the first"
+        assert len({a.alert_id for a in stored}) == 2
+
+    def test_a_suricata_record_without_a_flow_id_is_still_unique(self, repos):
+        pipeline = self._pipeline(repos)
+        for signature_id in (2010935, 2027757):
+            pipeline.handle_suricata(
+                {"src_ip": "192.168.50.41", "dest_ip": "8.8.8.8", "dest_port": 443,
+                 "proto": "TCP", "timestamp": START,
+                 "alert": {"signature_id": signature_id, "signature": "sig",
+                           "severity": 3, "category": "Misc activity"}},
+                now=START,
+            )
+        stored = repos.alerts.list(limit=10)
+        assert len({a.alert_id for a in stored}) == len(stored) == 2
+
+    @staticmethod
+    def _pipeline(repos):
+        from sentrypi.core.events import EventBus
+        from sentrypi.services.alerts.pipeline import AlertPipeline
+
+        return AlertPipeline(alerts=repos.alerts, devices=repos.devices, bus=EventBus())
+
     def test_rule_hits_contaminate_the_training_window(self, run_scenario):
         """FR-14 end to end: a fired rule marks the rows it could have poisoned."""
         app, _scenario = run_scenario("bulb_exfil")
