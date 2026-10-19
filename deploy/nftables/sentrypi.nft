@@ -32,7 +32,6 @@ table bridge sentrypi_pre {
         # Explicit allow: never block the appliance's own management traffic, and never
         # block ARP or DHCP — losing those makes the whole LAN look broken.
         ether type arp accept
-        ether type ip6 accept
         udp dport { 67, 68 } accept
 
         # FR-21: block a device at layer 2 (silent, works even if it changes IP).
