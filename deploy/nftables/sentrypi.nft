@@ -55,7 +55,7 @@ table inet sentrypi_fw {
         flags interval
     }
 
-    chain devices {
+    chain device_filter {
         type filter hook forward priority 0; policy accept;
 
         # FR-21: rate limiting first — a slow device is better than a disconnected one.
