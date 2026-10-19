@@ -18,22 +18,18 @@ Three cross-cutting behaviours:
 
 from __future__ import annotations
 
-import json
 import logging
-import time
 from typing import Any
 
 from flask import Blueprint, Flask, Response, g, jsonify, request
 
 from sentrypi.api.auth import (
-    LIMIT_DEFAULT,
     LIMIT_LOGIN,
     LIMIT_REMEDIATION,
     AuthError,
     AuthService,
     bearer_token,
 )
-from sentrypi.core.models import Severity, TrustState
 from sentrypi.services.remediation.service import ConfirmationRequired, InvalidTarget, RemediationError
 
 log = logging.getLogger(__name__)
@@ -74,6 +70,30 @@ def _error(code: str, message: str, status: int) -> tuple[Response, int]:
 
 def _ok(payload: Any, status: int = 200) -> tuple[Response, int]:
     return jsonify(payload), status
+
+
+def _int_arg(name: str, default: int, *, lo: int = 1, hi: int = 1000) -> int:
+    """Parse a bounded integer query parameter, raising ValueError on garbage."""
+    raw = request.args.get(name)
+    value = default if raw is None else int(raw)
+    if not lo <= value <= hi:
+        raise ValueError(f"{name} must be between {lo} and {hi}")
+    return value
+
+
+def _as_bool(value: Any, default: bool = True) -> bool:
+    """Boolean field that does not treat the string "false" as true."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _bad_request(message: str) -> tuple[Response, int]:
+    return _error("bad_request", message, 400)
 
 
 def _filter_for_mode(payload: Any, mode: str, keep: frozenset[str] = frozenset()) -> Any:
@@ -216,6 +236,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         auth.logout(g.session)
         return _ok({"ok": True})
 
+    @post("/api/v1/auth/refresh")
+    def refresh_token():
+        """Rotate the JWT for an active session (the idle timeout still applies)."""
+        return _ok({"token": auth.refresh(g.session), "session": g.session.to_dict()})
+
     @post("/api/v1/auth/change-password")
     def change_password():
         body = request.get_json(silent=True) or {}
@@ -329,7 +354,9 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def verify_device(device_id: str):
         body = request.get_json(silent=True) or {}
         try:
-            device = ctx.discovery.verify_device(device_id, trusted=bool(body.get("trusted", True)))
+            device = ctx.discovery.verify_device(
+                device_id, trusted=_as_bool(body.get("trusted"), True)
+            )
         except KeyError:
             return _error("not_found", "No such device", 404)
         return _ok(
@@ -347,7 +374,10 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     # --------------------------------------------------------------- alerts
     @get("/api/v1/alerts")
     def alerts():
-        limit = min(int(request.args.get("limit", 50)), 500)
+        try:
+            limit = _int_arg("limit", 50, hi=500)
+        except (TypeError, ValueError) as exc:
+            return _bad_request(str(exc))
         severity = request.args.get("severity")
         payload = [a.to_dict() for a in ctx.alerts.list(limit=limit, severity=severity)]
         return _ok(_filter_for_mode(payload, g.mode))
@@ -356,7 +386,9 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def acknowledge(alert_id: str):
         if ctx.alerts.get(alert_id) is None:
             return _error("not_found", "No such alert", 404)
-        ctx.alerts.acknowledge(alert_id, bool((request.get_json(silent=True) or {}).get("value", True)))
+        ctx.alerts.acknowledge(
+            alert_id, _as_bool((request.get_json(silent=True) or {}).get("value"), True)
+        )
         return _ok({"ok": True})
 
     @get("/api/v1/alerts/summary")
@@ -421,6 +453,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             return _error("confirmation_required", str(exc), 409)
         except RemediationError as exc:
             return _error("remediation_failed", str(exc), 400)
+        if not result.get("ok"):
+            return _error("remediation_failed", str(result.get("error", "action failed")), 409)
         return _ok(result)
 
     @post("/api/v1/remediation/rollback")
@@ -435,7 +469,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @get("/api/v1/remediation/history")
     def remediation_history():
-        return _ok(ctx.remediation.history(limit=int(request.args.get("limit", 100))))
+        try:
+            limit = _int_arg("limit", 100, hi=1000)
+        except (TypeError, ValueError) as exc:
+            return _bad_request(str(exc))
+        return _ok(ctx.remediation.history(limit=limit))
 
     @get("/api/v1/remediation/audit-verify")
     def remediation_audit():
@@ -504,7 +542,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/bridge/activate")
     def bridge_activate():
-        report = ctx.bridge.activate()
+        # Load the reviewed ruleset here too: activating without it left every
+        # later MAC/IP block silently applying to tables that did not exist.
+        from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH
+
+        report = ctx.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
         return _ok(report.to_dict())
 
     @post("/api/v1/bridge/deactivate")

@@ -97,14 +97,11 @@ class DeviceRepo:
         existing = self.get_by_mac(mac)
         now = ts if ts is not None else _now()
         if existing is not None:
-            changed = False
             if ip and ip != existing.ip:
                 existing.ip = ip
-                changed = True
             for key, value in fields.items():
                 if value is not None and getattr(existing, key, None) != value:
                     setattr(existing, key, value)
-                    changed = True
             existing.last_seen = now
             self._touch(existing)
             return existing
@@ -373,6 +370,9 @@ class AlertRepo:
     def acknowledge(self, alert_id: str, value: bool = True) -> None:
         self.db.execute("UPDATE alerts SET acknowledged=? WHERE alert_id=?", (int(value), alert_id))
 
+    def count(self) -> int:
+        return int(self.db.scalar("SELECT COUNT(*) FROM alerts") or 0)
+
     def counts_by_severity(self, since_ts: float) -> dict[str, int]:
         rows = self.db.query(
             "SELECT severity, COUNT(*) AS n FROM alerts WHERE ts>=? GROUP BY severity", (since_ts,)
@@ -444,22 +444,26 @@ class RemediationRepo:
     ) -> str:
         ts = ts if ts is not None else _now()
         params = params or {}
-        prev = self._last_hash()
         payload = {
             "action_id": action_id, "ts": ts, "action": action, "target": target,
             "device_id": device_id, "alert_id": alert_id, "actor": actor, "status": status,
             "params": params, "result": result, "error": error, "rollback_of": rollback_of,
         }
-        digest = self._digest(prev, payload)
-        self.db.execute(
-            """
-            INSERT INTO remediation_log (action_id, ts, action, target, device_id, alert_id, actor,
-                status, params, result, error, rollback_of, prev_hash, row_hash)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (action_id, ts, action, target, device_id, alert_id, actor, status, _j(params),
-             result, error, rollback_of, prev, digest),
-        )
+        # Reading the previous hash and inserting must be one atomic step: two
+        # concurrent appends could otherwise chain off the same predecessor and
+        # leave a log that fails its own integrity check.
+        with self.db.transaction():
+            prev = self._last_hash()
+            digest = self._digest(prev, payload)
+            self.db.execute(
+                """
+                INSERT INTO remediation_log (action_id, ts, action, target, device_id, alert_id, actor,
+                    status, params, result, error, rollback_of, prev_hash, row_hash)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (action_id, ts, action, target, device_id, alert_id, actor, status, _j(params),
+                 result, error, rollback_of, prev, digest),
+            )
         return digest
 
     def list(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -617,8 +621,20 @@ class SessionRepo:
         row = self.db.query_one("SELECT * FROM sessions WHERE session_id=?", (session_id,))
         return None if row is None else dict(row)
 
-    def touch(self, session_id: str) -> None:
-        self.db.execute("UPDATE sessions SET last_seen_ts=? WHERE session_id=?", (_now(), session_id))
+    def touch(self, session_id: str, extend_s: int = 0) -> None:
+        """Record activity, optionally sliding the absolute expiry forward."""
+        now = _now()
+        if extend_s > 0:
+            self.db.execute(
+                """
+                UPDATE sessions
+                   SET last_seen_ts=?, expires_ts=MAX(expires_ts, ?)
+                 WHERE session_id=?
+                """,
+                (now, now + extend_s, session_id),
+            )
+            return
+        self.db.execute("UPDATE sessions SET last_seen_ts=? WHERE session_id=?", (now, session_id))
 
     def revoke(self, session_id: str) -> None:
         self.db.execute("UPDATE sessions SET revoked=1 WHERE session_id=?", (session_id,))

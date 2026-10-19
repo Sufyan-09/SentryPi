@@ -178,13 +178,16 @@ def run_scenario_cli(name: str, *, speed: float = 100_000.0, step_s: int = 60) -
     app.start()
     runner = ScenarioRunner(app, playlist=[name], step_s=step_s, speed=speed, loop=False)
     runner.load(name)
-    steps = scenario.duration_s // step_s
+    # +1 so the CLI replays the same number of ticks as scripts/run_all_scenarios.sh;
+    # the old (duration // step) count silently dropped the final minute.
+    steps = scenario.duration_s // step_s + 1
     for _ in range(steps):
         clock._frozen = clock.now() + step_s  # noqa: SLF001
         report = app.tick(clock.now())
         runner.stats.steps += 1
         runner.stats.packets += report.packets
         runner.stats.alerts += report.stored_alerts
+        runner.stats.simulated_seconds += step_s
     result = {
         "scenario": name,
         "devices": len(app.devices.list()),

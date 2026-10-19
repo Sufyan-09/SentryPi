@@ -148,9 +148,12 @@ class LocalNetnsRunner:
         return self._ip_rule(False, ip)
 
     def _v_nft_rate_limit(self, ip: str, kbps: int) -> dict[str, Any]:
+        # kbps is kilobits/second; nft's "kbytes/second" is kilobytes. The old
+        # conversion multiplied by 8 and enforced 64x the requested ceiling.
+        kbytes = max(1, int(kbps) // 8)
         self._run([
             self.nft_bin, "-n", self.namespace, "add", "rule", "inet", "sentrypi_fw",
-            "devices", "ip", "saddr", ip, "limit", "rate", f"{kbps * 8} kbytes/second",
+            "devices", "ip", "saddr", ip, "limit", "rate", f"{kbytes} kbytes/second",
             "counter", "accept",
         ])
         return {"ip": ip, "kbps": kbps}
@@ -159,7 +162,7 @@ class LocalNetnsRunner:
         return {"ip": ip, "kbps": 0}
 
     def _v_dns_block(self, domain: str) -> dict[str, Any]:
-        conf = f"/etc/dnsmasq.d/sentrypi-block.conf"
+        conf = "/etc/dnsmasq.d/sentrypi-block.conf"
         with open(conf, "a", encoding="utf-8") as fh:  # noqa: PTH123 - lab-only helper
             fh.write(f"\naddress=/{domain}/0.0.0.0\n")
         return {"domain": domain}

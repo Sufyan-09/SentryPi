@@ -9,14 +9,16 @@ repository**, module by module, with the artifact and the command that produced 
 test suite — not from the plan, and not from memory of earlier sessions. Where a plan
 requirement could not be checked on this machine it is reported as such, never as passing.
 
-**Baseline.** Measured 2026-10-10 on the development laptop (Windows, Git Bash,
+**Baseline.** Measured 2026-10-18 on the development laptop (Windows, Git Bash,
 Python 3.14.2 venv at `.venv/`; the plan's target is 3.11). Re-run to reproduce:
 
 ```bash
-.venv/Scripts/python.exe -m pytest -q                 # 334 passed, 4 skipped in ~53 s
-.venv/Scripts/python.exe -m pytest --collect-only -q  # 338 tests collected
+.venv/Scripts/python.exe -m pytest -q                 # 385 passed, 4 skipped in ~60 s
+.venv/Scripts/python.exe -m pytest --collect-only -q  # 389 tests collected
 bash scripts/run_all_scenarios.sh                     # all 8 scenarios as expected
-.venv/Scripts/python.exe -m pytest -q --cov=src/sentrypi --cov-report=term   # 73 %
+.venv/Scripts/python.exe -m pytest -q --cov=src/sentrypi --cov-report=term   # 76 %
+.venv/Scripts/python.exe -m ruff check .              # 22 findings (baseline in ci.yml is 22)
+.venv/Scripts/python.exe -m mypy src                  # 12 errors (baseline in ci.yml is 12)
 ```
 
 ---
@@ -25,19 +27,19 @@ bash scripts/run_all_scenarios.sh                     # all 8 scenarios as expec
 
 | Metric | Value | How measured |
 |---|---|---|
-| Python source | **11,199 lines across 62 files** under `src/sentrypi/` | `find src -name '*.py' \| xargs wc -l` |
-| Test code | **3,401 lines across 15 test files** + `tests/conftest.py` (184) | `wc -l` |
-| Web UI | 3 static files, ~49 KB (`app.js` 30,021 B, `styles.css` 11,823 B, `index.html` 7,557 B) | `ls -la src/sentrypi/web/static` |
-| Tests | **334 passed, 4 skipped** (338 collected) | `pytest -q -rs` |
-| Coverage | **73 % overall**; `core/` **91 %**; `services/` **76 %**; `hal/lab/`, `services/onboarding/`, `services/ota/` **0 %**; `hal/real/` **22 %** | `--cov=src/sentrypi --cov-report=term` |
+| Python source | **11,669 lines across 62 files** under `src/sentrypi/` | `find src -name '*.py' \| xargs wc -l` |
+| Test code | **4,124 lines across 16 test files** + `tests/conftest.py` (184) | `wc -l` |
+| Web UI | 4 static entries, ~46 KB (`app.js` 31,796 B, `icons.svg` 6,613 B, `index.html` 8,297 B, `css/`) | `ls -la src/sentrypi/web/static` |
+| Tests | **385 passed, 4 skipped** (389 collected) | `pytest -q -rs` |
+| Coverage | **76 % overall**; `core/` **92 %**; `services/` **81 %**; `api/` **81 %**; `storage/` **77 %**; `hal/` **54 %**; `hal/lab/` and `services/onboarding/` **0 %**; `services/ota/` **62 %**; `hal/real/` **26 %** | `--cov=src/sentrypi --cov-report=term`, `coverage report --include='src\sentrypi\<pkg>\*'` |
 | Skipped tests | 4, all platform-gated: 1 netns lab (Linux only), 2 AF_UNIX sockets, 1 `SO_PEERCRED` | `pytest -rs` |
-| Git state | **1 commit** (`d09060c Initial commit` = LICENSE). Everything else is **untracked** | `git log --oneline`, `git status --short` |
-| Public CLI | 41 HTTP handlers in `api/routes.py`; scenario CLI is `python -m sentrypi.sim.runner <name>` (requires `PYTHONPATH=src`; the package is not pip-installed in this venv) | `grep -c '@(get\|post\|put\|patch\|delete)'` |
+| Git state | **4 commits** on `ci/github-actions`; the working tree holds the uncommitted fix pass | `git log --oneline`, `git status --short` |
+| Public CLI | 42 HTTP handlers in `api/routes.py`; scenario CLI is `python -m sentrypi.sim.runner <name>` (requires `PYTHONPATH=src`; the package is not pip-installed in this venv) | `grep -c '@(get\|post\|put\|patch\|delete)'` |
 
-**Linters could not be run.** `ruff` and `mypy` are **not installed** in `.venv` (`No module
-named ruff`, `No module named mypy`). The plan's P00 exit command
-(`ruff check . && ruff format --check . && mypy src && pytest -q`) therefore **cannot be
-demonstrated here** and is unverified, not passing.
+**Linters now run.** `ruff 0.17.0` and `mypy 2.4.0` are installed in `.venv` and are the
+versions CI pins, so the local counts and the CI ratchet counts agree. The plan's P00 exit
+command is still not *green* — `ruff format --check` would rewrite ~50 files and the ratchet
+baselines are non-zero on purpose — but it is now **measured** rather than unrunnable.
 
 ---
 
@@ -63,7 +65,7 @@ Two honest adjustments for a repo that is not yet committed or CI-checked:
 | Module | Status | Evidence in this repo | Gaps / Δ |
 |---|---|---|---|
 | MOD-001 Repository foundation | **Implemented** | `pyproject.toml` (markers + `addopts` with `-m 'not lab and not pi'`), `.gitignore`, `.env.example`, `README.md`, full tree | `docs/` holds **only** `BRAINSTORM.md` — **docs 01–07 are absent**, so MS-0's condition fails. No `requirements.lock`. No `tests/unit/test_smoke.py`. Nothing committed |
-| MOD-002 CI baseline | **Planned** | only the pytest marker half exists in `pyproject.toml` | **No `.github/workflows/`** at all |
+| MOD-002 CI baseline | **Integrated** | `.github/workflows/ci.yml` (hygiene, nftables `-c` check, lint ratchets, 5-cell test matrix, package smoke) and `release.yml`; `docs/CI_CD.md` documents the design | Cannot be *observed* green from this laptop — every claim rests on the local commands above |
 | MOD-003 Configuration | **Integrated** | `settings.py` (81 %), `config/hardware.dev.yaml`, `config/hardware.pi5.yaml`; T-CF-01 present | — |
 | MOD-004 Core primitives | **Integrated** | `core/models.py` (92 %), `core/events.py`, `core/ids.py` (100 %); `core/` total **91 %** ≥ Phase-1's 90 % | **Δ** no `core/logging.py`, no `core/repositories.py`, no `storage/fakes.py`; the clock is `clock.py` at package root, not `core/clock.py`. In-memory repo fakes do not exist — tests run against real SQLite |
 | MOD-005 HAL + mocks | **Integrated** | `hal/interfaces.py` declares **all six** protocols (`PacketSource`, `BridgeController`, `SystemHealth`, `Watchdog`, `DeviceIdentity`, `AccessPointController`); mock drivers 87 %/80 %; import guard holds — `scapy` appears **only** in `hal/real/drivers.py` | — |
@@ -91,8 +93,8 @@ Two honest adjustments for a repo that is not yet committed or CI-checked:
 | MOD-027 Modes / settings / help | **Integrated Δ** | Pro/Layman toggle with server-side stripping confirmed (rule IDs, MITRE, MAC/IP absent in Home mode); T-UI-02 covered by `test_api.py` | T-UI-01/03 not literal |
 | MOD-028 Resilience + a11y + e2e | **Planned** | offline/toast plumbing exists in `app.js` | **No axe-core, no Playwright, no automated a11y or resilience suite** |
 | MOD-029 Integration checkpoints | **Implemented** | `tests/integration/test_pipeline.py` + `test_api.py` pass; scenario replay covers the pipeline end to end | **`docs/test-reports/` absent** — IC-1…IC-6 are not recorded as the plan requires |
-| MOD-030 Hardening suite | **Planned** | — | No `tests/system/{security,reliability,perf}`; `pip-audit` never run; `services/` coverage **76 % < the plan's 80 %** |
-| MOD-031 OTA + signed release | **Implemented** (code) / **Planned** (pipeline) | `ota/updater.py` (297 lines) | **0 % coverage**; `scripts/release/*` and `.github/workflows/release.yml` **absent** |
+| MOD-030 Hardening suite | **Planned** | — | No `tests/system/{security,reliability,perf}`; `pip-audit` never run; `services/` coverage is now **81 %**, past the plan's 80 % bar, but no dedicated hardening suite exists |
+| MOD-031 OTA + signed release | **Integrated** (code) / **Planned** (pipeline) | `ota/updater.py` (297 lines, **62 %**); `tests/unit/test_ota.py` covers the digest sidecar, the unsigned release rejection and the digest mismatch | `scripts/release/*` **absent**; `release.yml` existing but no tag ever produced |
 | MOD-032 Real HAL drivers | **Hardware Validation Pending** | `hal/real/drivers.py` (554 lines) incl. `PrivilegedHelperClient`; `deploy/sentrypi_helper.py` (root, allow-list, `SO_PEERCRED` peer check, no shell) | **22 % coverage**; never executed on a Pi |
 | MOD-033 System health | **Integrated** | `health/monitor.py` (234 lines, 80 %); T-HL-01 | T-HL-02/03/04 not literal |
 | MOD-034 Pi packaging | **Hardware Validation Pending** | `deploy/install.sh` (idempotent, creates the unprivileged user, generates the secret, enables units), 2 systemd units, final nftables ruleset | `systemd-analyze verify` / a clean-VM install cannot be run on Windows; **C-9 (TLS termination) is still open** — `deploy/README.md` contains no TLS/step-ca decision; DEC-02 (bypass) and DEC-03 (disk key) unmade |
@@ -105,12 +107,12 @@ Two honest adjustments for a repo that is not yet committed or CI-checked:
 
 | Phase | Status | Basis |
 |---|---|---|
-| P00 Repository baseline | **Partial** | Tree, `pyproject.toml`, `.gitignore`, `.env.example`, README exist. **Fails P00 exit**: no CI, no ruff/mypy runnable here, `docs/` lacks 01–07, `docs/spikes.md` absent, nothing committed |
-| P01 Core interfaces | **Partial→met** | `core/` 91 % ≥ 90 %; frozen clock works; models validate. Repository protocols + in-memory fakes absent (Δ) |
+| P00 Repository baseline | **Partial** | Tree, `pyproject.toml`, `.gitignore`, `.env.example`, README, CI workflows and runnable ruff/mypy exist. **Still fails P00 exit**: the lint gate is a non-zero ratchet (not zero findings), `docs/` lacks 01–07, `docs/spikes.md` absent, and no green CI run has been observed |
+| P01 Core interfaces | **Partial→met** | `core/` 92 % ≥ 90 %; frozen clock works; models validate. Repository protocols + in-memory fakes absent (Δ) |
 | P02 HAL + simulation | **Partial** | HAL contract passes for mock; import guard holds; 8 scenarios consistent. Fails exit: lab driver 0 %, determinism not golden-file, `up.sh`/`down.sh` absent |
 | P03 Core business logic | **Met (VS-1)** | All 8 scenarios produce the specified alerts, including the two that must be silent; T-SR table green; bridge rollback tested in mock. *Note the plan's literal VS-1 command does not exist — the working form is `PYTHONPATH=src python -m sentrypi.sim.runner bulb_exfil`* |
 | P04 Persistence + data | **Partial** | Schema applies, WAL, append-only triggers, CVE cache, feeds, anomaly all tested. False/incomplete: T-ST-04 / T-VS-05 not literal; no kill-9 integrity scenario |
-| P05 Backend API | **Met (MVP)** | 41 endpoints; auth, remediation two-phase, notifications, LLM templates all green; MVP slice of §10.3 is therefore **reachable**, with the caveat that the UI is non-conforming (§6.2) |
+| P05 Backend API | **Met (MVP)** | 42 endpoints; auth, remediation two-phase, notifications, LLM templates all green; MVP slice of §10.3 is therefore **reachable**, with the caveat that the UI is non-conforming (§6.2) |
 | P06 Frontend | **Met in behaviour, not in stack Δ** | Dashboard verified live in a browser; but no Next.js static export, no component tests, no Lighthouse/axe run |
 | P07 Integration | **Partial** | IC-1…IC-4 behaviours verifiable and partly covered by tests; IC-5 needs Linux; IC-6 failure injection not built; no `docs/test-reports/` |
 | P08 Testing + hardening | **Not started** | §6.1 |
@@ -126,13 +128,13 @@ Two honest adjustments for a repo that is not yet committed or CI-checked:
 | MS | Status | Blocking condition |
 |---|---|---|
 | MS-0 Docs reconciled | **Not met** | docs 01–07 not in the repo; C-1…C-9 have no recorded resolution; DEC owners/dates unset |
-| MS-1 Repo ready (`v0.0.1`) | **Not met** | No CI, no tag, linters unrunnable, nothing committed. Core-coverage half of the exit **is** met |
+| MS-1 Repo ready (`v0.0.1`) | **Not met** | CI exists and the linters run, but no tag and no green CI run has been observed. Core-coverage half of the exit **is** met |
 | MS-2 HAL + simulation (`v0.1.0`) | **Not met** | Lab scripts absent (SPK-03/04 unanswered); determinism not golden-file |
 | MS-3 First workflow (`v0.2.0`) | **Met in substance** | Scenario replay emits the expected alerts for `bulb_exfil`; no tag exists |
 | MS-4 Backend + data (`v0.3.0`) | **Met in substance** | Real repos + auth + 401s on protected routes verified; no tag; openapi.yaml missing |
 | MS-5 MVP UI (`v0.4.0`) | **Met in substance** | Dashboard workflow demonstrated in a browser last session; stack deviates from the report's Next.js mandate |
 | MS-6 Integrated (`v0.5.0`) | **Not met** | IC-5 (lab) and IC-6 (failure injection) missing; no test reports; DEC-01 open |
-| MS-7 Laptop regression (`v0.6.0`) | **Not met** | No hardening suite; `services/` 76 % < 80 % |
+| MS-7 Laptop regression (`v0.6.0`) | **Not met** | No hardening suite (`services/` is at 81 %, so the coverage half of the exit is met) |
 | MS-8 Release pipeline (`v0.7.0-rc1`) | **Not met** | No release workflow or scripts |
 | MS-9 Pi software (`v0.8.0`) | **Not met** | Needs hardware; DEC-02/03, OQ-04, C-9 open |
 | MS-10 Physical validation (`v0.9.0`) | **Not met** | No hardware |
@@ -146,9 +148,9 @@ Nothing here is tagged; the repo has a single commit and no branches.
 
 ### 6.1 Process and artifact gaps (each is small, none is blocked)
 
-1. **No CI** (MOD-002). Highest leverage: it is the only gate that would have caught the
-   coverage and lint state, and it is the one thing that makes every later claim repeatable.
-   The plan's sample workflow is already in §18 of the plan.
+1. **CI has not been seen run** (MOD-002). The workflows exist (`ci.yml`, `release.yml`) and the
+   ratchet baselines are lowered to the measured counts, but no green run has been observed, so
+   every "Integrated" below still rests on the local commands in §1.
 2. **`docs/` is missing the source documents.** MS-0 requires 01–07 present. Only
    `BRAINSTORM.md` exists, so the plan, the requirements register and the traceability matrix
    cannot be read from the repo — every future prompt generated per §12 would have nothing to
@@ -161,8 +163,9 @@ Nothing here is tagged; the repo has a single commit and no branches.
    untracked. Everything below is therefore not protected by git, and "branch/PR/CI" columns
    of the §26 tracker are all empty.
 6. **`docs/test-reports/` and `docs/spikes.md` absent** — SPK-01…04 have no recorded outcome.
-7. **0 %-covered modules**: `hal/lab/` (the legacy M20 lab path), `services/onboarding/`,
-   `services/ota/`, plus `hal/real/` at 22 %. Onboarding and OTA are both security-relevant.
+7. **0 %-covered modules**: `hal/lab/` (the legacy M20 lab path) and `services/onboarding/`;
+   `services/ota/` is now **62 %** and `hal/real/` **26 %**. Onboarding is still
+   security-relevant and untested.
 8. **NFR-03 has zero references** anywhere in `src/`, `tests/`, `config/` or `README.md`
    (FR-01…FR-30 and the other nine NFRs are all referenced). This is a real traceability hole
    independent of code quality — the requirement is simply not spoken to.
@@ -199,7 +202,7 @@ says otherwise — so the plan or the implementation must give way, explicitly.*
 
 ### 6.3 Cannot be verified on this machine (reported, not assumed passing)
 
-- `ruff`, `mypy` (not installed) — the entire plan P00/P19 static-analysis gate.
+- A **green CI run** — `ruff`/`mypy` now run locally (22 findings / 12 errors against baselines of 22/12), but the workflow itself has only ever been run on this laptop.
 - Kernel reality: bridge creation, `nft` load, `suricata -T`, AF_PACKET capture, netns lab.
   The 4 skipped tests exist precisely for this.
 - `systemd-analyze verify`, clean-VM installer run.
@@ -226,8 +229,8 @@ says otherwise — so the plan or the implementation must give way, explicitly.*
 
 - **Not hardware validated.** No module reaches Hardware Validated; MOD-012, 020, 032, 034 are
   Hardware Validation Pending by construction.
-- **Not committed.** Nothing beyond `d09060e` is in git, so no status here is protected or
-  reproducible from a clean clone.
+- **Not committed.** The fix pass that produced these numbers is still uncommitted, so no
+  status here is protected or reproducible from a clean clone.
 - **Not CI-verified.** Every "Integrated" above rests on a green local `pytest` run on
   Windows/Python 3.14, not on the plan's Linux matrix.
 - **Not a claim of plan conformance.** Per §3–§4, roughly a third of the plan's modules are

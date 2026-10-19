@@ -40,6 +40,21 @@ def test_the_same_fault_does_not_flood_the_feed(monitor):
     assert second.alerts == [], "cooldown: one alert per problem, not sixty"
 
 
+def test_the_status_probe_cannot_consume_the_alert_slot(monitor):
+    """``/api/v1/status`` reads health on every poll.
+
+    It used to call ``check(0.0)``, which both emitted alerts and consumed the
+    cooldown slot, so a dashboard poll could silence the real thermal alert.
+    """
+    health = monitor("thermal=88", "disk=91")
+    summary = health.summary()
+    assert summary["available"] is True
+    assert summary["reading"]["cpu_temp_c"] == 88
+
+    first = health.check(NOW)
+    assert first.alerts, "the status read must not have used up the cooldown"
+
+
 def test_a_normal_reading_is_silent(monitor):
     snapshot = monitor().check(NOW)
     assert snapshot.alerts == []

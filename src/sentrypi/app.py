@@ -52,7 +52,7 @@ def create_app(
     settings: Settings | None = None,
     *,
     scenario: str | None = None,
-    simulate: bool = True,
+    simulate: bool | None = None,
     speed: float = 300.0,
     step_s: int = 60,
     notify: bool | None = None,
@@ -61,6 +61,18 @@ def create_app(
 ) -> Flask:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
+
+    # Simulation is a property of the HAL, not of how the process was started. The
+    # shipped unit runs ``sentrypi`` with no flags; deriving the default from
+    # ``settings.hal`` means a real appliance can never accidentally boot frozen
+    # with the scenario runner attached (previously it did exactly that).
+    if simulate is None:
+        simulate = settings.hal == "mock"
+    if settings.hal != "mock" and simulate:
+        raise ValueError(
+            f"HAL={settings.hal!r} cannot run in simulation mode; "
+            "start with --no-simulate (and make sure the unit does the same)"
+        )
 
     # In simulation the clock is frozen and the runner owns it, so a scenario replays
     # deterministically. In lab/real mode wall time is authoritative.
@@ -89,9 +101,25 @@ def create_app(
     )
     flask_app.extensions["sentrypi"] = ctx
 
+    @flask_app.after_request
+    def _security_headers(response):
+        """Baseline browser hardening; the appliance serves its own UI only."""
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; "
+            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+            "base-uri 'none'; form-action 'self'",
+        )
+        if request.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
     limiter = _build_limiter(flask_app)
     register_routes(flask_app, ctx, auth, limiter)
-    register_events(flask_app, ctx)
+    register_events(flask_app, ctx, auth)
     flask_app.extensions["socketio"] = init_socketio(flask_app, ctx)
 
     @flask_app.get("/")
@@ -191,7 +219,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=os.environ.get("SENTRYPI_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("SENTRYPI_PORT", "5000")))
     parser.add_argument("--scenario", default=None, help="start on a specific scenario")
-    parser.add_argument("--no-simulate", action="store_true", help="use wall-clock ticks (lab/real)")
+    parser.add_argument(
+        "--simulate", dest="simulate", action="store_true", default=None,
+        help="force deterministic simulation (default: only for HAL=mock)",
+    )
+    parser.add_argument(
+        "--no-simulate", dest="simulate", action="store_false",
+        help="use wall-clock ticks (lab/real)",
+    )
     parser.add_argument("--speed", type=float, default=float(os.environ.get("SENTRYPI_SIM_SPEED", "300")),
                         help="simulated seconds per wall second")
     parser.add_argument("--activate-bridge", action="store_true", help="bring br0 up at startup")
@@ -204,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(
         settings,
         scenario=args.scenario,
-        simulate=not args.no_simulate,
+        simulate=args.simulate,
         speed=args.speed,
         activate_bridge=args.activate_bridge,
         initial_password=args.password,

@@ -12,6 +12,7 @@ and the check reports ``unknown`` rather than failing (HIL-04 covers the real de
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,7 +69,8 @@ class HealthMonitor:
         self._degraded = False
 
     # ------------------------------------------------------------------
-    def check(self, now: float) -> HealthSnapshot:
+    def check(self, now: float, *, emit_alerts: bool = True) -> HealthSnapshot:
+        """Read health; ``emit_alerts=False`` makes it a pure read (no cooldown reset)."""
         alerts: list[Detection] = []
         reading: dict[str, Any] = {}
         self._degraded = False
@@ -91,18 +93,19 @@ class HealthMonitor:
             return HealthSnapshot(reading={"unavailable": str(exc)}, alerts=[], self_protection={})
 
         temp = float(reading["cpu_temp_c"])
-        if temp >= TEMP_CRITICAL_C:
-            alerts.extend(self._temp_alert(now, temp, Severity.HIGH))
-        elif temp >= TEMP_WARN_C:
-            alerts.extend(self._temp_alert(now, temp, Severity.MEDIUM))
-
-        if reading["throttled"]:
-            alerts.extend(self._throttle_alert(now, int(reading["throttled_flags"])))
-
         disk = float(reading["disk_used_pct"])
-        if disk >= self.disk_warn_pct:
-            severity = Severity.HIGH if disk >= self.disk_prune_pct else Severity.MEDIUM
-            alerts.extend(self._disk_alert(now, disk, severity))
+        if emit_alerts:
+            if temp >= TEMP_CRITICAL_C:
+                alerts.extend(self._temp_alert(now, temp, Severity.HIGH))
+            elif temp >= TEMP_WARN_C:
+                alerts.extend(self._temp_alert(now, temp, Severity.MEDIUM))
+
+            if reading["throttled"]:
+                alerts.extend(self._throttle_alert(now, int(reading["throttled_flags"])))
+
+            if disk >= self.disk_warn_pct:
+                severity = Severity.HIGH if disk >= self.disk_prune_pct else Severity.MEDIUM
+                alerts.extend(self._disk_alert(now, disk, severity))
 
         return HealthSnapshot(reading=reading, alerts=alerts, self_protection=self.self_protection())
 
@@ -149,8 +152,9 @@ class HealthMonitor:
             return None
 
     def summary(self) -> dict[str, Any]:
+        """Status payload. Must not emit alerts or consume a cooldown slot."""
         try:
-            snapshot = self.check(0.0)
+            snapshot = self.check(time.time(), emit_alerts=False)
         except Exception:  # noqa: BLE001
             return {"available": False}
         return {

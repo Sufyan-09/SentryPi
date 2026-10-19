@@ -242,6 +242,68 @@ class TestFaultInjection:
         assert reading.disk_used_pct == 91
 
 
+class TestAddressClassification:
+    """Real-capture direction and external detection are address facts."""
+
+    def test_public_private_and_cgnat_are_classified(self):
+        from sentrypi.hal.interfaces import is_global_address, is_local_address
+
+        assert is_global_address("8.8.8.8") is True
+        assert is_global_address("172.32.5.5") is True, "172.32/12 is public"
+        assert is_global_address("172.20.5.5") is False, "172.16/12 is private"
+        assert is_global_address("10.1.2.3") is False
+        assert is_global_address("192.168.1.7") is False
+        assert is_global_address("100.64.1.1") is False, "CGNAT is not public"
+        assert is_global_address("") is False
+        assert is_global_address("not-an-ip") is False
+        assert is_local_address("192.168.1.7") is True
+        assert is_local_address("8.8.8.8") is False
+
+    def test_packet_meta_exposes_the_parsed_answer(self):
+        from sentrypi.hal.interfaces import PacketMeta
+
+        external = PacketMeta(ts=0, src_mac="a", dst_mac="b", dst_ip="172.32.5.5")
+        internal = PacketMeta(ts=0, src_mac="a", dst_mac="b", dst_ip="192.168.1.9")
+        assert external.dst_is_external is True
+        assert internal.dst_is_external is False
+
+    def test_scapy_source_drain_is_bounded_and_keeps_the_overflow(self):
+        from sentrypi.hal.interfaces import PacketMeta
+        from sentrypi.hal.real.drivers import ScapyPacketSource
+
+        source = ScapyPacketSource()
+        source._queue = [  # noqa: SLF001 - the queue is the unit under test
+            PacketMeta(ts=float(i), src_mac="AA:BB:CC:DD:EE:FF", dst_mac="11:22:33:44:55:66")
+            for i in range(5)
+        ]
+        assert [p.ts for p in source.drain(2)] == [0.0, 1.0]
+        assert len(source._queue) == 3  # noqa: SLF001
+        assert source.drain(0) == []
+
+    def test_application_drains_a_non_scripted_source(self):
+        """The appliance path must consume captured frames, not sit on them."""
+        from types import SimpleNamespace
+
+        from sentrypi.context import Application
+
+        class Source:
+            running = True
+            traffic = None
+
+            def __init__(self) -> None:
+                self.calls: list[int] = []
+
+            def drain(self, max_packets: int) -> list[str]:
+                self.calls.append(max_packets)
+                return ["frame"] * min(max_packets, 3)
+
+        source = Source()
+        app = Application.__new__(Application)
+        app.hal = SimpleNamespace(packet_source=source)
+        assert app._drain(0.0) == ["frame", "frame", "frame"]
+        assert source.calls == [500]
+
+
 class TestGenerator:
     def test_traffic_is_deterministic_for_a_given_seed(self):
         from sentrypi.hal.mock.generator import SyntheticTraffic

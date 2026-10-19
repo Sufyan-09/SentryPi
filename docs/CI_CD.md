@@ -60,7 +60,10 @@ then becomes a deliberate edit instead of a surprise.
 
 When CI was introduced, the code base already had **31 ruff findings and 26 mypy errors** (on Linux;
 28 on Windows, where `socket.AF_UNIX` is missing from the stubs). Gating on zero would make CI red
-from day one. Reformatting the code base would be a large unrelated diff. So instead:
+from day one. Reformatting the code base would be a large unrelated diff. The counts are now
+**22 and 12**: a first pass fixed the findings the correctness work touched (unused imports, a
+broad `except` assertion, two `deque` type mixes, one dynamic attribute) and added the missing
+OTA tests, which brought `services/ota/` in from 0 %. So instead:
 
 - ruff and mypy versions are pinned in `ci.yml` (`RUFF_VERSION`, `MYPY_VERSION`), so counts
   can't move with an upstream release;
@@ -74,7 +77,7 @@ formatting commit, if wanted.
 
 ### Coverage
 
-The baseline is 73% line coverage of `sentrypi`. `COVERAGE_FLOOR` is 70: it catches a big
+The baseline is 76% line coverage of `sentrypi`. `COVERAGE_FLOOR` is 70: it catches a big
 regression, such as a test module that stops being collected, without blocking ordinary PRs.
 It is a floor, not a target. Raise it as coverage rises. Do not use it as a reason to write
 low-value tests.
@@ -155,8 +158,8 @@ python .github/scripts/junit_report.py reports/junit.xml --max-skips 0   # 4 on 
 PYTHON=python bash scripts/run_all_scenarios.sh
 
 # lint job
-python .github/scripts/lint_ratchet.py ruff --baseline 31
-python .github/scripts/lint_ratchet.py mypy --baseline 26
+python .github/scripts/lint_ratchet.py ruff --baseline 22
+python .github/scripts/lint_ratchet.py mypy --baseline 12
 
 # package job
 python -m pip install "build==1.6.1" "twine==7.0.0"

@@ -26,7 +26,12 @@ from typing import Any
 
 from sentrypi.core.ids import normalise_ip, normalise_mac
 from sentrypi.hal.errors import HalError, HalPermissionDenied, HalTimeout, HalUnavailable
-from sentrypi.hal.interfaces import BridgeState, HealthReading, PacketMeta
+from sentrypi.hal.interfaces import (
+    BridgeState,
+    HealthReading,
+    PacketMeta,
+    is_local_address,
+)
 
 log = logging.getLogger(__name__)
 
@@ -279,7 +284,8 @@ class ScapyPacketSource:
             return PacketMeta(
                 ts=ts, src_mac=src_mac or str(arp.hwsrc), dst_mac=dst_mac,
                 src_ip=str(arp.psrc), dst_ip=str(arp.pdst), proto="arp",
-                length=len(bytes(packet)), is_outbound=True,
+                length=len(bytes(packet)),
+                is_outbound=is_local_address(str(arp.psrc)) or not is_local_address(str(arp.pdst)),
             )
 
         if not packet.haslayer(IP):
@@ -301,6 +307,11 @@ class ScapyPacketSource:
             proto = "dns" if dns_name else "udp"
             sport, dport = int(packet[UDP].sport), int(packet[UDP].dport)
 
+        # Direction is a property of the addresses, not an assumption: a frame
+        # from the LAN to the internet is outbound, a frame from the internet to
+        # the LAN is inbound. Treating every frame as outbound (the previous
+        # behaviour) made bytes_in always zero and suppressed every
+        # external-contact rule on the real appliance.
         return PacketMeta(
             ts=ts,
             src_mac=src_mac,
@@ -311,7 +322,7 @@ class ScapyPacketSource:
             sport=sport,
             dport=dport,
             length=len(bytes(packet)),
-            is_outbound=True,
+            is_outbound=is_local_address(str(ip.src)) or not is_local_address(str(ip.dst)),
             flags=str(packet[TCP].flags) if packet.haslayer(TCP) else "",
             dns_name=dns_name,
         )
@@ -324,6 +335,20 @@ class ScapyPacketSource:
                 time.sleep(0.05)
                 continue
             yield from batch
+
+    def drain(self, max_packets: int = 500) -> list[PacketMeta]:
+        """Non-blocking batch for the tick loop; the queue keeps the overflow.
+
+        The application tick must never block on capture, so this returns at most
+        ``max_packets`` and leaves the rest queued. ``frames()`` remains available
+        for callers that prefer an iterator.
+        """
+        with self._lock:
+            if max_packets <= 0:
+                return []
+            batch = self._queue[:max_packets]
+            del self._queue[:max_packets]
+        return batch
 
 
 class PiHealth:

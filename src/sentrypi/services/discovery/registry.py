@@ -168,7 +168,9 @@ class FragileClassifier:
         if device_class in FRAGILE_CLASS_HINTS:
             return True, f"device class '{device_class.value}' is scan-sensitive"
 
-        fields: list[tuple[str, str]] = [("vendor", vendor), ("hostname", hostname), ("model", model)]
+        fields: list[tuple[str, str | None]] = [
+            ("vendor", vendor), ("hostname", hostname), ("model", model)
+        ]
         fields += [("service", s) for s in (services or [])]
         joined = " ".join(v for _label, v in fields if v).lower()
         for hint in FRAGILE_TEXT_HINTS:

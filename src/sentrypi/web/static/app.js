@@ -13,6 +13,7 @@
 const state = {
   token: null,
   session: null,
+  lastActivity: Date.now(),
   mode: 'layman',
   alerts: [],
   devices: [],
@@ -188,7 +189,9 @@ let stream = null;
 
 function connectStream() {
   if (stream) stream.close();
-  stream = new EventSource('/api/v1/events/stream');
+  // EventSource cannot send an Authorization header, so the bearer token travels
+  // as a query parameter. The stream is authenticated and mode-filtered server-side.
+  stream = new EventSource('/api/v1/events/stream?token=' + encodeURIComponent(state.token));
   stream.addEventListener('hello', () => setStreamState('live', 'ok'));
   stream.addEventListener('alert.new', (event) => {
     const alert = JSON.parse(event.data);
@@ -209,6 +212,18 @@ function connectStream() {
     setStreamState('reconnecting', 'warn');
   });
   stream.addEventListener('open', () => setStreamState('live', 'ok'));
+}
+
+async function refreshToken() {
+  // Only rotate while the operator is actually using the appliance. Refreshing an
+  // abandoned tab would keep the session alive and defeat the idle timeout.
+  if (!state.token) return;
+  if (Date.now() - state.lastActivity > 5 * 60 * 1000) return;
+  try {
+    const result = await api('/api/v1/auth/refresh', { method: 'POST', body: '{}' });
+    state.token = result.token;
+    localStorage.setItem('sentrypi.token', state.token);
+  } catch { /* the next authenticated request handles the sign-out */ }
 }
 
 function setStreamState(text, kind) {
@@ -791,6 +806,11 @@ function wire() {
   });
   setInterval(() => { if (state.token) refreshDevices().catch(() => {}); }, 20000);
   setInterval(() => { if (state.token) refreshAlerts().catch(() => {}); }, 45000);
+  setInterval(refreshToken, 60000);
+  const markActivity = () => { state.lastActivity = Date.now(); };
+  document.addEventListener('pointerdown', markActivity, { passive: true });
+  document.addEventListener('keydown', markActivity);
+  document.addEventListener('visibilitychange', markActivity);
 }
 
 async function boot() {

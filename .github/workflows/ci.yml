@@ -40,9 +40,9 @@ env:
   BUILD_VERSION: "1.6.1"
   TWINE_VERSION: "7.0.0"
   # Ratchet: CI fails if findings exceed these. Lower them as findings are fixed.
-  RUFF_BASELINE: "31"
-  MYPY_BASELINE: "26"
-  # Measured baseline is 73 %; the floor only catches a large regression.
+  RUFF_BASELINE: "22"
+  MYPY_BASELINE: "12"
+  # Measured baseline is 76 %; the floor only catches a large regression.
   COVERAGE_FLOOR: "70"
 
 jobs:

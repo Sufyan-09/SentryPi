@@ -16,6 +16,8 @@ this module, all of them from the report:
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -57,6 +59,62 @@ class Notifier(Protocol):
     def send_alert(self, alert: Alert) -> bool: ...
 
     def available(self) -> bool: ...
+
+
+class QueuedNotifier:
+    """Hands alerts to a background thread so the detection tick never blocks.
+
+    A push endpoint that takes eight seconds to time out used to stall capture and
+    rule evaluation for every HIGH alert. Dropping is preferable to stalling; the
+    alert is already stored and visible in the dashboard either way.
+    """
+
+    def __init__(self, inner: Notifier, *, maxsize: int = 200) -> None:
+        self.inner = inner
+        self._queue: queue.Queue[Alert] = queue.Queue(maxsize=maxsize)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.dropped = 0
+        self.failed = 0
+
+    def available(self) -> bool:
+        return self.inner.available()
+
+    def send_alert(self, alert: Alert) -> bool:
+        self._ensure_started()
+        try:
+            self._queue.put_nowait(alert)
+            return True
+        except queue.Full:
+            self.dropped += 1
+            log.warning("notification queue full; dropping push for %s", alert.alert_id)
+            return False
+
+    def _ensure_started(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name="sentrypi-notify", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                alert = self._queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                self.inner.send_alert(alert)
+            except Exception:  # noqa: BLE001 - the worker must survive a bad endpoint
+                self.failed += 1
+                log.exception("notification failed for %s", alert.alert_id)
+            finally:
+                self._queue.task_done()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+            self._thread = None
 
 
 class NullNotifier:
@@ -165,7 +223,7 @@ class WhatsAppNotifier:
         phone_id: str,
         token: str,
         recipient: str,
-        fallback: Notifier | None = None,
+        fallback: NtfyNotifier | None = None,
         session: requests.Session | None = None,
         timeout_s: float = 10.0,
     ) -> None:
@@ -190,7 +248,7 @@ class WhatsAppNotifier:
         if not self.available():
             return self._fallback(f"{title}: {body}")
         url = f"https://graph.facebook.com/v19.0/{self.phone_id}/messages"
-        payload = {
+        payload: dict[str, Any] = {
             "messaging_product": "whatsapp",
             "to": self.recipient,
             "type": "text",

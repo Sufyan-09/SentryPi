@@ -197,19 +197,37 @@ class OtaUpdater:
         if not version or version == self.current_version:
             return None
         assets = {a.get("name"): a.get("browser_download_url") for a in payload.get("assets", [])}
+        digest = self._fetch_digest(assets.get("sentrypi.tar.gz.sha256"))
         return ReleaseInfo(
             version=version,
-            url=assets.get("sentrypi.tar.gz", ""),
-            sha256=str(assets.get("sentrypi.tar.gz.sha256", "")),
-            signature=str(assets.get("sentrypi.tar.gz.sig", "")),
+            url=assets.get("sentrypi.tar.gz", "") or "",
+            # The field is a digest, not the URL of the digest file.
+            sha256=digest,
+            signature=assets.get("sentrypi.tar.gz.sig", "") or "",
             notes=str(payload.get("body", ""))[:2000],
             published_at=str(payload.get("published_at", "")),
         )
 
+    def _fetch_digest(self, url: str | None) -> str:
+        """Download a ``sha256sum``-style sidecar and return the bare digest."""
+        if not url:
+            return ""
+        try:
+            response = self.session.get(url, timeout=self.timeout_s)
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            log.info("could not fetch the release digest: %s", exc)
+            return ""
+        for line in str(getattr(response, "text", "") or "").splitlines():
+            token = line.strip().split()[0] if line.strip() else ""
+            if len(token) == 64 and all(c in "0123456789abcdefABCDEF" for c in token):
+                return token.lower()
+        return ""
+
     # ------------------------------------------------------------------
     def apply(self, release: ReleaseInfo, *, dry_run: bool = True) -> UpdateReport:
         """Download, verify, and (unless ``dry_run``) stage the release."""
-        report = UpdateReport(version=release.version, dry_run=dry_run)
+        report = UpdateReport(ok=False, version=release.version, dry_run=dry_run)
         try:
             archive = self._download(release.url)
             signature = self._download(release.signature) if release.signature else None
@@ -226,8 +244,15 @@ class OtaUpdater:
         checks: dict[str, bool] = {}
         error = ""
         if signature is None:
-            # Development path: a plain digest check is allowed only when no signing key
-            # is configured, and it is reported as unverified rather than as passing.
+            # Digest-only is a development path, and only when no signing key is
+            # pinned. With a key configured, an unsigned release is rejected: the
+            # previous fallback accepted one even then.
+            if self.verifier.public_key_path is not None:
+                report.checks = {"signature": False, "sha256": False}
+                report.error = "release is unsigned and a signing key is configured"
+                log.error("OTA rejected %s: %s", release.version, report.error)
+                self._record(report, False)
+                return report
             checks = {"signature": False, "sha256": self.verifier.verify_sha256(archive, release.sha256)}
             verified = checks["sha256"]
             error = "" if verified else "digest mismatch and no signature to verify"

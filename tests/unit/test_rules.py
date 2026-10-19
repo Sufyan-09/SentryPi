@@ -286,3 +286,75 @@ class TestBaselineRules:
         )
         hits = [d for d in fire(engine, [observe], frozen_time) if d.alert.rule_id == "SR-03"]
         assert hits == []
+
+
+class TestBlocklistMatching:
+    """M15 feeds are a mix of single addresses and CIDR networks.
+
+    Regression: matching was a set-membership test on the raw string, so the
+    FireHOL network list (SR-07) could never match a real destination.
+    """
+
+    @staticmethod
+    def _spec():
+        from sentrypi.services.rules.engine import RuleSpec
+
+        return RuleSpec(
+            id="SR-07", name="blocklisted", type="event", severity=Severity.CRITICAL,
+            match={"kind": "external_contact", "dst_ip_in": "$firehol_level1"},
+            window_s=3600, threshold=0, requires=("firehol_level1",),
+        )
+
+    @staticmethod
+    def _contact(ip: str):
+        return Observation(
+            kind="external_contact", device_id=DEV, ts=NOW,
+            fields={"dst_ip": ip, "dport": 443},
+        )
+
+    def test_a_cidr_entry_matches_an_address_inside_it(self):
+        engine = RuleEngine([self._spec()], blocklists={"firehol_level1": {"1.2.3.0/24"}})
+        engine.observe(self._contact("1.2.3.4"))
+        assert [d.alert.rule_id for d in engine.evaluate(NOW + 1)] == ["SR-07"]
+
+    def test_a_cidr_entry_does_not_match_an_address_outside_it(self):
+        engine = RuleEngine([self._spec()], blocklists={"firehol_level1": {"1.2.3.0/24"}})
+        engine.observe(self._contact("1.2.4.4"))
+        assert engine.evaluate(NOW + 1) == []
+
+    def test_an_exact_address_still_matches(self):
+        engine = RuleEngine([self._spec()], blocklists={"firehol_level1": {"203.0.113.9"}})
+        engine.observe(self._contact("203.0.113.9"))
+        assert [d.alert.rule_id for d in engine.evaluate(NOW + 1)] == ["SR-07"]
+
+    def test_a_refreshed_blocklist_reindexes_its_networks(self):
+        engine = RuleEngine([self._spec()], blocklists={"firehol_level1": {"203.0.113.9"}})
+        engine.set_blocklist("firehol_level1", {"198.51.100.0/24"})
+        engine.observe(self._contact("198.51.100.7"))
+        assert [d.alert.rule_id for d in engine.evaluate(NOW + 1)] == ["SR-07"]
+
+
+class TestWindowBounds:
+    """The engine must not accumulate an unbounded history in RAM."""
+
+    def test_metric_observations_stay_out_of_the_event_windows(self, specs):
+        engine = RuleEngine(specs)
+        for i in range(50):
+            engine.observe(
+                Observation(kind="metric", device_id=DEV, ts=NOW + i,
+                            metric="bytes_out", value=1.0)
+            )
+        assert not any(key[0] == "metric" for key in engine._event_windows)
+
+    def test_every_window_is_capped(self, specs):
+        from sentrypi.services.rules import engine as engine_module
+
+        engine = RuleEngine(specs)
+        for i in range(engine_module.MAX_WINDOW_ITEMS + 25):
+            engine.observe(
+                Observation(kind="device_silent", device_id=DEV, ts=NOW + i, fields={})
+            )
+        assert all(
+            len(window) <= engine_module.MAX_WINDOW_ITEMS
+            for window in engine._event_windows.values()
+        )

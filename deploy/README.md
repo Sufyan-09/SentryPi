@@ -27,6 +27,18 @@ The installer creates the `sentrypi` user, installs the code and a virtualenv to
 and enables both units. Nothing else on the box is modified; nftables is only
 touched at runtime, through the helper.
 
+Two details of that install are deliberate and worth not undoing:
+
+* **The `capture` extra is installed by default.** Packet capture needs `scapy`,
+  `python-nmap` and `zeroconf`; without them the appliance starts, serves a
+  dashboard and never sees a frame. Override the set with
+  `SENTRYPI_EXTRAS=... sudo -E bash deploy/install.sh` (for example
+  `capture,redis,llm`); the installer fails if the capture imports are missing.
+* **`sentrypi.service` starts the app with `--no-simulate`.** With HAL `real` or
+  `lab` the app would otherwise run against a frozen clock and never process live
+  traffic. The flag is redundant-but-explicit there, and the code refuses
+  `simulate` on a non-mock HAL anyway.
+
 ## The privilege model (D-04)
 
 The app runs as `sentrypi` and **never** executes `ip` or `nft` itself. It writes

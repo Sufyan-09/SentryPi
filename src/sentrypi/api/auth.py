@@ -256,6 +256,12 @@ class AuthService:
             raise AuthError("Unknown session", code="session_unknown")
         if row["revoked"]:
             raise AuthError("Session revoked", code="session_revoked")
+        # ``expires_ts`` used to be written at login and never read, so the column
+        # was decorative. It is the absolute backstop now that ``touch`` slides it
+        # forward while the session is in use.
+        if now > float(row["expires_ts"]):
+            self.sessions.revoke(row["session_id"])
+            raise AuthError("Session expired; sign in again", code="session_expired")
         if now - float(row["last_seen_ts"]) > self.idle_seconds:
             # OQ-05: the idle timeout, not the JWT lifetime.
             self.sessions.revoke(row["session_id"])
@@ -263,7 +269,7 @@ class AuthService:
                 f"Signed out after {self.idle_seconds // 60} minutes of inactivity",
                 code="session_idle_timeout",
             )
-        self.sessions.touch(row["session_id"])
+        self.sessions.touch(row["session_id"], extend_s=self.idle_seconds)
 
         user = self.users.get(row["user_id"])
         if user is None:
@@ -283,6 +289,7 @@ class AuthService:
             "/api/v1/auth/change-password",
             "/api/v1/auth/logout",
             "/api/v1/auth/session",
+            "/api/v1/auth/refresh",
             "/api/v1/health",
         }
         if session.must_change and path not in allowed:
@@ -320,6 +327,16 @@ class AuthService:
 
     def logout(self, session: Session) -> None:
         self.sessions.revoke(session.session_id)
+
+    def refresh(self, session: Session, *, now: float | None = None) -> str:
+        """Issue a fresh 15-minute token for a session that is still alive.
+
+        Without this, an active user was dropped to the login screen every
+        ``jwt_access_min`` minutes because the JWT expired even though the idle
+        timeout had not been reached.
+        """
+        now = now if now is not None else time.time()
+        return self._issue_token(session, now)
 
     # ------------------------------------------------------------------
     # TOTP

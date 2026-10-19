@@ -22,7 +22,9 @@ EnvironmentFile=-/etc/sentrypi.env
 # Bound to loopback by default: the management interface is separate from the
 # data path (FR-01). Set SENTRYPI_HOST=0.0.0.0 in /etc/sentrypi.env only if the
 # LAN-side exposure has been reviewed.
-ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --host 127.0.0.1 --port 5000
+# --no-simulate is mandatory on the appliance: without it the process would run the
+# scenario runner against a frozen clock and never process real traffic.
+ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --host 127.0.0.1 --port 5000 --no-simulate
 Restart=on-failure
 RestartSec=3
 

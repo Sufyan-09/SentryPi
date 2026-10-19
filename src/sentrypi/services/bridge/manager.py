@@ -26,6 +26,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from sentrypi.hal.errors import HalError
@@ -99,7 +100,14 @@ class BridgeManager:
             self.bridge.create(self.wan_if, self.lan_if)
             report.attempts += 1
             if ruleset_path:
-                self.bridge.load_ruleset(ruleset_path)
+                if Path(ruleset_path).exists():
+                    self.bridge.load_ruleset(ruleset_path)
+                else:
+                    # Fail loudly but do not leave the LAN without a bridge: the
+                    # report carries the error so the operator sees what is missing.
+                    message = f"ruleset not found: {ruleset_path}"
+                    report.errors.append(message)
+                    log.error(message)
             verified = self.bridge.verify(timeout_s=self.watchdog_s)
             report.verified = bool(verified)
             if not verified:
@@ -220,4 +228,8 @@ class BridgeManager:
                 log.debug("bridge event handler failed", exc_info=True)
 
 
-BRIDGE_RULESET_PATH = "deploy/nftables/sentrypi.nft"
+# Resolved from the package, not the process working directory, so an API-triggered
+# activation loads the same reviewed file as startup.
+BRIDGE_RULESET_PATH = str(
+    Path(__file__).resolve().parents[4] / "deploy" / "nftables" / "sentrypi.nft"
+)

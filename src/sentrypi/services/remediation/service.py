@@ -20,6 +20,7 @@ That is enforced structurally, not by convention:
 
 from __future__ import annotations
 
+import hmac
 import logging
 import time
 from typing import Any
@@ -145,7 +146,14 @@ class RemediationService:
             raise ConfirmationRequired(f"no pending action {action_id!r}")
         if record.status != "pending":
             raise ConfirmationRequired(f"action {action_id} is {record.status}, not pending")
-        if not token or token != record.confirm_token:
+        if record.requested_by != actor:
+            self.audit.append(
+                action_id=action_id, action=record.action, target=record.target, actor=actor,
+                status="rejected", device_id=record.device_id, alert_id=record.alert_id,
+                params=record.params, error="confirmed by a different actor", ts=now,
+            )
+            raise ConfirmationRequired("only the operator who requested the action may confirm it")
+        if not token or not hmac.compare_digest(str(token), str(record.confirm_token)):
             self.audit.append(
                 action_id=action_id, action=record.action, target=record.target, actor=actor,
                 status="rejected", device_id=record.device_id, alert_id=record.alert_id,
@@ -222,14 +230,17 @@ class RemediationService:
         if inverse is None:
             raise RemediationError(f"no rollback defined for {original.action!r}")
         try:
-            getattr(self.bridge.bridge, inverse)(original.target)
-        except HalError as exc:
+            # Route through the manager so the operation is the same one a
+            # remediation uses (and so a future audit hook cannot be bypassed).
+            self.bridge.rollback_remediation(original.action, original.target)
+        except (HalError, RemediationError) as exc:
             self.audit.append(
                 action_id=original.action_id, action=inverse, target=original.target, actor=actor,
                 status="rollback_failed", device_id=original.device_id,
                 params={}, error=str(exc), rollback_of=original.action_id, ts=now,
             )
             return {"ok": False, "error": str(exc)}
+        self.pending.set_status(original.action_id, "rolled_back")
         self.audit.append(
             action_id=original.action_id, action=inverse, target=original.target, actor=actor,
             status="rolled_back", device_id=original.device_id, alert_id=original.alert_id,
@@ -276,6 +287,13 @@ class RemediationService:
             if not all(part for part in domain.split(".")):
                 raise InvalidTarget(f"invalid domain: {target!r}")
             return domain
+        if action == "unblock":
+            # An unblock target may be either a MAC or an IP; validate whichever it is
+            # so nothing unvalidated can reach the privileged helper.
+            try:
+                return normalise_mac(target)
+            except ValueError:
+                return normalise_ip(target)
         validator = VALIDATION.get(action)
         if validator is None:
             return target

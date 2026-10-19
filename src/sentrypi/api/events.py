@@ -26,7 +26,9 @@ import queue
 import time
 from typing import Any
 
-from flask import Blueprint, Response, request, stream_with_context
+from flask import Blueprint, Response, jsonify, request, stream_with_context
+
+from sentrypi.api.auth import AuthError, AuthService, bearer_token
 
 log = logging.getLogger(__name__)
 
@@ -38,17 +40,49 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, default=str)}\n\n"
 
 
-def register_events(flask_app: Any, ctx: Any) -> None:
+def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -> None:
     bp = Blueprint("sentrypi_events", __name__)
+
+    def authenticated_session():
+        """Resolve the caller, or raise AuthError. Query token for EventSource.
+
+        ``EventSource`` cannot set an Authorization header, so the stream accepts
+        ``?token=`` as well. Both routes used to be fully public, which leaked
+        rule ids, MITRE techniques and device addresses to anyone on the LAN and
+        bypassed the Layman filter (T-UI-02).
+        """
+        if auth is None:  # pragma: no cover - only when a caller forgets the service
+            raise AuthError("Authentication is unavailable", status=503)
+        token = bearer_token(request.headers.get("Authorization")) or request.args.get("token")
+        session = auth.authenticate(token)
+        if session.must_change:
+            raise AuthError(
+                "Password change required before any other action",
+                status=403,
+                code="password_change_required",
+            )
+        return session
+
+    def reject(exc: AuthError) -> tuple[Response, int]:
+        return jsonify({"error": {"code": exc.code, "message": exc.message}}), exc.status
+
+    def filtered(payload: Any, mode: str) -> Any:
+        if mode == "pro":
+            return payload
+        # Local import: routes owns the single definition of what "technical" means.
+        from sentrypi.api.routes import _filter_for_mode
+
+        return _filter_for_mode(payload, mode)
 
     @bp.get("/api/v1/events/stream")
     def stream():
         """Server-Sent Events. The browser reconnects automatically on drop."""
+        try:
+            session = authenticated_session()
+        except AuthError as exc:
+            return reject(exc)
+
         inbox: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=MAX_QUEUE)
-        # An unauthenticated client gets the feed too, because the SSE endpoint carries
-        # no privileged data beyond what /api/v1/alerts already exposes through
-        # filtering. It is rate-limited and read-only; mutations still need a bearer
-        # token and a same-origin request. If that changes, gate this route.
         unsubscribe = [
             ctx.bus.subscribe(event, _make_sink(inbox, event))
             for event in ("alert.new", "alert.translated", "device.updated", "metrics.tick",
@@ -59,12 +93,13 @@ def register_events(flask_app: Any, ctx: Any) -> None:
         def generate():
             try:
                 yield _sse("hello", {"ts": time.time(), "hal": ctx.hal.mode,
+                                     "mode": session.mode,
                                      "scenario": getattr(ctx, "runner", None) and ctx.runner.status()})
                 last = time.time()
                 while True:
                     try:
                         event, payload = inbox.get(timeout=HEARTBEAT_S)
-                        yield _sse(event, payload)
+                        yield _sse(event, filtered(payload, session.mode))
                     except queue.Empty:
                         pass
                     if time.time() - last > HEARTBEAT_S:
@@ -88,8 +123,19 @@ def register_events(flask_app: Any, ctx: Any) -> None:
 
     @bp.get("/api/v1/events/recent")
     def recent():
-        limit = min(int(request.args.get("limit", 50)), 200)
-        return {"events": ctx.bus.recent(limit=limit)}
+        try:
+            session = authenticated_session()
+        except AuthError as exc:
+            return reject(exc)
+        try:
+            limit = max(1, min(int(request.args.get("limit", 50)), 200))
+        except (TypeError, ValueError):
+            return jsonify({"error": {"code": "bad_request", "message": "limit must be an integer"}}), 400
+        events = ctx.bus.recent(limit=limit)
+        return {"events": [
+            {"event": item["event"], "payload": filtered(item["payload"], session.mode)}
+            for item in events
+        ]}
 
     flask_app.register_blueprint(bp)
 
