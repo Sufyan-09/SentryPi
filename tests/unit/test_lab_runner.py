@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sentrypi.hal.errors import HalUnavailable
+from sentrypi.hal.errors import HalError, HalUnavailable
 from sentrypi.hal.lab import LocalNetnsRunner
 
 
@@ -67,6 +67,7 @@ def test_lab_dns_block_refuses_to_write_to_the_host(monkeypatch):
     with pytest.raises(HalUnavailable, match="refusing to modify the host"):
         runner._v_dns_block("example.test")
 
+
 def test_missing_bridge_is_reported_as_absent(monkeypatch):
     runner = LocalNetnsRunner(namespace="sentry-test")
     monkeypatch.setattr(
@@ -113,7 +114,7 @@ def test_invalid_ruleset_is_not_applied_after_check_failure(monkeypatch):
 
     monkeypatch.setattr("sentrypi.hal.lab.subprocess.run", reject_check)
 
-    with pytest.raises(Exception, match="lab nft command failed"):
+    with pytest.raises(HalError, match="lab nft command failed"):
         runner._v_nft_apply("table inet broken {}")
     assert calls_seen == 1
     assert len(calls) == 1
