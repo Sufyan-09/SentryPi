@@ -77,7 +77,7 @@ class ScenarioRunner(threading.Thread):
         self.step_s = step_s
         self.speed = max(speed, 1.0)   # simulated seconds per wall second
         self.loop = loop
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self.stats = RunnerStats()
         self.current: Scenario | None = None
         self._index = 0
@@ -90,7 +90,7 @@ class ScenarioRunner(threading.Thread):
         return self.app.clock.now()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
     def pause(self) -> None:
         self.paused = True
@@ -129,7 +129,7 @@ class ScenarioRunner(threading.Thread):
             self.load(self.playlist[0])
 
         origin = clock.now()
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             if self.paused:
                 time.sleep(0.2)
                 continue

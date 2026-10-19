@@ -220,7 +220,10 @@ class TestLiveSocket:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                 conn.settimeout(5.0)
                 conn.connect(str(sock))
-                conn.sendall(b'{"verb": "bridge.state", "params": {"bridge": "br0"}}\n')
+                # SO_PEERCRED is checked immediately on accept, before the server
+                # reads a request. A rejected peer may receive the error and have
+                # the socket closed before sendall() runs, causing a spurious
+                # BrokenPipeError on faster Python/Linux runners.
                 buf = b""
                 while not buf.endswith(b"\n"):
                     chunk = conn.recv(65536)

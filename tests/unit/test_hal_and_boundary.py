@@ -123,7 +123,8 @@ class TestArchitecturalBoundary:
         assert "type filter hook output priority 0; policy accept;" in ruleset
         assert "log prefix \"egress-guard: \" counter accept" in ruleset
         assert "sentrypi_devices" not in ruleset
-        assert "chain devices" in ruleset
+        assert "chain device_filter" in ruleset
+        assert "ether type ip6 accept" not in ruleset
 
 
 class TestHalContract:
