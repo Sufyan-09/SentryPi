@@ -12,7 +12,7 @@ Two reasons this exists rather than calling ``time.time()`` everywhere:
 from __future__ import annotations
 
 import time as _time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 class Clock:
@@ -31,14 +31,14 @@ class Clock:
         return self._epoch + elapsed * self.time_scale
 
     def now_dt(self) -> datetime:
-        return datetime.fromtimestamp(self.now(), tz=timezone.utc)
+        return datetime.fromtimestamp(self.now(), tz=UTC)
 
     def local_hour(self) -> int:
         """Hour of day in local time — drives the time-boxed rules SR-17/SR-21."""
         return datetime.fromtimestamp(self.now()).hour
 
     def iso(self, ts: float | None = None) -> str:
-        return datetime.fromtimestamp(self.now() if ts is None else ts, tz=timezone.utc).isoformat()
+        return datetime.fromtimestamp(self.now() if ts is None else ts, tz=UTC).isoformat()
 
 
 class FrozenClock(Clock):

@@ -12,13 +12,13 @@ from typing import Any
 from sentrypi.hal.interfaces import HalBundle
 from sentrypi.hal.real.drivers import (
     KernelBridge,
+    NmapScanner,
     PiAccessPoint,
     PiHealth,
     PiIdentity,
     PrivilegedHelperClient,
     ScapyPacketSource,
     SystemdWatchdog,
-    NmapScanner,
 )
 
 __all__ = [

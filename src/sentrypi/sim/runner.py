@@ -22,6 +22,10 @@ from sentrypi.sim.scenarios import Scenario, builtin_scenarios, load_scenario
 
 log = logging.getLogger(__name__)
 
+# The playlist loops forever at ~8 s per scenario (2400 simulated seconds at 300x),
+# so an unbounded history would grow all day and bloat every /status response.
+SCENARIO_HISTORY = 50
+
 DEFAULT_PLAYLIST = (
     "quiet_home",
     "bulb_exfil",
@@ -107,6 +111,7 @@ class ScenarioRunner(threading.Thread):
         self.current = scenario
         self._scenario_end = scenario.duration_s
         self.stats.scenarios_run.append(scenario.name)
+        del self.stats.scenarios_run[:-SCENARIO_HISTORY]
         log.info(
             "scenario '%s' loaded (%s), %ds of simulated time",
             scenario.name, scenario.description[:60], scenario.duration_s,

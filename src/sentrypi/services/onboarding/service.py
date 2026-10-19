@@ -10,9 +10,9 @@ Scenario A (auto script) and Scenario B (AP + captive portal) are modelled as tw
 paths into the same state machine. The machine is what the tests exercise; the AP
 driver is a HAL concern and is deliberately not faked into looking implemented.
 
-The recovery key is generated here and printed exactly once. The service never stores
-the key itself — only the PBKDF2 digest — so "shown once" is enforced by arithmetic,
-not by a flag someone could flip.
+The recovery key is minted here as a candidate. Persistence belongs to the auth
+layer, which stores only its PBKDF2 digest — so "shown once" is enforced by
+arithmetic, not by a flag someone could flip. This module never keeps the key.
 """
 
 from __future__ import annotations
@@ -103,11 +103,15 @@ class OnboardingService:
 
     # ------------------------------------------------------------------
     def consent(self, *, actor: str, now: float) -> OnboardingState:
+        # Re-recording consent (an idempotent retry from the wizard) must not rewind
+        # the machine: it used to reset ``step`` to CONSENT after the operator had
+        # already reached REVIEW.
+        first_time = not self.state.consent
         self.state.consent = True
         self.state.consent_at = now
         self.state.consent_by = actor
-        self.state.step = Step.CONSENT
-        self.state.history.append(f"consent recorded by {actor}")
+        if first_time:
+            self.state.history.append(f"consent recorded by {actor}")
         return self.state
 
     def require_consent(self) -> None:
@@ -120,6 +124,8 @@ class OnboardingService:
     def begin(self, *, scenario: str, ssid: str = "SentryPi-Setup") -> OnboardingState:
         """Scenario A: the init script already built the bridge. Scenario B: AP wizard."""
         self.require_consent()
+        if self.state.step is not Step.CONSENT:
+            raise StepOutOfOrder(f"cannot begin from {self.state.step.value}")
         if scenario not in {"A", "B"}:
             raise ValueError("scenario must be 'A' or 'B'")
         self.state.scenario = scenario
@@ -139,7 +145,10 @@ class OnboardingService:
 
     def finish_account(self, *, mode: str) -> OnboardingState:
         self.require_consent()
-        if self.state.step not in {Step.ACCOUNT, Step.NETWORK, Step.REVIEW}:
+        # Only forward. Accepting ACCOUNT from NETWORK/REVIEW made editing the mode
+        # rewind a finished wizard, and ``complete`` then silently marked a half-done
+        # setup as done.
+        if self.state.step is not Step.ACCOUNT:
             raise StepOutOfOrder(f"cannot finish the account step from {self.state.step.value}")
         if mode not in {"layman", "pro"}:
             raise ValueError("mode must be 'layman' or 'pro'")
@@ -158,6 +167,8 @@ class OnboardingService:
 
     def complete(self, *, now: float) -> OnboardingState:
         self.require_consent()
+        if self.state.step is not Step.REVIEW:
+            raise StepOutOfOrder(f"cannot complete onboarding from {self.state.step.value}")
         if self.state.ap_ssid and self.access_point is not None:
             self.access_point.stop_ap()
             self.state.history.append("setup AP stopped")

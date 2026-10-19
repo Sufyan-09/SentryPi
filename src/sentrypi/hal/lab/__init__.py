@@ -194,7 +194,15 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
 
     from sentrypi.hal.interfaces import PacketMeta, PacketSource  # noqa: F401 - re-exported for typing
     from sentrypi.hal.mock.drivers import Faults, MockPacketSource
-    from sentrypi.hal.real.drivers import KernelBridge, NmapScanner, PiAccessPoint, PiHealth, PiIdentity, ScapyPacketSource, SystemdWatchdog
+    from sentrypi.hal.real.drivers import (
+        KernelBridge,
+        NmapScanner,
+        PiAccessPoint,
+        PiHealth,
+        PiIdentity,
+        ScapyPacketSource,
+        SystemdWatchdog,
+    )
     from sentrypi.sim.scenarios import load_scenario
 
     profile = settings.hardware_profile()

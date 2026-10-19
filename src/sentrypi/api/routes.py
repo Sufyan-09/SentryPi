@@ -30,7 +30,11 @@ from sentrypi.api.auth import (
     AuthService,
     bearer_token,
 )
-from sentrypi.services.remediation.service import ConfirmationRequired, InvalidTarget, RemediationError
+from sentrypi.services.remediation.service import (
+    ConfirmationRequired,
+    InvalidTarget,
+    RemediationError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +56,7 @@ PRO_KEYS = {
     "score",
     "features",
     "signature_id",
+    "dedup_key",
     "src_ip",
     "dest_ip",
     "dest_port",

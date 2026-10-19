@@ -28,7 +28,7 @@ from typing import Any
 
 from flask import Blueprint, Response, jsonify, request, stream_with_context
 
-from sentrypi.api.auth import AuthError, AuthService, bearer_token
+from sentrypi.api.auth import AuthError, AuthService, Session, bearer_token
 
 log = logging.getLogger(__name__)
 
@@ -159,30 +159,126 @@ def _client_alive() -> bool:
     return True
 
 
-def init_socketio(flask_app: Any, ctx: Any) -> Any:
-    """Optional Socket.IO transport carrying the same events as SSE."""
+SOCKET_EVENTS = (
+    "alert.new",
+    "alert.translated",
+    "device.updated",
+    "metrics.tick",
+    "system.status",
+    "bridge.active",
+    "bridge.rolled_back",
+    "remediation.updated",
+)
+
+
+def _socket_sid() -> str:
+    """Flask-SocketIO attaches ``sid`` to the request at runtime; Flask's type stub
+    has no such attribute, so read it explicitly rather than suppressing the check."""
+    return str(getattr(request, "sid", ""))
+
+
+def init_socketio(flask_app: Any, ctx: Any, auth: AuthService | None = None) -> Any:
+    """Optional Socket.IO transport carrying the same events as SSE.
+
+    The handshake must carry the same bearer token the REST API uses (``auth: {token}``
+    from the client, or an ``Authorization`` header), and every payload is filtered by
+    the listener's current mode. Until this was added, the socket was a public,
+    unfiltered second copy of the feed: an anonymous client could connect and receive
+    rule ids, MITRE techniques and addresses that T-UI-02 strips from the dashboard.
+    """
     try:
         from flask_socketio import SocketIO  # noqa: PLC0415
-
-        socketio = SocketIO(flask_app, async_mode="threading", cors_allowed_origins=None)
     except ImportError:  # pragma: no cover
         log.warning("flask-socketio not installed; SSE remains available")
         return None
 
-    for event in ("alert.new", "alert.translated", "device.updated", "metrics.tick", "system.status"):
-        ctx.bus.subscribe(event, _socket_sink(socketio, event))
+    socketio = SocketIO(flask_app, async_mode="threading", cors_allowed_origins=None)
+    listeners: dict[str, tuple[str, list[Any]]] = {}
+
+    def _token_from(auth_payload: Any) -> str | None:
+        if isinstance(auth_payload, dict):
+            token = auth_payload.get("token")
+            if token:
+                return str(token)
+            token = bearer_token(auth_payload.get("authorization"))
+            if token:
+                return token
+        return bearer_token(request.headers.get("Authorization"))
+
+    def _session_for(token: str | None) -> Session:
+        if auth is None:
+            raise AuthError("Authentication is unavailable", status=503)
+        session = auth.authenticate(token)
+        if session.must_change:
+            raise AuthError(
+                "Password change required before any other action",
+                status=403,
+                code="password_change_required",
+            )
+        return session
+
+    def _unsubscribe(sid: str) -> None:
+        entry = listeners.pop(sid, None)
+        if entry is None:
+            return
+        for unsubscribe_fn in entry[1]:
+            unsubscribe_fn()
 
     @socketio.on("connect")
-    def on_connect() -> bool:  # pragma: no cover - exercised only with a real client
+    def on_connect(auth_payload: Any = None) -> bool:
+        token = _token_from(auth_payload)
+        try:
+            session = _session_for(token)
+        except AuthError as exc:
+            log.info("socket connection refused: %s", exc.message)
+            return False
+        sid = _socket_sid()
+        assert token is not None  # authenticate() cannot succeed without one
+        unsubs = [
+            ctx.bus.subscribe(
+                event, _socket_sink(socketio, event, sid, token, auth, _unsubscribe)
+            )
+            for event in SOCKET_EVENTS
+        ]
+        listeners[sid] = (session.session_id, unsubs)
         return True
+
+    @socketio.on("disconnect")
+    def on_disconnect(*_args: Any) -> None:
+        _unsubscribe(_socket_sid())
 
     return socketio
 
 
-def _socket_sink(socketio: Any, event_name: str):
+def _socket_sink(
+    socketio: Any,
+    event_name: str,
+    sid: str,
+    token: str,
+    auth: AuthService | None,
+    on_revoked: Any = None,
+):
+    """One subscription per client: resolve the session again so a mode change or a
+    revoked session takes effect mid-connection instead of leaking stale detail."""
+
     def sink(event: str, payload: dict[str, Any]) -> None:
+        if auth is None:  # pragma: no cover - connect() already refuses these
+            return
         try:
-            socketio.emit(event_name or event, payload)
+            session = auth.authenticate(token)
+        except AuthError:
+            # Signed out mid-connection: drop the subscription instead of leaving a
+            # dead listener on the bus for every event.
+            if on_revoked is not None:
+                on_revoked(sid)
+            return
+        if session.must_change:
+            return
+        # Local import: routes owns the single definition of what "technical" means.
+        from sentrypi.api.routes import _filter_for_mode
+
+        try:
+            socketio.emit(event_name or event, _filter_for_mode(payload, session.mode), to=sid)
         except Exception:  # noqa: BLE001 - the SSE path is the reliable one
             log.debug("socket emit failed for %s", event, exc_info=True)
     return sink

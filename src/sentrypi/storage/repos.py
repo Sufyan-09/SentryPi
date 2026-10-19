@@ -14,6 +14,7 @@ One class per aggregate. Rules the tests actually assert on:
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import json
 import logging
@@ -142,7 +143,9 @@ class DeviceRepo:
             (trust.value, int(fragile), reason, device_id),
         )
 
-    def list(self, *, trust: str | None = None, limit: int = 500) -> list[Device]:
+    # ``list`` shadows the builtin inside the class body, so the return annotation
+    # must name it explicitly or mypy reads it as the method itself.
+    def list(self, *, trust: str | None = None, limit: int = 500) -> builtins.list[Device]:
         if trust:
             rows = self.db.query(
                 "SELECT * FROM devices WHERE trust=? ORDER BY last_seen DESC LIMIT ?", (trust, limit)
@@ -160,7 +163,7 @@ class DeviceRepo:
             (device_id, ts if ts is not None else _now(), kind, detail),
         )
 
-    def events(self, device_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    def events(self, device_id: str, limit: int = 50) -> builtins.list[dict[str, Any]]:
         rows = self.db.query(
             "SELECT ts, kind, detail FROM device_events WHERE device_id=? ORDER BY ts DESC LIMIT ?",
             (device_id, limit),
@@ -342,7 +345,7 @@ class AlertRepo:
         return None if row is None else self._row(row)
 
     def list(self, *, limit: int = 100, severity: str | None = None,
-             device_id: str | None = None) -> list[Alert]:
+             device_id: str | None = None) -> builtins.list[Alert]:
         sql = "SELECT * FROM alerts WHERE 1=1"
         params: list[Any] = []
         if severity:
@@ -355,7 +358,7 @@ class AlertRepo:
         params.append(limit)
         return [self._row(r) for r in self.db.query(sql, params)]
 
-    def pending_translation(self, limit: int = 20) -> list[Alert]:
+    def pending_translation(self, limit: int = 20) -> builtins.list[Alert]:
         rows = self.db.query(
             "SELECT * FROM alerts WHERE translation_status='pending' ORDER BY ts ASC LIMIT ?", (limit,)
         )
@@ -466,7 +469,7 @@ class RemediationRepo:
             )
         return digest
 
-    def list(self, limit: int = 200) -> list[dict[str, Any]]:
+    def list(self, limit: int = 200) -> builtins.list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM remediation_log ORDER BY ts DESC LIMIT ?", (limit,))
         out = []
         for row in rows:
@@ -475,7 +478,7 @@ class RemediationRepo:
             out.append(item)
         return out
 
-    def for_action(self, action_id: str) -> list[dict[str, Any]]:
+    def for_action(self, action_id: str) -> builtins.list[dict[str, Any]]:
         rows = self.db.query(
             "SELECT * FROM remediation_log WHERE action_id=? ORDER BY id ASC", (action_id,)
         )

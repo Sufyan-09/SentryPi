@@ -30,8 +30,6 @@ from typing import Any
 
 import requests
 
-from sentrypi.core.ids import new_id
-
 log = logging.getLogger(__name__)
 
 FEED_SOURCES: dict[str, dict[str, str]] = {

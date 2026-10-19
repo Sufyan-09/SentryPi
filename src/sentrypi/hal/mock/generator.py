@@ -183,7 +183,6 @@ class SyntheticTraffic:
         kind = extra.get("kind")
         at = float(extra.get("at_s", 0))
         mac = extra.get("mac")
-        ip = extra.get("ip", "192.168.50.99")
         if kind == "inbound_probe":
             count = int(extra.get("ports", 20))
             src = extra.get("source_ip", f"{DOC_NET_A}1")
