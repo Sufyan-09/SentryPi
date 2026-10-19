@@ -119,17 +119,48 @@ class LocalNetnsRunner:
         return {"bridge": bridge}
 
     def _v_bridge_state(self, bridge: str) -> dict[str, Any]:
-        out = self._run([self.ip_bin, "-n", self.namespace, "-o", "link", "show", bridge])
-        if not out.strip():
-            return {"exists": False, "members": [], "has_ip": False}
+        # Listing all links succeeds even when the requested bridge is absent.
+        # Asking ip link show for a missing device exits non-zero and used to
+        # turn a normal "not created yet" state into a HAL exception.
+        out = self._run([self.ip_bin, "-n", self.namespace, "-o", "link", "show"])
+        names = {
+            line.split(":")[1].strip().split("@", 1)[0]
+            for line in out.splitlines()
+            if len(line.split(":")) >= 3
+        }
+        if bridge not in names:
+            return {"exists": False, "members": [], "has_ip": False, "detail": "no such link"}
+
+        member_output = self._run([
+            self.ip_bin, "-n", self.namespace, "-o", "link", "show", "master", bridge
+        ])
         members = [
-            line.split(":")[1].strip()
-            for line in self._run([self.ip_bin, "-n", self.namespace, "-o", "link", "show", "master", bridge]).splitlines()
-            if ":" in line
+            line.split(":")[1].strip().split("@", 1)[0]
+            for line in member_output.splitlines()
+            if len(line.split(":")) >= 3
         ]
-        addr = self._run([self.ip_bin, "-n", self.namespace, "-o", "addr", "show", bridge])
-        has_ip = "inet " in addr
-        return {"exists": True, "members": members, "has_ip": has_ip, "detail": out.strip()[:200]}
+        addr = self._run([
+            self.ip_bin, "-n", self.namespace, "-o", "addr", "show", "dev", bridge
+        ])
+        has_ip = any(
+            " inet " in f" {line} " or " inet6 " in f" {line} "
+            for line in addr.splitlines()
+        )
+        detail = next(
+            (
+                line.strip()
+                for line in out.splitlines()
+                if len(line.split(":")) >= 3
+                and line.split(":")[1].strip().split("@", 1)[0] == bridge
+            ),
+            "",
+        )
+        return {
+            "exists": True,
+            "members": members,
+            "has_ip": has_ip,
+            "detail": detail[:200],
+        }
 
     def _v_nft_apply(self, ruleset: str) -> dict[str, Any]:
         # Validate first, then apply, so a malformed file cannot replace working rules.
