@@ -34,6 +34,7 @@ Interface: deploy/systemd/sentrypi-helper.service. Protocol twin:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ipaddress
 import json
 import logging
@@ -44,8 +45,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 try:
     import pwd
@@ -239,10 +241,8 @@ def nft_apply(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
         run.run("nft", "-c", "-f", path)   # syntax check first: a broken ruleset
         run.run("nft", "-f", path)         # must never replace a working one
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(path)
-        except OSError:
-            pass
     return {"applied": True}
 
 
@@ -482,12 +482,10 @@ def serve(sock_path: Path, verbs: dict[str, Callable[..., dict[str, Any]]],
                     response = handle(buf.split(b"\n", 1)[0], verbs)
                 except (OSError, TimeoutError):
                     continue
-                try:
+                with contextlib.suppress(OSError):
                     conn.sendall(
                         json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n"
                     )
-                except OSError:
-                    pass
     finally:
         server.close()
         if sock_path.exists():
@@ -522,10 +520,8 @@ def main(argv: list[str] | None = None) -> int:
 
     runner = Runner(dry_run=args.dry_run)
     verbs = build_verbs(Path(args.dnsmasq_conf), runner)
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         serve(Path(args.socket), verbs, expected_uid)
-    except KeyboardInterrupt:
-        pass
     return 0
 
 

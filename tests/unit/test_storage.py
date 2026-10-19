@@ -20,7 +20,7 @@ def test_t_st_03_migrations_apply_cleanly(tmp_path):
         row["name"]
         for row in db.query("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    assert REQUIRED_TABLES <= tables, f"missing: {REQUIRED_TABLES - tables}"
+    assert tables >= REQUIRED_TABLES, f"missing: {REQUIRED_TABLES - tables}"
 
     views = {
         row["name"]

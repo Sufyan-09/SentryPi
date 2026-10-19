@@ -68,8 +68,13 @@ class MemoryCache:
         return expiry is not None and expiry <= now
 
     def _sweep(self, now: float) -> None:
+        # Redis expires the whole key, whatever its type. ``zadd(ttl_s=...)`` keeps the
+        # deadline in ``_data``, so dropping only that dict left the sorted set alive
+        # forever and made the two backends disagree about an expired rate window.
         for key in [k for k in self._data if self._expired(k, now)]:
-            del self._data[key]
+            self._data.pop(key, None)
+            self._zsets.pop(key, None)
+            self._lists.pop(key, None)
 
     def get(self, key: str) -> Any | None:
         with self._lock:
@@ -109,11 +114,13 @@ class MemoryCache:
 
     def zrange_by_score(self, key: str, min_score: float, max_score: float) -> list[str]:
         with self._lock:
+            self._sweep(time.time())
             items = self._zsets.get(key, {})
             return [m for m, s in sorted(items.items(), key=lambda kv: kv[1]) if min_score <= s <= max_score]
 
     def zremrange_by_score(self, key: str, min_score: float, max_score: float) -> int:
         with self._lock:
+            self._sweep(time.time())
             items = self._zsets.get(key, {})
             doomed = [m for m, s in items.items() if min_score <= s <= max_score]
             for m in doomed:
@@ -138,8 +145,14 @@ class MemoryCache:
 
     def keys(self, pattern: str = "*") -> list[str]:
         with self._lock:
+            self._sweep(time.time())
             prefix = pattern.rstrip("*")
-            return [k for k in list(self._data) + list(self._zsets) + list(self._lists) if k.startswith(prefix)]
+            # A key may exist in more than one container (a sorted set keeps its
+            # deadline in ``_data``), so deduplicate like Redis does.
+            found = dict.fromkeys(
+                list(self._data) + list(self._zsets) + list(self._lists)
+            )
+            return [k for k in found if k.startswith(prefix)]
 
     def flush(self) -> None:
         with self._lock:
@@ -165,7 +178,7 @@ class RedisCache:
         return self._client
 
     def get(self, key: str) -> Any | None:
-        raw = self._client.get(key)
+        raw: Any = self._client.get(key)
         return None if raw is None else json.loads(raw)
 
     def set(self, key: str, value: Any, ttl_s: int | None = None) -> None:
@@ -189,7 +202,8 @@ class RedisCache:
             self._client.expire(key, ttl_s)
 
     def zrange_by_score(self, key: str, min_score: float, max_score: float) -> list[str]:
-        return list(self._client.zrangebyscore(key, min_score, max_score))
+        members: Any = self._client.zrangebyscore(key, min_score, max_score)
+        return [str(member) for member in members]
 
     def zremrange_by_score(self, key: str, min_score: float, max_score: float) -> int:
         return int(self._client.zremrangebyscore(key, min_score, max_score))
@@ -198,14 +212,14 @@ class RedisCache:
         self._client.lpush(key, json.dumps(value))
 
     def pop_latest(self, key: str) -> Any | None:
-        raw = self._client.rpop(key)
+        raw: Any = self._client.rpop(key)
         return None if raw is None else json.loads(raw)
 
     def llen(self, key: str) -> int:
         return int(self._client.llen(key))
 
     def keys(self, pattern: str = "*") -> list[str]:
-        return list(self._client.keys(pattern))
+        return [str(key) for key in self._client.keys(pattern)]
 
     def flush(self) -> None:
         self._client.flushdb()

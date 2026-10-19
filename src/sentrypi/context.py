@@ -33,7 +33,7 @@ from sentrypi.hal.interfaces import PacketMeta
 from sentrypi.services.alerts.mitre import MitreMapper
 from sentrypi.services.alerts.pipeline import AlertPipeline
 from sentrypi.services.anomaly.service import AnomalyService
-from sentrypi.services.bridge.manager import BridgeManager, BRIDGE_RULESET_PATH
+from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, OuiDb
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver

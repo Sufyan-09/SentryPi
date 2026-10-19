@@ -9,8 +9,8 @@ import pytest
 from sentrypi.core.models import Alert, Severity
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.notify.ntfy import (
-    NullNotifier,
     NtfyNotifier,
+    NullNotifier,
     WhatsAppNotifier,
     _safe_device_name,
     build_notifier,

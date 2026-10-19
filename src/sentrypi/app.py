@@ -120,7 +120,7 @@ def create_app(
     limiter = _build_limiter(flask_app)
     register_routes(flask_app, ctx, auth, limiter)
     register_events(flask_app, ctx, auth)
-    flask_app.extensions["socketio"] = init_socketio(flask_app, ctx)
+    flask_app.extensions["socketio"] = init_socketio(flask_app, ctx, auth)
 
     @flask_app.get("/")
     def index():

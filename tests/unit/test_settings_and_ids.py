@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from sentrypi.core.ids import normalise_ip, normalise_mac, oui, redact, stable_id, topic_hash
 from sentrypi.settings import Settings
@@ -11,7 +12,7 @@ from sentrypi.settings import Settings
 class TestSettings:
     def test_t_cf_01_prod_rejects_default_secret(self, tmp_path):
         """T-CF-01: the app refuses to start rather than running insecurely."""
-        with pytest.raises(Exception) as excinfo:
+        with pytest.raises(ValidationError) as excinfo:
             Settings(
                 data_dir=tmp_path, db_path=tmp_path / "x.db",
                 env="prod", secret_key="change-me-dev-only",
@@ -19,7 +20,7 @@ class TestSettings:
         assert "SECRET_KEY" in str(excinfo.value)
 
     def test_t_cf_01_bad_log_level_is_rejected(self, tmp_path):
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             Settings(data_dir=tmp_path, db_path=tmp_path / "x.db", log_level="chatty")
 
     def test_grace_windows_must_be_ordered(self, tmp_path):
@@ -31,7 +32,7 @@ class TestSettings:
         assert "grace windows" in str(excinfo.value)
 
     def test_disk_thresholds_must_be_ordered(self, tmp_path):
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             Settings(data_dir=tmp_path, db_path=tmp_path / "x.db", disk_warn_pct=95, disk_prune_pct=80)
 
     def test_defaults_match_the_report(self, tmp_path):

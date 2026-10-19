@@ -40,10 +40,13 @@ env:
   BUILD_VERSION: "1.6.1"
   TWINE_VERSION: "7.0.0"
   # Ratchet: CI fails if findings exceed these. Lower them as findings are fixed.
-  RUFF_BASELINE: "22"
-  MYPY_BASELINE: "12"
-  # Measured baseline is 76 %; the floor only catches a large regression.
-  COVERAGE_FLOOR: "70"
+  # The five remaining ruff findings are UP042 (str+Enum); moving to StrEnum changes
+  # str()/format() output, so it is a behaviour decision, not a lint cleanup.
+  RUFF_BASELINE: "5"
+  # Two on Windows only (socket.AF_UNIX absent from its stubs); Linux reports 0.
+  MYPY_BASELINE: "2"
+  # Measured baseline is 79 %; the floor only catches a large regression.
+  COVERAGE_FLOOR: "75"
 
 jobs:
   hygiene:

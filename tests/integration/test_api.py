@@ -387,7 +387,7 @@ class TestDashboardContract:
         layman = client.get("/api/v1/events/recent", headers=headers)
         assert layman.status_code == 200
         payload = _alert_payload(layman.get_json()["events"])
-        for key in ("rule_id", "mitre", "evidence", "device_id", "src_ip"):
+        for key in ("rule_id", "mitre", "evidence", "device_id", "src_ip", "dedup_key"):
             assert key not in payload, f"{key} leaked through the live feed"
         assert payload["alert_id"] == "al-feed"
 
@@ -404,6 +404,67 @@ class TestDashboardContract:
             resp = client.get(path, headers=headers)
             assert resp.status_code == 400, f"{path} -> {resp.status_code}"
             assert resp.get_json()["error"]["code"] == "bad_request"
+
+    def test_socketio_requires_auth_and_filters_like_sse(self, api):
+        """Regression: the Socket.IO transport was an anonymous, unfiltered feed.
+
+        It used to subscribe globally and broadcast every payload, so any client on
+        the LAN could connect without a token and read rule ids, MITRE techniques and
+        addresses that T-UI-02 strips from the REST and SSE views.
+        """
+        client, ctx = api
+        socketio = client.application.extensions["socketio"]
+        assert socketio is not None, "the documented Socket.IO contract must stay wired"
+
+        assert not socketio.test_client(client.application).is_connected()
+        assert not socketio.test_client(
+            client.application, auth={"token": "not.a.jwt"}
+        ).is_connected()
+
+        headers = full_access(client)
+        token = headers["Authorization"].split()[1]
+        listener = socketio.test_client(client.application, auth={"token": token})
+        assert listener.is_connected()
+
+        def publish(alert_id: str) -> None:
+            ctx.bus.publish(
+                "alert.new",
+                Alert(
+                    alert_id=alert_id, ts=ctx.clock.now(), severity=Severity.HIGH,
+                    title="Unusual upload", source="rules", device_id="dev-socket",
+                    device_name="front-door-camera", rule_id="SR-01", mitre=["T1041"],
+                    dedup_key="SR-01|dev-socket",
+                    evidence={"src_ip": "192.168.1.9", "observed": 1_000_000},
+                ).to_dict(),
+            )
+
+        def received() -> dict:
+            events = [
+                {"event": item["name"], "payload": item["args"][0]}
+                for item in listener.get_received()
+            ]
+            return _alert_payload(events)
+
+        publish("al-socket-layman")
+        layman = received()
+        assert layman["alert_id"] == "al-socket-layman"
+        for key in ("rule_id", "mitre", "evidence", "dedup_key", "device_id", "src_ip"):
+            assert key not in layman, f"{key} leaked through the socket feed"
+
+        assert client.post(
+            "/api/v1/settings/mode", json={"mode": "pro"}, headers=headers
+        ).status_code == 200
+        listener.get_received()
+        publish("al-socket-pro")
+        pro = received()
+        assert pro["alert_id"] == "al-socket-pro"
+        assert pro["rule_id"] == "SR-01" and pro["mitre"] == ["T1041"]
+
+        # A revoked session stops receiving: the listener re-authenticates per event
+        # instead of trusting the mode it had at handshake time.
+        assert client.post("/api/v1/auth/logout", json={}, headers=headers).status_code == 200
+        publish("al-socket-revoked")
+        assert listener.get_received() == []
 
     def test_event_stream_accepts_a_query_token_for_event_source(self, api):
         """EventSource cannot set headers, so ?token= is the supported transport."""
