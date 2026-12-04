@@ -27,7 +27,14 @@ from typing import Any
 
 from sentrypi.clock import Clock
 from sentrypi.core.events import EV_DEVICE_UPDATED, EV_SYSTEM, EventBus
-from sentrypi.core.models import MetricSnapshot, Observation
+from sentrypi.core.ids import stable_id
+from sentrypi.core.models import (
+    Device,
+    DeviceClass,
+    MetricSnapshot,
+    Observation,
+    TrustState,
+)
 from sentrypi.hal import HalBundle, load_hal
 from sentrypi.hal.interfaces import PacketMeta
 from sentrypi.services.alerts.mitre import MitreMapper
@@ -185,7 +192,7 @@ class Application:
             enabled=settings.llm_enabled,
         )
         self.notifier = (
-            QueuedNotifier(build_notifier(settings, serial=self.serial))
+            QueuedNotifier(build_notifier(settings, settings_repo=self.settings_repo))
             if notify
             else _NullNotifier()
         )
@@ -237,6 +244,10 @@ class Application:
         # cache that was two or three SQL queries per packet.
         self._mac_cache: dict[str, str] = {}
         self._announced: set[str] = set()
+        # MACs whose first wire sighting has already been submitted to discovery,
+        # so device_new fires once per device regardless of whether an mDNS/SSDP
+        # announcement already created its record.
+        self._traffic_seen: set[str] = set()
         self._trust_seeded = False
         self._last_policy = 0.0
         self._last_health = 0.0
@@ -289,12 +300,51 @@ class Application:
             # Persisted models were previously written but never restored, so a
             # restart silently retrained everything from scratch.
             self.anomaly.load_existing(device.device_id)
+        # Seed scenario devices declared as already-reviewed ("known") so their
+        # first announcement or frame does not emit a spurious ``device_new``.
+        # Quiet-home devices are known household devices; only genuinely new
+        # hardware should raise SR-05 / SR-21. Duck-typed to the mock bundle so
+        # context stays free of mock-specific imports.
+        self._seed_known_devices()
         self.hal.packet_source.start()
         self.llm.start()
         if activate_bridge:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
         self._booted = True
+
+    def _seed_known_devices(self) -> None:
+        """Register scenario devices declared as already-reviewed so they never
+        emit ``device_new`` on first announcement or frame.
+
+        The scenario is reached through the mock packet source's traffic object
+        (duck-typed); lab and real bundles have no scripted scenario, so this is
+        a no-op there.
+        """
+        source = self.hal.packet_source
+        traffic = getattr(source, "traffic", None)
+        scenario = getattr(traffic, "scenario", None) if traffic is not None else None
+        if scenario is None:
+            return
+        for spec in getattr(scenario, "devices", []):
+            if not getattr(spec, "known", False):
+                continue
+            device_id = stable_id(spec.mac)
+            self.devices.upsert(
+                Device(
+                    device_id=device_id,
+                    mac=spec.mac,
+                    ip=spec.ip,
+                    hostname=spec.hostname,
+                    vendor=spec.vendor,
+                    device_class=DeviceClass(spec.device_class),
+                    trust=TrustState.VERIFIED,
+                    first_seen=self.clock.now(),
+                    last_seen=self.clock.now(),
+                    services=list(spec.services or []),
+                )
+            )
+            self._mac_cache[spec.mac] = device_id
 
     def stop(self) -> None:
         self.hal.packet_source.stop()
@@ -314,11 +364,15 @@ class Application:
         # 1. capture
         frames = packets if packets is not None else self._drain(now)
         report.packets = len(frames)
-        self._emit_announcements(now)
         observations: list[Observation] = []
+        observations.extend(self._emit_announcements(now))
         for meta in frames:
-            device_id = self._device_id_for_mac(meta.src_mac) or self._device_id_for_mac(meta.dst_mac)
-            if device_id is None:
+            # First wire sighting of a source MAC: ask discovery whether it is a
+            # new device. Announcements enrich the record but do not mark a MAC as
+            # seen on the wire, so a device that was only announced still raises
+            # device_new when its first frame arrives.
+            if meta.src_mac and meta.src_mac not in self._traffic_seen:
+                self._traffic_seen.add(meta.src_mac)
                 event = self.discovery.observe_frame(meta.src_mac, meta.src_ip, meta.ts)
                 if event is not None:
                     report.new_devices += 1
@@ -326,7 +380,7 @@ class Application:
                         Observation(kind="device_new", device_id=event.device_id, ts=meta.ts,
                                     fields={"detail": event.detail})
                     )
-                device_id = self._device_id_for_mac(meta.src_mac)
+            device_id = self._device_id_for_mac(meta.src_mac) or self._device_id_for_mac(meta.dst_mac)
             observations.extend(self.aggregator.ingest(meta, device_id=device_id, now=meta.ts))
 
         # 2. policy events become observations too. The 24/48/72 h state machine is
@@ -448,28 +502,39 @@ class Application:
         self._announced.clear()
         self.aggregator.reset()
 
-    def _emit_announcements(self, now: float) -> None:
-        """mDNS/SSDP enrichment plus the scenario's declared onboarding state."""
+    def _emit_announcements(self, now: float) -> list[Observation]:
+        """mDNS/SSDP enrichment plus the scenario's declared onboarding state.
+
+        Returns observations (``device_new`` for newly announced devices) so the
+        caller can fold them into the tick's observation list. Timestamps use the
+        tick's wall clock so rule windows line up with ``evaluate(now)``.
+        """
         source = self.hal.packet_source
         if not hasattr(source, "announcements") or self._time_origin is None:
-            return
+            return []
         elapsed = now - self._time_origin
+        observations: list[Observation] = []
         for ann in source.announcements(elapsed):
             key = f"{ann.mac}|{ann.service}"
             if key in self._announced:
                 continue
             self._announced.add(key)
-            self.discovery.observe_announcement(ann, now)
+            event = self.discovery.observe_announcement(ann, now)
+            if event is not None:
+                observations.append(
+                    Observation(kind="device_new", device_id=event.device_id, ts=now,
+                                fields={"detail": event.detail})
+                )
 
         if self._trust_seeded:
-            return
+            return observations
         declared = getattr(source, "declared_trust", None)
         if not callable(declared):
             self._trust_seeded = True
-            return
+            return observations
         mapping = declared()
         if not mapping:
-            return
+            return observations
         self._trust_seeded = True
         from sentrypi.core.models import TrustState
 
@@ -481,6 +546,7 @@ class Application:
                 self.devices.set_trust(device.device_id, TrustState(trust))
             except ValueError:
                 log.debug("scenario declared unknown trust %r for %s", trust, mac)
+        return observations
 
     # ------------------------------------------------------------------
     def status(self) -> dict[str, Any]:

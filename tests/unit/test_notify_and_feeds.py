@@ -51,7 +51,7 @@ class FakeResponse:
 
 class TestNtfy:
     def test_t_nt_01_only_high_and_above_is_pushed(self, mock_http):
-        notifier = NtfyNotifier(session=mock_http, serial="DEVTEST")
+        notifier = NtfyNotifier(session=mock_http, topic_secret="DEVTEST")
         assert notifier.send_alert(alert(Severity.HIGH)) is True
         assert notifier.send_alert(alert(Severity.CRITICAL)) is True
         for severity in (Severity.INFO, Severity.LOW, Severity.MEDIUM):
@@ -98,7 +98,7 @@ class TestNtfy:
         assert notifier.failed == 1
 
     def test_t_nt_02_the_payload_carries_no_identifier(self, mock_http):
-        notifier = NtfyNotifier(session=mock_http, serial="DEVTEST")
+        notifier = NtfyNotifier(session=mock_http, topic_secret="DEVTEST")
         notifier.send_alert(alert())
         body = mock_http.requests[-1]["data"].decode("utf-8")
         headers = mock_http.requests[-1]["headers"]
@@ -107,18 +107,18 @@ class TestNtfy:
             assert leak not in combined, f"{leak!r} must not be pushed off-device (NFR-02)"
 
     def test_t_nt_04_the_topic_is_derived_and_not_the_serial(self, mock_http):
-        notifier = NtfyNotifier(session=mock_http, serial="10000000abcdef01")
+        notifier = NtfyNotifier(session=mock_http, topic_secret="10000000abcdef01")
         assert "10000000abcdef01" not in notifier.endpoint()
         assert notifier.endpoint().endswith(notifier.topic)
 
     def test_a_failed_publish_is_counted_not_raised(self, mock_http):
         mock_http.queue("ntfy.sh", FakeResponse(500))
-        notifier = NtfyNotifier(session=mock_http, serial="DEV")
+        notifier = NtfyNotifier(session=mock_http, topic_secret="DEV")
         assert notifier.send_alert(alert()) is False
         assert notifier.failures == 1
 
     def test_the_translated_summary_is_preferred_when_present(self, mock_http):
-        notifier = NtfyNotifier(session=mock_http, serial="DEV")
+        notifier = NtfyNotifier(session=mock_http, topic_secret="DEV")
         notifier.send_alert(
             alert(translation="WHAT HAPPENED: Your hallway bulb uploaded 900 MB.\nTechnical detail: x")
         )
@@ -133,7 +133,7 @@ class TestNtfy:
         assert _safe_device_name(None) == "A device"
 
     def test_priority_scales_with_severity(self, mock_http):
-        notifier = NtfyNotifier(session=mock_http, serial="DEV")
+        notifier = NtfyNotifier(session=mock_http, topic_secret="DEV")
         notifier.send_alert(alert(Severity.CRITICAL))
         assert mock_http.requests[-1]["headers"]["Priority"] == "5"
         notifier.send_alert(alert(Severity.HIGH))
@@ -143,7 +143,7 @@ class TestNtfy:
 class TestWhatsApp:
     def test_t_nt_03_an_expired_token_falls_back_to_ntfy(self, mock_http):
         mock_http.queue("graph.facebook.com", FakeResponse(401, {}))
-        fallback = NtfyNotifier(session=mock_http, serial="DEV")
+        fallback = NtfyNotifier(session=mock_http, topic_secret="DEV")
         notifier = WhatsAppNotifier(
             phone_id="123", token="expired", recipient="+10000000000", fallback=fallback,
             session=mock_http,
@@ -156,7 +156,7 @@ class TestWhatsApp:
     def test_after_the_token_fails_it_stops_trying(self, mock_http):
         mock_http.queue("graph.facebook.com", FakeResponse(401, {}))
         notifier = WhatsAppNotifier(phone_id="1", token="t", recipient="+1",
-                                    fallback=NtfyNotifier(session=mock_http, serial="DEV"),
+                                    fallback=NtfyNotifier(session=mock_http, topic_secret="DEV"),
                                     session=mock_http)
         notifier.send_alert(alert())
         before = len(mock_http.requests)
@@ -165,7 +165,7 @@ class TestWhatsApp:
 
     def test_a_successful_send_does_not_fall_back(self, mock_http):
         mock_http.queue("graph.facebook.com", FakeResponse(200, {"messages": [{"id": "wamid"}]}))
-        fallback = NtfyNotifier(session=mock_http, serial="DEV")
+        fallback = NtfyNotifier(session=mock_http, topic_secret="DEV")
         notifier = WhatsAppNotifier(phone_id="1", token="t", recipient="+1",
                                     fallback=fallback, session=mock_http)
         assert notifier.send_alert(alert()) is True

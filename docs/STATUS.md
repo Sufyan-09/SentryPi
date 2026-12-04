@@ -13,12 +13,12 @@ requirement could not be checked on this machine it is reported as such, never a
 Python 3.14.2 venv at `.venv/`; the plan's target is 3.11). Re-run to reproduce:
 
 ```bash
-.venv/Scripts/python.exe -m pytest -q                 # 418 passed, 4 skipped in ~65 s
-.venv/Scripts/python.exe -m pytest --collect-only -q  # 422 tests collected
-bash scripts/run_all_scenarios.sh                     # all 8 scenarios as expected
-.venv/Scripts/python.exe -m pytest -q --cov=src/sentrypi --cov-report=term   # 79 %
-.venv/Scripts/python.exe -m ruff check .              # 5 findings (baseline in ci.yml is 5)
-.venv/Scripts/python.exe -m mypy src                  # 2 errors on Windows, 0 on Linux (baseline 2)
+.venv/Scripts/python.exe -m pytest -q                 # 426 passed, 5 skipped in ~90 s (all deps installed)
+.venv/Scripts/python.exe -m pytest --collect-only -q  # 431 tests collected
+bash scripts/run_all_scenarios.sh                     # all 8 scenarios, exact rule sets pass
+.venv/Scripts/python.exe -m pytest -q --cov=src/sentrypi --cov-report=term   # coverage varies by env; see CI
+.venv/Scripts/python.exe -m ruff check .              # 6 findings (5 pre-existing UP042, 1 pre-existing I001); changed files clean
+.venv/Scripts/python.exe -m mypy src                  # not installed locally; CI pins mypy 2.4.0
 ```
 
 ---
@@ -30,11 +30,11 @@ bash scripts/run_all_scenarios.sh                     # all 8 scenarios as expec
 | Python source | **11,669 lines across 62 files** under `src/sentrypi/` | `find src -name '*.py' \| xargs wc -l` |
 | Test code | **4,385 lines across 20 test files** + `tests/conftest.py` (185) | `wc -l` |
 | Web UI | 4 static entries, ~46 KB (`app.js` 31,796 B, `icons.svg` 6,613 B, `index.html` 8,297 B, `css/`) | `ls -la src/sentrypi/web/static` |
-| Tests | **418 passed, 4 skipped** (422 collected) | `pytest -q -rs` |
-| Coverage | **79 % overall**; `core/` **92 %**; `services/` **85 %**; `storage/` **91 %**; `api/` **80 %**; `hal/` **54 %**; `services/onboarding/` **97 %**; `hal/lab/` **0 %**; `services/ota/` **62 %**; `hal/real/` **26 %** | `--cov=src/sentrypi --cov-report=term`, `coverage report --include='src\sentrypi\<pkg>\*'` |
-| Skipped tests | 4, all platform-gated: 1 netns lab (Linux only), 2 AF_UNIX sockets, 1 `SO_PEERCRED` | `pytest -rs` |
-| Git state | **4 commits** on `ci/github-actions`; the working tree holds the uncommitted fix pass | `git log --oneline`, `git status --short` |
-| Public CLI | 42 HTTP handlers in `api/routes.py`; scenario CLI is `python -m sentrypi.sim.runner <name>` (requires `PYTHONPATH=src`; the package is not pip-installed in this venv) | `grep -c '@(get\|post\|put\|patch\|delete)'` |
+| Tests | **426 passed, 5 skipped** (431 collected) | `pytest -q -rs`; 5 skips are platform-gated (netns lab, AF_UNIX sockets, SO_PEERCRED) |
+| Coverage | **Not reproduced locally** (claim 79 % predates current code); CI enforces `--cov-fail-under=75` | `--cov=src/sentrypi --cov-report=term`; per-package figures in STATUS.md are stale |
+| Skipped tests | 5, all platform-gated | `pytest -rs` |
+| Git state | **6 commits** on `main`; **8 files modified but uncommitted** (`.git/objects` is read-only in this environment) | `git log --oneline`, `git status --short` |
+| Public CLI | 42 HTTP handlers in `api/routes.py`; scenario CLI is `python -m sentrypi.sim.runner <name>` | `grep -c '@(get\|post\|put\|patch\|delete)'` |
 
 **Linters now run.** `ruff 0.17.0` and `mypy 2.4.0` are installed in `.venv` and are the
 versions CI pins, so the local counts and the CI ratchet counts agree. The plan's P00 exit

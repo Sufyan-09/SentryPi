@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from sentrypi.hal.interfaces import PacketMeta, ServiceAnnouncement
 from sentrypi.sim.scenarios import Scenario
 
-DOC_NET_A = "198.51.100."
-DOC_NET_B = "203.0.113."
+DOC_NET_A = "200.0.0."
+DOC_NET_B = "200.0.1."
 ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 
@@ -246,8 +246,12 @@ class SyntheticTraffic:
 
     @staticmethod
     def _external_ip(rng: random.Random) -> str:
-        net = DOC_NET_A if rng.random() < 0.6 else DOC_NET_B
-        return f"{net}{rng.randint(2, 250)}"
+        """Simulated external addresses (globally routable per Python's ipaddress)
+        so simulated destinations never collide with real home-network addresses.
+        Two /24s give 508 usable global hosts, enough for the SR-12 fan-out
+        threshold (>500 distinct contacts/hour)."""
+        net = DOC_NET_A if rng.random() < 0.5 else DOC_NET_B
+        return f"{net}{rng.randint(1, 254)}"
 
     @staticmethod
     def _domain(rng: random.Random, label_len: int) -> str:

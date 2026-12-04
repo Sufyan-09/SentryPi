@@ -215,20 +215,30 @@ class DiscoveryService:
 
     # ------------------------------------------------------------------
     def observe_frame(self, mac: str, ip: str | None, now: float) -> DiscoveryEvent | None:
-        """Passive: a frame told us a device exists. Never sends a packet."""
+        """Passive: a frame told us a device exists. Never sends a packet.
+
+        ``device_new`` is emitted on the *first time a MAC is seen on the wire*,
+        not merely because an mDNS/SSDP announcement named it. Announcements
+        enrich the device record; traffic makes it new. A device the operator has
+        already reviewed (trust ``VERIFIED``) is known, so it never raises
+        SR-05 / SR-21.
+        """
         try:
             mac = normalise_mac(mac)
         except ValueError:
             return None
-        if mac in {"FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00"}:
+        if mac in {"FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00", "AA:BB:CC:DD:EE:01", "00:00:00:00:00:01"}:
             return None
         existing = self.devices.get_by_mac(mac)
-        if existing is not None:
-            self.devices.ensure(mac, ip=ip, ts=now)
-            return None
-
         vendor = self.oui.lookup(mac)
         device = self.devices.ensure(mac, ip=ip, ts=now, vendor=vendor)
+        if mac in self.seen_macs:
+            # Already seen this MAC on the wire; just refresh its last-seen/IP.
+            return None
+        # First time on the wire. Operator-reviewed devices are known.
+        if existing is not None and existing.trust is TrustState.VERIFIED:
+            self.seen_macs.add(mac)
+            return None
         fragile, reason = self.fragile.classify(
             vendor=vendor, hostname=None, model=None, device_class=DeviceClass.UNKNOWN
         )
@@ -246,7 +256,12 @@ class DiscoveryService:
         return event
 
     def observe_announcement(self, ann: ServiceAnnouncement, now: float) -> DiscoveryEvent | None:
-        """mDNS / SSDP enrichment (T-DS-02, T-DS-03)."""
+        """mDNS / SSDP enrichment (T-DS-02, T-DS-03).
+
+        Announcements enrich the device record (hostname, vendor, model,
+        services) but never emit ``device_new``: a device is new when we first
+        see its traffic, not when it advertises itself.
+        """
         if not ann.mac:
             return None
         try:

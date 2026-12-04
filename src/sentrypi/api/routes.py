@@ -65,6 +65,15 @@ PRO_KEYS = {
     "port",
     "product",
     "version",
+    # Device-identifying fields that must not appear in Layman (plain-English)
+    # responses. ``device_id`` is intentionally kept because the drawer and the
+    # verification queue use it as a routing handle; it is never rendered.
+    "mac",
+    "ip",
+    "hostname",
+    "vendor",
+    "model",
+    "services",
 }
 
 

@@ -276,6 +276,15 @@ def build_model(backend: str = "auto", **kwargs: Any) -> AnomalyModel:
     if backend == "pure":
         return PurePythonIsolationForest(**kwargs)
     if backend == "sklearn":
+        # Eagerly validate that scikit-learn is available so callers can catch
+        # ImportError at construction time (rather than lazily inside fit()).
+        try:
+            from sklearn.ensemble import IsolationForest  # noqa: F401, PLC0415
+        except ImportError as exc:
+            raise ImportError(
+                "scikit-learn is required for the sklearn anomaly backend; "
+                "install it with 'pip install scikit-learn' or use backend='pure'/'auto'"
+            ) from exc
         return SklearnIsolationForest(**kwargs)
     if backend == "auto":
         try:

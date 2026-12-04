@@ -51,6 +51,9 @@ class Settings(BaseSettings):
 
     ntfy_base: str = "https://ntfy.sh"
     ntfy_topic_prefix: str = "sentrypi"
+    # Random topic secret generated at first boot and persisted so the ntfy topic
+    # is unpredictable (T-NT-04). Empty means "generate on first use".
+    ntfy_topic_secret: str = ""
     whatsapp_enabled: bool = False
     whatsapp_token: str = ""
     whatsapp_phone_id: str = ""

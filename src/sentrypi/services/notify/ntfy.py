@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import secrets
 import threading
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -132,19 +133,26 @@ class NullNotifier:
 
 
 class NtfyNotifier:
-    """Publishes to an ntfy topic. Topic is derived, never the raw serial (T-NT-04)."""
+    """Publishes to an ntfy topic. Topic suffix is a random secret, never the serial.
+
+    The topic is ``{topic_prefix}-{sha256(topic_secret)[:16]}`` so the raw secret
+    never appears in the topic name, while remaining unguessable (T-NT-04).
+    """
 
     def __init__(
         self,
         *,
         base_url: str = "https://ntfy.sh",
         topic_prefix: str = "sentrypi",
-        serial: str = "DEV",
+        topic_secret: str = "",
         session: requests.Session | None = None,
         timeout_s: float = 8.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.topic = f"{topic_prefix}-{topic_hash(serial)}"
+        self.topic_secret = topic_secret or secrets.token_urlsafe(24)
+        # Derive the topic suffix from the secret so the secret itself is never
+        # transmitted or visible in the topic name.
+        self.topic = f"{topic_prefix}-{topic_hash(self.topic_secret)}"
         self.priority = NTFY_PRIORITY
         self.timeout_s = timeout_s
         self.session = session or requests.Session()
@@ -293,13 +301,31 @@ class NotifierReport:
 
 
 def build_notifier(
-    settings: Any, *, serial: str | None = None, session: requests.Session | None = None
+    settings: Any,
+    *,
+    session: requests.Session | None = None,
+    settings_repo: Any = None,
 ) -> Notifier:
-    """Pick the notifier from configuration; always returns something usable."""
+    """Pick the notifier from configuration; always returns something usable.
+
+    On first call, generates a random ntfy topic secret and persists it in the
+    settings repository so the topic is stable across restarts but unpredictable
+    to third parties (T-NT-04).
+    """
+    topic_secret = getattr(settings, "ntfy_topic_secret", "") or ""
+    if settings_repo is None:
+        settings_repo = getattr(settings, "settings_repo", None)
+    if not topic_secret and settings_repo is not None:
+        topic_secret = settings_repo.get("ntfy_topic_secret", "")
+    if not topic_secret:
+        topic_secret = secrets.token_urlsafe(24)
+        if settings_repo is not None:
+            settings_repo.set("ntfy_topic_secret", topic_secret)
+
     ntfy = NtfyNotifier(
         base_url=settings.ntfy_base,
         topic_prefix=settings.ntfy_topic_prefix,
-        serial=serial or _serial_for(settings),
+        topic_secret=topic_secret,
         session=session,
     )
     if getattr(settings, "whatsapp_enabled", False) and getattr(settings, "whatsapp_token", ""):
@@ -311,13 +337,6 @@ def build_notifier(
             session=session,
         )
     return ntfy
-
-
-def _serial_for(settings: Any) -> str:
-    """The device id used for the topic hash. Falls back to a host-derived value."""
-    import socket as _socket
-
-    return _socket.gethostname() or "sentrypi"
 
 
 def _safe_device_name(name: str | None) -> str:

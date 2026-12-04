@@ -18,7 +18,6 @@ export PYTHONIOENCODING=utf-8
 
 "$PY" - <<'PY'
 import logging, os, sys, tempfile
-from collections import Counter
 
 logging.disable(logging.CRITICAL)
 
@@ -27,16 +26,20 @@ from sentrypi.context import Application
 from sentrypi.settings import Settings
 from sentrypi.sim.scenarios import builtin_scenarios, load_scenario
 
-# One scenario that must produce nothing is as important as the ones that must fire.
-EXPECTED = {
-    "quiet_home": 0,
-    "bulb_exfil": 1,          # SR-01 at minimum
-    "telnet_probe": 1,        # SR-04
-    "dns_tunnel": 1,          # SR-11
-    "c2_beacon_fanout": 1,    # SR-09/SR-12
-    "new_device_3am": 1,      # SR-05 / SR-21
-    "arp_conflict": 1,        # SR-20
-    "fragile_medical": 0,     # never scanned, nothing anomalous
+# Exact expected rule sets per scenario. These replace the old count-only
+# oracle: each scenario must fire at least the rules it is designed to test,
+# and scenarios that should be silent (quiet_home, fragile_medical) must
+# produce zero alerts. Counts are deliberately not asserted because they can
+# vary with tick alignment; rule presence is the deterministic signal.
+EXPECTED_RULES = {
+    "quiet_home": set(),                          # false-positive guard: silent
+    "bulb_exfil": {"SR-01", "SR-17"},             # data exfiltration
+    "telnet_probe": {"SR-04", "SR-09", "SR-12", "SR-13", "SR-14"},  # reconnaissance
+    "dns_tunnel": {"SR-10", "SR-11"},             # covert channel
+    "c2_beacon_fanout": {"SR-09", "SR-12", "SR-18"},  # command and control
+    "new_device_3am": {"SR-05", "SR-08", "SR-09", "SR-12"},  # unknown device at night
+    "arp_conflict": {"SR-05", "SR-20", "SR-21"},  # address hijacking
+    "fragile_medical": set(),                     # fragile devices never scanned
 }
 
 failures = []
@@ -46,20 +49,22 @@ for name, scenario in sorted(builtin_scenarios().items()):
             data_dir=tmp, db_path=os.path.join(tmp, "sentrypi.db"),
             hal="mock", llm_mode="template", cache_backend="memory",
         )
-        clock = FrozenClock(start=1_700_000_000.0)
+        clock = FrozenClock(start=1_700_000_000.0 + scenario.clock_offset_s)
         app = Application(settings, clock=clock, scenario=scenario, notify=False)
         app.start()
+        base = 1_700_000_000.0 + scenario.clock_offset_s
         for step in range(0, scenario.duration_s + 1, 60):
-            clock._frozen = 1_700_000_000.0 + step
+            clock._frozen = base + step
             app.tick(clock.now())
         alerts = app.alerts.list(limit=2000)
-        by_rule = Counter(a.rule_id or a.source for a in alerts)
-        print(f"{name:<18} alerts={len(alerts):>3} devices={len(app.devices.list()):>2}  {dict(sorted(by_rule.items()))}")
-        minimum = EXPECTED.get(name, 0)
-        if len(alerts) < minimum:
-            failures.append(f"{name}: expected at least {minimum} alert(s), got {len(alerts)}")
-        if name == "quiet_home" and alerts:
-            failures.append("quiet_home produced alerts; the baseline ruleset is too eager")
+        fired = {a.rule_id for a in alerts if a.rule_id}
+        expected = EXPECTED_RULES[name]
+        missing = expected - fired
+        print(f"{name:<18} alerts={len(alerts):>3} devices={len(app.devices.list()):>2}  fired={sorted(fired)}")
+        if missing:
+            failures.append(f"{name}: expected rules {sorted(expected)} not fired; missing {sorted(missing)}")
+        if name in ("quiet_home", "fragile_medical") and fired:
+            failures.append(f"{name}: should be silent but fired {sorted(fired)}")
         if name == "fragile_medical":
             fragile = [d for d in app.devices.list() if d.fragile]
             if not fragile:

@@ -172,6 +172,52 @@ class TestDiscoveryService:
         device = service.devices.get_by_mac("AC:84:C6:01:02:03")
         assert device.model == "IP-Cam-3000"
 
+    def test_announcement_enriches_but_does_not_emit_device_new(self, service):
+        """mDNS/SSDP announcements enrich device records (hostname, vendor, model,
+        services) but never emit ``device_new``: a device is new when we first see
+        its traffic, not when it advertises itself."""
+        event = service.observe_announcement(
+            ServiceAnnouncement(
+                kind="mdns", mac="AC:84:C6:01:02:03", ip="192.168.50.41",
+                hostname="new-cam", service="_http._tcp", model="IP-Cam-3000",
+            ),
+            NOW,
+        )
+        assert event is None, "announcements must not emit device_new"
+        device = service.devices.get_by_mac("AC:84:C6:01:02:03")
+        assert device.hostname == "new-cam"
+        assert device.model == "IP-Cam-3000"
+        assert "_http._tcp" in device.services
+
+    def test_first_traffic_seen_emits_device_new(self, service):
+        """The first frame from a MAC emits device_new even if an announcement
+        already enriched the device record."""
+        service.observe_announcement(
+            ServiceAnnouncement(
+                kind="mdns", mac="AC:84:C6:01:02:03", ip="192.168.50.41",
+                hostname="new-cam", service="_http._tcp",
+            ),
+            NOW,
+        )
+        event = service.observe_frame("AC:84:C6:01:02:03", "192.168.50.41", NOW + 60)
+        assert event is not None and event.kind == "device_new"
+        # A repeat frame from the same MAC does not emit device_new again.
+        assert service.observe_frame("AC:84:C6:01:02:03", "192.168.50.41", NOW + 120) is None
+
+    def test_verified_device_does_not_emit_device_new(self, service):
+        """An operator-reviewed (VERIFIED) device is known and never raises
+        SR-05 / SR-21 on first traffic."""
+        service.devices.upsert(
+            Device(
+                device_id="dev-known", mac="B8:27:EB:11:22:33", ip="192.168.50.11",
+                hostname="living-room-tv", vendor="Samsung Electronics",
+                device_class=DeviceClass.TV, trust=TrustState.VERIFIED,
+                first_seen=NOW, last_seen=NOW,
+            )
+        )
+        event = service.observe_frame("B8:27:EB:11:22:33", "192.168.50.11", NOW + 60)
+        assert event is None, "a verified device must not emit device_new"
+
     def test_an_announcement_declaring_medical_use_flags_fragile(self, service):
         service.observe_announcement(
             ServiceAnnouncement(

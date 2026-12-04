@@ -71,6 +71,7 @@ class DeviceSpec:
     services: list[str] = field(default_factory=list)
     announce: bool = True           # emits mDNS/SSDP at t=0 (M05)
     first_seen_at_s: int = 0
+    known: bool = False             # already-reviewed household device; never "new"
     phases: list[Phase] = field(default_factory=list)
 
     def rate_at(self, t: float) -> Rate:
@@ -90,6 +91,7 @@ class Scenario:
     description: str = ""
     duration_s: int = 3600
     seed: int = 1337
+    clock_offset_s: int = 0
     devices: list[DeviceSpec] = field(default_factory=list)
     faults: list[str] = field(default_factory=list)      # e.g. "capture.stall@1800"
     extras: list[dict[str, Any]] = field(default_factory=list)  # arp_conflict, inbound probes
@@ -130,6 +132,7 @@ class Scenario:
                     trust=raw.get("trust", "verified"),
                     services=list(raw.get("services", [])),
                     announce=bool(raw.get("announce", True)),
+                    known=bool(raw.get("known", False)),
                     first_seen_at_s=int(raw.get("first_seen_at_s", 0)),
                     phases=phases,
                 )
@@ -139,6 +142,7 @@ class Scenario:
             description=data.get("description", ""),
             duration_s=int(data.get("duration_s", 3600)),
             seed=int(data.get("seed", 1337)),
+            clock_offset_s=int(data.get("clock_offset_s", 0)),
             devices=devices,
             faults=list(data.get("faults", [])),
             extras=list(data.get("extras", [])),
@@ -167,6 +171,7 @@ class Scenario:
                     "device_class": d.device_class,
                     "trust": d.trust,
                     "announce": d.announce,
+                    "known": d.known,
                     "first_seen_at_s": d.first_seen_at_s,
                     "services": d.services,
                     "phases": [
@@ -203,6 +208,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "living-room-tv",
                             "vendor": "Samsung Electronics",
                             "device_class": "tv",
+                            "known": True,
                             "services": ["_airplay._tcp"],
                             "phases": [{"bytes_out": 40000, "bytes_in": 2_500_000, "dns_queries": 1}],
                         },
@@ -213,6 +219,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "hallway-bulb",
                             "vendor": "Espressif Inc.",
                             "device_class": "iot",
+                            "known": True,
                             "services": ["_hap._tcp"],
                             "phases": [
                                 {"bytes_out": 900, "bytes_in": 1200, "dns_queries": 0.5, "ports": [8883]}
@@ -225,6 +232,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "study-laptop",
                             "vendor": "Apple, Inc.",
                             "device_class": "computer",
+                            "known": True,
                             "phases": [
                                 {"bytes_out": 800_000, "bytes_in": 3_000_000, "dns_queries": 6,
                                  "connections": 12}
@@ -246,6 +254,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "living-room-tv",
                             "vendor": "Samsung Electronics",
                             "device_class": "tv",
+                            "known": True,
                             "phases": [{"bytes_out": 40000, "bytes_in": 2_500_000}],
                         },
                         {
@@ -255,6 +264,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "hallway-bulb",
                             "vendor": "Espressif Inc.",
                             "device_class": "iot",
+                            "known": True,
                             "phases": [
                                 {"at_s": 0, "label": "normal", "bytes_out": 900, "dns_queries": 0.5},
                                 {"at_s": 300, "label": "exfil", "bytes_out": 16_000_000,
@@ -280,6 +290,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "front-door-camera",
                             "vendor": "TP-LINK TECHNOLOGIES",
                             "device_class": "camera",
+                            "known": True,
                             "services": ["_rtsp._tcp"],
                             "phases": [
                                 {"at_s": 0, "bytes_out": 5_000, "ports": [554, 443]},
@@ -304,6 +315,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "backup-nas",
                             "vendor": "Synology Incorporated",
                             "device_class": "nas",
+                            "known": True,
                             "phases": [
                                 {"at_s": 0, "bytes_out": 200_000, "dns_queries": 3},
                                 {"at_s": 180, "label": "tunnel", "dns_queries": 120,
@@ -326,6 +338,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "study-laptop",
                             "vendor": "Apple, Inc.",
                             "device_class": "computer",
+                            "known": True,
                             "phases": [
                                 {"at_s": 0, "bytes_out": 300_000, "distinct_contacts": 4},
                                 {"at_s": 240, "label": "fanout", "bytes_out": 400_000,
@@ -341,6 +354,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                     "name": "new_device_3am",
                     "description": "An unreviewed device joins at 03:00 (SR-05, SR-21).",
                     "duration_s": 1800,
+                    "clock_offset_s": 17200,
                     "devices": [
                         {
                             "key": "stranger",
@@ -376,6 +390,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "home-router",
                             "vendor": "Netgear",
                             "device_class": "router",
+                            "known": True,
                             "phases": [{"bytes_out": 10_000, "bytes_in": 10_000}],
                         }
                     ],
@@ -394,6 +409,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "insulin-pump",
                             "vendor": None,
                             "device_class": "medical",
+                            "known": True,
                             "services": ["_http._tcp"],
                             "phases": [{"bytes_out": 400, "bytes_in": 600, "ports": [443]}],
                         }

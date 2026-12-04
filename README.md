@@ -101,7 +101,7 @@ through the helper.
 ## Tests
 
 ```bash
-PYTHONPATH=src pytest            # 334 passed, 4 skipped (Linux-only paths)
+PYTHONPATH=src pytest            # 426 passed, 5 skipped (Windows, all deps installed)
 ```
 
 * `tests/unit/` — one module per service (rules, anomaly, discovery, vulnscan,

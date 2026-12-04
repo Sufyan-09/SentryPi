@@ -312,6 +312,9 @@ class TestDashboardContract:
         assert items, "the mock appliance must announce devices"
         handle = items[0]["device_id"]
         assert handle, "Layman device payloads keep their routing handle"
+        # Device-identifying metadata must not leak into the Layman view.
+        for key in ("mac", "ip", "hostname", "vendor", "model", "services"):
+            assert key not in items[0], f"Layman device payload leaked {key!r}"
 
         detail = client.get(f"/api/v1/devices/{handle}", headers=headers)
         assert detail.status_code == 200

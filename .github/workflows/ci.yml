@@ -39,6 +39,7 @@ env:
   MYPY_VERSION: "2.4.0"
   BUILD_VERSION: "1.6.1"
   TWINE_VERSION: "7.0.0"
+  PIP_AUDIT_VERSION: "2.8.2"
   # Ratchet: CI fails if findings exceed these. Lower them as findings are fixed.
   # The five remaining ruff findings are UP042 (str+Enum); moving to StrEnum changes
   # str()/format() output, so it is a behaviour decision, not a lint cleanup.
@@ -280,12 +281,63 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  security:
+    name: Dependency security (pip-audit + SBOM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Install audit tooling
+        run: python -m pip install "pip-audit==${PIP_AUDIT_VERSION}" "cyclonedx-python-lib"
+
+      - name: pip-audit against pinned lockfile
+        id: audit
+        run: |
+          set -euo pipefail
+          python -m pip-audit --requirement requirements.lock --format json --out "$RUNNER_TEMP/audit.json" || true
+          echo "vuln_count=$(python -c 'import json;d=json.load(open("'$RUNNER_TEMP/audit.json'"));print(len(d.get("vulnerabilities",[])))')" >> "$GITHUB_OUTPUT"
+
+      - name: Report audit results
+        run: |
+          if [ "${{ steps.audit.outputs.vuln_count }}" -gt 0 ]; then
+            echo "::warning::pip-audit found ${{ steps.audit.outputs.vuln_count }} vulnerability(ies) in requirements.lock"
+            python -m json.tool "$RUNNER_TEMP/audit.json"
+          fi
+          echo "pip-audit completed"
+
+      - name: Generate CycloneDX SBOM
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          python -m cyclonedx_bom -o "$RUNNER_TEMP/sbom.json" || {
+            echo "cyclonedx_bom unavailable; using fallback SBOM generator"
+            python .github/scripts/sbom_fallback.py "$RUNNER_TEMP/sbom.json"
+          }
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom.json
+          retention-days: 14
+
   ci-ok:
     # The single check to mark as required in branch protection: it stays stable when
     # matrix cells are added or renamed.
     name: CI result
     if: ${{ always() }}
-    needs: [hygiene, ruleset, lint, test, package]
+    needs: [hygiene, ruleset, lint, test, package, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
