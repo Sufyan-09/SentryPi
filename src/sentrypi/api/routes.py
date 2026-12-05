@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from flask import Blueprint, Flask, Response, g, jsonify, request
+from flask import Blueprint, Flask, Response, g, jsonify, make_response, request
 
 from sentrypi.api.auth import (
     LIMIT_LOGIN,
@@ -76,6 +76,15 @@ PRO_KEYS = {
     "services",
 }
 
+# --- Cookie session / CSRF / SSE ticket constants ---
+SESSION_COOKIE_NAME = "sentrypi_session"
+CSRF_TOKEN_NAME = "sentrypi_csrf"
+CSRF_HEADER_NAME = "X-CSRF-Token"
+SSE_TICKET_PARAM = "sse_ticket"
+
+# State-changing methods that require CSRF validation when cookie auth is used.
+_STATE_CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
 
 # ---------------------------------------------------------------------------
 def _error(code: str, message: str, status: int) -> tuple[Response, int]:
@@ -108,6 +117,50 @@ def _as_bool(value: Any, default: bool = True) -> bool:
 
 def _bad_request(message: str) -> tuple[Response, int]:
     return _error("bad_request", message, 400)
+
+
+def _get_token_from_request() -> str | None:
+    """Resolve the bearer token from the session cookie first, then the
+    Authorization header. Cookie auth takes precedence so that a stolen
+    Authorization header cannot bypass an HttpOnly cookie session."""
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        return token
+    return bearer_token(request.headers.get("Authorization"))
+
+
+def _get_csrf_token_from_request() -> str | None:
+    """Resolve the CSRF token from the X-CSRF-Token header."""
+    return request.headers.get(CSRF_HEADER_NAME)
+
+
+def _csrf_cookie_value() -> str | None:
+    """Return the CSRF token cookie value, or None if not set."""
+    return request.cookies.get(CSRF_TOKEN_NAME)
+
+
+def _require_csrf() -> tuple[Response, int] | None:
+    """Require a valid CSRF token for state-changing requests when cookie auth
+    is in use. Returns an error response if CSRF is missing/invalid, or None
+    when CSRF is not required (e.g. Authorization-header auth, safe methods,
+    public routes that precede authentication)."""
+    # Public routes (login, recovery, onboarding state, health) precede
+    # authentication and cannot require a CSRF cookie that doesn't exist yet.
+    if (request.method, request.path) in PUBLIC_ROUTES:
+        return None
+    # CSRF only applies when the session cookie is being used. If the caller
+    # sends an Authorization header, they're using bearer-token auth and CSRF
+    # does not apply (bearer tokens are already unforgeable secrets).
+    auth_header = request.headers.get("Authorization")
+    if auth_header:
+        return None
+    if request.method not in _STATE_CHANGING_METHODS:
+        return None
+    cookie_token = _csrf_cookie_value()
+    header_token = _get_csrf_token_from_request()
+    if not cookie_token or not header_token or cookie_token != header_token:
+        return _error("csrf_required", "CSRF token missing or mismatched", 403)
+    return None
 
 
 def _filter_for_mode(payload: Any, mode: str, keep: frozenset[str] = frozenset()) -> Any:
@@ -166,6 +219,10 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         def wrapper(*args, **kwargs):
             if method in {"POST", "PUT", "PATCH", "DELETE"} and not _same_origin():
                 return _error("bad_origin", "Cross-origin request refused", 403)
+            # CSRF validation for cookie-authenticated state-changing requests.
+            csrf_err = _require_csrf()
+            if csrf_err is not None:
+                return csrf_err
             if public:
                 # Best-effort session: a public route must work before login (the
                 # onboarding wizard, health probes) but may still serve richer
@@ -173,7 +230,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 # of /api/v1/onboarding/state is unreachable over HTTP.
                 g.session = None
                 g.mode = "layman"
-                token = bearer_token(request.headers.get("Authorization"))
+                token = _get_token_from_request()
                 if token:
                     try:
                         g.session = auth.authenticate(token)
@@ -181,7 +238,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                     except AuthError:
                         g.session = None
                 return fn(*args, **kwargs)
-            token = bearer_token(request.headers.get("Authorization"))
+            token = _get_token_from_request()
             try:
                 session = auth.authenticate(token)
                 auth.require_password_change(session, request.path)
@@ -239,7 +296,38 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             )
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
-        return _ok({"token": token, "session": session.to_dict()})
+        csrf_token = auth.csrf_token_value()
+        app_settings = ctx.settings
+        secure = bool(getattr(app_settings, "session_cookie_secure", False))
+        samesite = str(getattr(app_settings, "session_cookie_samesite", "lax"))
+        cookie_path = getattr(app_settings, "session_cookie_path", "/")
+        # HttpOnly session cookie: JavaScript cannot read it, reducing XSS
+        # token-theft impact. The CSRF cookie is non-HttpOnly so the frontend
+        # can read it for the X-CSRF-Token header.
+        json_body, status = _ok(
+            {
+                "session": session.to_dict(),
+                "csrf_token": csrf_token,
+            }
+        )
+        response = make_response(json_body)
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            httponly=True,
+            secure=secure,
+            samesite=samesite,
+            path=cookie_path,
+        )
+        response.set_cookie(
+            CSRF_TOKEN_NAME,
+            csrf_token,
+            httponly=False,
+            secure=secure,
+            samesite=samesite,
+            path=cookie_path,
+        )
+        return response, status
 
     @get("/api/v1/auth/session")
     def session_info():
@@ -248,12 +336,78 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/auth/logout")
     def logout():
         auth.logout(g.session)
-        return _ok({"ok": True})
+        app_settings = ctx.settings
+        cookie_path = getattr(app_settings, "session_cookie_path", "/")
+        json_body, status = _ok({"ok": True})
+        response = make_response(json_body)
+        response.delete_cookie(SESSION_COOKIE_NAME, path=cookie_path)
+        response.delete_cookie(CSRF_TOKEN_NAME, path=cookie_path)
+        return response, status
 
     @post("/api/v1/auth/refresh")
     def refresh_token():
         """Rotate the JWT for an active session (the idle timeout still applies)."""
-        return _ok({"token": auth.refresh(g.session), "session": g.session.to_dict()})
+        token = auth.refresh(g.session)
+        app_settings = ctx.settings
+        secure = bool(getattr(app_settings, "session_cookie_secure", False))
+        samesite = str(getattr(app_settings, "session_cookie_samesite", "lax"))
+        cookie_path = getattr(app_settings, "session_cookie_path", "/")
+        json_body, status = _ok({"session": g.session.to_dict()})
+        response = make_response(json_body)
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            httponly=True,
+            secure=secure,
+            samesite=samesite,
+            path=cookie_path,
+        )
+        return response, status
+
+    @get("/api/v1/auth/csrf")
+    def csrf_token():
+        """Return a CSRF token for cookie-authenticated state-changing requests.
+
+        The token is also set as a non-HttpOnly cookie so the frontend can read
+        it and send it back in the ``X-CSRF-Token`` header.
+        """
+        csrf_token = auth.csrf_token_value()
+        app_settings = ctx.settings
+        secure = bool(getattr(app_settings, "session_cookie_secure", False))
+        samesite = str(getattr(app_settings, "session_cookie_samesite", "lax"))
+        cookie_path = getattr(app_settings, "session_cookie_path", "/")
+        json_body, status = _ok({"csrf_token": csrf_token})
+        response = make_response(json_body)
+        response.set_cookie(
+            CSRF_TOKEN_NAME,
+            csrf_token,
+            httponly=False,
+            secure=secure,
+            samesite=samesite,
+            path=cookie_path,
+        )
+        return response, status
+
+    @post("/api/v1/auth/sse-ticket")
+    def sse_ticket():
+        """Issue a short-lived, single-use ticket for SSE authentication.
+
+        Instead of sending the long-lived JWT in the SSE query string
+        (?token=...), the browser obtains a ticket here and sends it as
+        ?sse_ticket=... to /api/v1/events/stream. The ticket binds to the
+        current session and expires after ``sse_ticket_ttl_s`` seconds.
+        """
+        app_settings = ctx.settings
+        if not getattr(app_settings, "sse_ticket_enabled", False):
+            return _error(
+                "feature_disabled",
+                "SSE ticket authentication is not enabled",
+                403,
+            )
+        ticket = auth.create_sse_ticket(g.session.session_id)
+        return _ok(
+            {"ticket": ticket, "ttl_s": int(getattr(app_settings, "sse_ticket_ttl_s", 300))}
+        )
 
     @post("/api/v1/auth/change-password")
     def change_password():
@@ -264,13 +418,27 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             return _error(exc.code, exc.message, exc.status)
         # Return the rotated session too: the client must drop its stale
         # ``must_change`` flag or it stays stuck on the password screen.
-        return _ok(
+        token = auth.issue_token(g.session.session_id)
+        app_settings = ctx.settings
+        secure = bool(getattr(app_settings, "session_cookie_secure", False))
+        samesite = str(getattr(app_settings, "session_cookie_samesite", "lax"))
+        cookie_path = getattr(app_settings, "session_cookie_path", "/")
+        json_body, status = _ok(
             {
                 "ok": True,
-                "token": auth.issue_token(g.session.session_id),
                 "session": g.session.to_dict(),
             }
         )
+        response = make_response(json_body)
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            httponly=True,
+            secure=secure,
+            samesite=samesite,
+            path=cookie_path,
+        )
+        return response, status
 
     @post("/api/v1/auth/totp/begin")
     def totp_begin():
@@ -317,6 +485,10 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @get("/api/v1/status")
     def status():
         return _ok(ctx.status())
+
+    @get("/api/v1/snort/status")
+    def snort_status():
+        return _ok(ctx.snort.status())
 
     @get("/api/v1/rules")
     def rules():

@@ -1,0 +1,16 @@
+# SentryPi Snort 3 local rules (EXAMPLE).
+#
+# Add site-specific detection rules here. These rules are never distributed
+# with SentryPi; the operator writes them based on local policy.
+#
+# Format: <action> <protocol> <src_ip> <src_port> -> <dst_ip> <dst_port>
+#         (msg: "<msg>"; sid: <sid>; rev: <rev>; priority: <n>;
+#          classtype: <classtype>; [reference: ...;])
+#
+# Example: alert TCP any any -> any 23 (msg:"Telnet access attempt";
+#                                    sid:1000001; rev:1; priority:3;
+#                                    classtype:attempted-recon;)
+#
+# Snort 3 does not ship with a default ruleset. Community rules must be
+# obtained separately from https://www.snort.org/downloads (oinkcode may be
+# required for subscriber rules).

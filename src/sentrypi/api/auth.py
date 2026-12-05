@@ -23,6 +23,7 @@ Design notes:
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import logging
@@ -34,6 +35,7 @@ from typing import Any
 import bcrypt
 import jwt
 import pyotp
+from cryptography.fernet import Fernet, InvalidToken
 
 from sentrypi.core.ids import new_id, new_token
 from sentrypi.storage.repos import SessionRepo, UserRepo
@@ -48,6 +50,9 @@ DEFAULT_USERNAME = "admin"
 LIMIT_LOGIN = "5 per minute"
 LIMIT_REMEDIATION = "10 per minute"
 LIMIT_DEFAULT = "30 per minute"
+
+# SSE ticket kind prefix, used to namespace ticket storage keys.
+SSE_TICKET_PREFIX = "sse_ticket:"
 
 
 class AuthError(Exception):
@@ -120,6 +125,9 @@ class AuthService:
         access_minutes: int = 15,
         idle_minutes: int = 15,
         settings_repo: Any = None,
+        totp_encryption_key: str = "",
+        sse_ticket_ttl_s: int = 300,
+        sse_ticket_max_uses: int = 1,
     ) -> None:
         self.users = users
         self.sessions = sessions
@@ -128,6 +136,9 @@ class AuthService:
         self.idle_seconds = idle_minutes * 60
         self.settings_repo = settings_repo
         self.initial_password: str | None = None
+        self._totp_encryption_key = totp_encryption_key
+        self._sse_ticket_ttl_s = sse_ticket_ttl_s
+        self._sse_ticket_max_uses = sse_ticket_max_uses
 
     # ------------------------------------------------------------------
     def bootstrap(self, *, initial_password: str | None = None) -> str | None:
@@ -239,6 +250,113 @@ class AuthService:
         return jwt.encode(payload, self.secret_key, algorithm=JWT_ALGORITHM)
 
     # ------------------------------------------------------------------
+    # Cookie session helpers
+    # ------------------------------------------------------------------
+    def session_cookie_value(self, token: str) -> str:
+        """Return the cookie value for a session token. Called by the route layer
+        to set ``Set-Cookie`` on login and token rotation."""
+        return token
+
+    def clear_session_cookie_value(self) -> str:
+        """Return an empty value for clearing the session cookie on logout."""
+        return ""
+
+    def csrf_token_value(self) -> str:
+        """Generate a CSRF token value. Called by the route layer to set the
+        ``sentrypi_csrf`` cookie (non-HttpOnly so JS can read it)."""
+        return secrets.token_urlsafe(32)
+
+    # ------------------------------------------------------------------
+    # TOTP encryption at rest
+    # ------------------------------------------------------------------
+    def _fernet(self) -> Fernet | None:
+        """Lazily build a Fernet instance from the configured encryption key.
+
+        Returns None when no key is configured, meaning TOTP secrets are stored
+        plaintext (legacy behavior).
+        """
+        raw = getattr(self, "_totp_encryption_key", None)
+        if not raw:
+            return None
+        try:
+            return Fernet(raw.encode() if isinstance(raw, str) else raw)
+        except (ValueError, TypeError):
+            log.warning("invalid TOTP encryption key; TOTP secrets stored plaintext")
+            return None
+
+    def _encrypt_totp_secret(self, secret: str) -> str:
+        """Encrypt a TOTP secret at rest. Returns the Fernet token (base64)."""
+        fernet = self._fernet()
+        if fernet is None:
+            return secret  # legacy: no encryption configured
+        return fernet.encrypt(secret.encode()).decode()
+
+    def _decrypt_totp_secret(self, stored: str | None) -> str | None:
+        """Decrypt a stored TOTP secret. Handles both encrypted (Fernet) and
+        plaintext (legacy) values for safe migration."""
+        if not stored:
+            return None
+        fernet = self._fernet()
+        if fernet is None:
+            return stored  # legacy: no encryption, return as-is
+        try:
+            return fernet.decrypt(stored.encode()).decode()
+        except (InvalidToken, ValueError):
+            # Not a Fernet token: assume legacy plaintext.
+            return stored
+
+    # ------------------------------------------------------------------
+    # SSE ticket helpers
+    # ------------------------------------------------------------------
+    def create_sse_ticket(self, session_id: str, *, now: float | None = None) -> str:
+        """Create a short-lived, single-use SSE ticket bound to a session.
+
+        The ticket is stored in the sessions repo (or an in-memory fallback) and
+        consumed exactly once by the SSE stream. Returns the ticket string.
+        """
+        now = now if now is not None else time.time()
+        ticket = new_id("sse-")
+        key = f"{SSE_TICKET_PREFIX}{ticket}"
+        ttl_s = getattr(self, "_sse_ticket_ttl_s", 300)
+        max_uses = getattr(self, "_sse_ticket_max_uses", 1)
+        if self.sessions is not None and hasattr(self.sessions, "set"):
+            self.sessions.set(
+                key,
+                {
+                    "session_id": session_id,
+                    "created_at": now,
+                    "ttl_s": ttl_s,
+                    "uses": 0,
+                    "max_uses": max_uses,
+                },
+            )
+        return ticket
+
+    def consume_sse_ticket(self, ticket: str, *, now: float | None = None) -> str | None:
+        """Consume an SSE ticket, returning the bound session_id or None if
+        invalid/expired/already used."""
+        now = now if now is not None else time.time()
+        if self.sessions is None or not hasattr(self.sessions, "get"):
+            return None
+        key = f"{SSE_TICKET_PREFIX}{ticket}"
+        record = self.sessions.get(key)
+        if record is None:
+            return None
+        uses = int(record.get("uses", 0))
+        max_uses = int(record.get("max_uses", 1))
+        if uses >= max_uses:
+            return None  # already used
+        created_at = float(record.get("created_at", now))
+        ttl_s = float(record.get("ttl_s", 300))
+        if now - created_at > ttl_s:
+            return None  # expired
+        # Mark used.
+        record["uses"] = uses + 1
+        with contextlib.suppress(Exception):
+            self.sessions.set(key, record)
+        return str(record.get("session_id", ""))
+
+    # ------------------------------------------------------------------
     def authenticate(self, token: str | None, *, now: float | None = None) -> Session:
         """Validate a bearer token *and* its session, including the idle timeout."""
         now = now if now is not None else time.time()
@@ -343,7 +461,8 @@ class AuthService:
     # ------------------------------------------------------------------
     def begin_totp(self, session: Session) -> dict[str, str]:
         secret = pyotp.random_base32()
-        self.users.update(session.user_id, totp_secret=secret, totp_enabled=0)
+        encrypted = self._encrypt_totp_secret(secret)
+        self.users.update(session.user_id, totp_secret=encrypted, totp_enabled=0)
         uri = pyotp.TOTP(secret).provisioning_uri(name=session.username, issuer_name="SentryPi")
         return {"secret": secret, "uri": uri}
 
@@ -351,7 +470,8 @@ class AuthService:
         record = self.users.get(session.user_id)
         if record is None or not record["totp_secret"]:
             raise AuthError("Start two-factor setup first", status=400)
-        if not self._check_totp(record["totp_secret"], code):
+        secret = self._decrypt_totp_secret(record["totp_secret"])
+        if not self._check_totp(secret, code):
             raise AuthError("Invalid two-factor code", status=400, code="totp_invalid")
         self.users.update(session.user_id, totp_enabled=1)
         session.totp_enabled = True

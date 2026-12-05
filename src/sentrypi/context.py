@@ -49,6 +49,7 @@ from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
+from sentrypi.services.snort.adapter import SnortAdapter
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
 from sentrypi.settings import Settings, get_settings
 from sentrypi.storage.cache import build_cache
@@ -208,6 +209,9 @@ class Application:
             notifier=self.notifier,
         )
 
+        # --- optional Snort IDS -----------------------------------------
+        self.snort = SnortAdapter(settings, pipeline=self.pipeline, devices=self.devices)
+
         # --- operations -------------------------------------------------
         self.feeds = BlocklistManager(
             data_dir=settings.data_dir / "feeds",
@@ -311,6 +315,7 @@ class Application:
         if activate_bridge:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
+        self.snort.start()
         self._booted = True
 
     def _seed_known_devices(self) -> None:
@@ -349,6 +354,7 @@ class Application:
     def stop(self) -> None:
         self.hal.packet_source.stop()
         self.llm.stop()
+        self.snort.stop()
         stop_notifier = getattr(self.notifier, "stop", None)
         if callable(stop_notifier):
             stop_notifier()
@@ -406,6 +412,11 @@ class Application:
         for detection in detections:
             if self.pipeline.submit(detection, now=detection.alert.ts or now) is not None:
                 report.stored_alerts += 1
+
+        # 3b. Snort IDS (optional) — detection-only, flows through the same
+        # pipeline as rule and anomaly detections.
+        snort_submitted = self.snort.poll(now=now)
+        report.detections += snort_submitted
 
         # 4. metrics + anomaly
         self._train_and_score(now, report)
@@ -570,6 +581,7 @@ class Application:
             "geoip": self.geoip.privacy_report(),
             "counts": self.db.table_counts(),
             "audit": self.remediation.verify_audit(),
+            "snort": self.snort.status(),
         }
 
 

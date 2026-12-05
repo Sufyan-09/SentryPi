@@ -39,6 +39,9 @@ log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "web" / "static"
 STREAM_PATHS = ("/api/v1/events/stream",)
 
+# Production mode is active when SENTRYPI_PRODUCTION=1 or SENTRYPI_ENV=prod.
+# In production mode the Werkzeug development server is refused.
+
 
 def configure_logging(level: str = "INFO") -> None:
     logging.basicConfig(
@@ -58,9 +61,15 @@ def create_app(
     notify: bool | None = None,
     initial_password: str | None = None,
     activate_bridge: bool = False,
+    production: bool | None = None,
 ) -> Flask:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
+
+    # Production mode: refuse the Werkzeug development server. A production
+    # WSGI server (waitress, gunicorn) must be used instead.
+    if production is None:
+        production = settings.production
 
     # Simulation is a property of the HAL, not of how the process was started. The
     # shipped unit runs ``sentrypi`` with no flags; deriving the default from
@@ -89,6 +98,9 @@ def create_app(
         access_minutes=settings.jwt_access_min,
         idle_minutes=settings.idle_timeout_min,
         settings_repo=ctx.settings_repo,
+        totp_encryption_key=settings.totp_encryption_key,
+        sse_ticket_ttl_s=settings.sse_ticket_ttl_s,
+        sse_ticket_max_uses=settings.sse_ticket_max_uses,
     )
     ctx.auth = auth
     auth.bootstrap(initial_password=initial_password)
@@ -113,11 +125,21 @@ def create_app(
             "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'self'",
         )
+        if production and settings.session_cookie_secure:
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains",
+            )
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "geolocation=(), microphone=(), camera=(), "
+            "payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()",
+        )
         if request.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
-    limiter = _build_limiter(flask_app)
+    limiter = _build_limiter(flask_app, settings)
     register_routes(flask_app, ctx, auth, limiter)
     register_events(flask_app, ctx, auth)
     flask_app.extensions["socketio"] = init_socketio(flask_app, ctx, auth)
@@ -170,14 +192,34 @@ def create_app(
     return flask_app
 
 
-def _build_limiter(flask_app: Flask) -> Any:
-    """Flask-Limiter, exempting static assets and the long-lived event stream."""
+def _build_limiter(flask_app: Flask, settings: Settings) -> Any:
+    """Flask-Limiter, exempting static assets and the long-lived event stream.
+
+    When behind a trusted reverse proxy, the client IP is taken from
+    ``X-Forwarded-For`` (first hop from a trusted proxy) so rate limits are
+    per-client rather than per-proxy.
+    """
     try:
         from flask_limiter import Limiter
         from flask_limiter.util import get_remote_address
     except ImportError:  # pragma: no cover
         log.warning("Flask-Limiter not installed; rate limiting is disabled")
         return None
+
+    trusted_proxies = list(getattr(settings, "trusted_proxies", []) or [])
+
+    def key_func() -> str:
+        """Client IP: direct connection, or first trusted-proxy hop from XFF."""
+        if not trusted_proxies:
+            return get_remote_address()
+        xff = request.headers.get("X-Forwarded-For", "")
+        if xff:
+            hops = [h.strip() for h in xff.split(",")]
+            # Walk from the right (closest to us) to find the first non-trusted hop.
+            for hop in reversed(hops):
+                if hop not in trusted_proxies:
+                    return hop
+        return get_remote_address()
 
     def exempt() -> bool:
         """Static assets and the SSE stream are not counted against the API budget."""
@@ -188,7 +230,7 @@ def _build_limiter(flask_app: Flask) -> Any:
         return path in STREAM_PATHS or not path.startswith("/api/")
 
     return Limiter(
-        key_func=get_remote_address,
+        key_func=key_func,
         app=flask_app,
         default_limits=[LIMIT_DEFAULT],
         default_limits_exempt_when=exempt,
@@ -233,9 +275,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--password", default=os.environ.get("SENTRYPI_INITIAL_PASSWORD"),
                         help="initial admin password (first boot only)")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument(
+        "--production",
+        dest="production",
+        action="store_true",
+        default=None,
+        help="production mode: refuses Werkzeug dev server, requires production WSGI",
+    )
     args = parser.parse_args(argv)
 
     settings = get_settings()
+    production = args.production or settings.production
     app = create_app(
         settings,
         scenario=args.scenario,
@@ -243,7 +293,20 @@ def main(argv: list[str] | None = None) -> int:
         speed=args.speed,
         activate_bridge=args.activate_bridge,
         initial_password=args.password,
+        production=production,
     )
+
+    # Production mode: never start the Werkzeug development server. Operators
+    # must use waitress, gunicorn, or another production WSGI server via the
+    # WSGI application object (``sentrypi.app:create_app``).
+    if production:
+        log.error(
+            "Refusing to start Werkzeug development server in production mode. "
+            "Use a production WSGI server (waitress/gunicorn) with the WSGI "
+            "application object from sentrypi.app:create_app."
+        )
+        return 2
+
     socketio = app.extensions.get("socketio")
     if socketio is not None and os.environ.get("SENTRYPI_USE_SOCKETIO") == "1":
         socketio.run(app, host=args.host, port=args.port, debug=args.debug, allow_unsafe_werkzeug=True)

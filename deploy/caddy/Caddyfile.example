@@ -1,0 +1,73 @@
+# SentryPi reverse proxy — Caddy
+#
+# Terminates TLS for the management interface and proxies to the Flask/Werkzeug
+# application running on 127.0.0.1:5000. The Flask process must never be exposed
+# directly to the LAN; this proxy is the only listener.
+#
+# Copy to /etc/caddy/Caddyfile and adjust the domain/IP and email. On a home
+# network without a public domain, use the LAN IP of the Pi as the site address
+# (Caddy will provision a local-only certificate via its internal CA, or you can
+# supply your own).
+#
+# Run:
+#   sudo caddy run --config /etc/caddy/Caddyfile
+#
+# See docs/deploy/CADDY.md for full deployment instructions.
+
+{
+    email admin@example.com
+    # Default to the staging CA until you are sure; prod rate limits are strict.
+    # acme_ca https://acme-v02.api.letsencrypt.org/directory
+    log {
+        output file /var/log/caddy/access.log {
+            roll_size 10mb
+            roll_keep 5
+        }
+    }
+}
+
+# Management interface — HTTPS only, proxied to the local Flask appliance.
+https://<pi-lan-ip-or-hostname> {
+    # Redirect any plaintext HTTP to HTTPS.
+    redir / https://{host}{uri} 308
+
+    reverse_proxy 127.0.0.1:5000 {
+        # Preserve the real client IP for rate limiting and audit logs.
+        header_up X-Forwarded-For {http.request.remote.host}
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Port {http.request.port}
+        header_up Host {http.request.host}
+
+        # SentryPi is a single-process Flask app; one upstream is enough.
+        transport http {
+            read_timeout   30s
+            write_timeout  30s
+            dial_timeout   10s
+            tls_trusted_ca /etc/caddy/ca.crt   # only if proxying to a local TLS backend
+        }
+
+        # Fail fast if the appliance is down rather than queuing.
+        retry_interval 0
+        max_retries 0
+    }
+
+    # Security headers for all responses.
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()"
+        # SentryPi sets its own CSP; this is a belt-and-braces fallback.
+        Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    }
+
+    # Allow reasonably large JSON bodies (e.g. remediation confirmations).
+    body_limit 1mb
+}
+
+# Optional: expose only the health endpoint on HTTP for load-balancer probes,
+# never on the public interface. Keep this behind a firewall in production.
+http://<pi-lan-ip>:8080 {
+    redir / https://<pi-lan-ip-or-hostname> 308
+}

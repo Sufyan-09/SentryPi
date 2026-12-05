@@ -1,0 +1,22 @@
+# SentryPi Snort 3 classification.config (EXAMPLE).
+#
+# Standard Snort classification definitions. This file is normally provided
+# by the Snort installation; this example documents the mapping SentryPi
+# uses when normalizing Snort alerts.
+#
+# format: config classification: <class>,<description>,<default priority>
+
+config classification: not_suspicious,Not Suspicious Traffic,4
+config classification: unknown,Unknown Traffic,3
+config classification: bad_unknown,Potentially Bad Traffic,2
+config classification: attempted_recon,Attempted Information Leak,3
+config classification: successful_recon,Information Leak,2
+config classification: attempted_dos,Attempted Denial of Service,2
+config classification: successful_dos,Denial of Service,1
+config classification: attempted_admin,Attempted Administrator Privilege Gain,1
+config classification: successful_admin,Successful Administrator Privilege Gain,1
+config classification: attempted_user,Attempted User Privilege Gain,2
+config classification: successful_user,Successful User Privilege Gain,1
+config classification: trojan_activity,Trojan Activity,1
+config classification: malware,Malware Activity,1
+config classification: policy,Policy Violation,3

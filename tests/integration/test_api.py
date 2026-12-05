@@ -50,6 +50,16 @@ def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _session_cookie_from_response(resp) -> str | None:
+    """Extract the sentrypi_session cookie value from a response's Set-Cookie header."""
+    set_cookie = resp.headers.get("Set-Cookie", "")
+    for part in set_cookie.split(";"):
+        part = part.strip()
+        if part.startswith("sentrypi_session="):
+            return part.split("=", 1)[1]
+    return None
+
+
 def login(client, password: str = PASSWORD):
     return client.post(
         "/api/v1/auth/login", json={"username": "admin", "password": password}
@@ -69,16 +79,25 @@ def _alert_payload(events: list[dict]) -> dict:
 
 
 def full_access(client) -> dict[str, str]:
-    """Log in with the seeded password, rotate it, return headers with a fresh token."""
+    """Log in with the seeded password, rotate it, return headers with a fresh token.
+
+    The session token is carried in an HttpOnly cookie; the test client sends it
+    automatically on subsequent requests. We also pass it explicitly in the
+    Authorization header for clarity.
+    """
     resp = login(client)
     assert resp.status_code == 200, resp.get_json()
+    token = _session_cookie_from_response(resp)
+    assert token, "session cookie not set by login"
     changed = client.post(
         "/api/v1/auth/change-password",
         json={"current": PASSWORD, "new": NEW_PASSWORD},
-        headers=_bearer(resp.get_json()["token"]),
+        headers=_bearer(token),
     )
     assert changed.status_code == 200, changed.get_json()
-    return _bearer(changed.get_json()["token"])
+    new_token = _session_cookie_from_response(changed) or changed.get_json().get("token")
+    assert new_token, "no session token after password change"
+    return _bearer(new_token)
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +145,8 @@ class TestAccountLifecycle:
         client, _ctx = api
         resp = login(client)
         assert resp.status_code == 200
-        token = resp.get_json()["token"]
+        token = _session_cookie_from_response(resp)
+        assert token, "session cookie not set"
         assert resp.get_json()["session"]["must_change"] is True
 
         # The one endpoint the seeded account is allowed to use works...
@@ -150,7 +170,9 @@ class TestAccountLifecycle:
         # its stale must_change=true and stays stuck on the password screen.
         assert changed.get_json()["session"]["must_change"] is False
 
-        fresh = client.get("/api/v1/status", headers=_bearer(changed.get_json()["token"]))
+        fresh_token = _session_cookie_from_response(changed)
+        assert fresh_token, "session cookie not set by change-password"
+        fresh = client.get("/api/v1/status", headers=_bearer(fresh_token))
         assert fresh.status_code == 200
 
     def test_a_wrong_password_and_an_unknown_user_share_one_message(self, api):
@@ -194,9 +216,9 @@ class TestAccountLifecycle:
         # The temporary password works, but only for the change flow.
         temp_login = login(client, temporary)
         assert temp_login.status_code == 200
-        blocked = client.get(
-            "/api/v1/status", headers=_bearer(temp_login.get_json()["token"])
-        )
+        temp_token = _session_cookie_from_response(temp_login)
+        assert temp_token, "session cookie not set by temp login"
+        blocked = client.get("/api/v1/status", headers=_bearer(temp_token))
         assert blocked.status_code == 403
 
         # Spent keys are dead, whatever password they once produced.
@@ -555,8 +577,9 @@ class TestSessionLifetime:
 
         refreshed = client.post("/api/v1/auth/refresh", json={}, headers=headers)
         assert refreshed.status_code == 200, refreshed.get_json()
-        token = refreshed.get_json()["token"]
-        assert token and token != headers["Authorization"].split()[1]
+        token = _session_cookie_from_response(refreshed)
+        assert token, "session cookie not set by refresh"
+        assert token != headers["Authorization"].split()[1]
         assert client.get("/api/v1/auth/session", headers=_bearer(token)).status_code == 200
         assert client.get("/api/v1/alerts", headers=_bearer(token)).status_code == 200
 

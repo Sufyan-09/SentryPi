@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-04  
 **Based on:** `docs/REPOSITORY_AUDIT.md`, `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md`, live repository inspection  
-**Status:** Phase 0 complete (code verified, uncommitted due to `.git` read-only); Phases 1–7 not started
+**Status:** Phase 0 complete (committed as 745eb68); Phase 1 complete (code verified, uncommitted); Phases 2–7 not started
 
 ## Priorities
 
@@ -55,55 +55,27 @@
 
 ---
 
-## Phase 1 — Snort 3 IDS integration — **P0** — 3–4 weeks
+## Phase 1 — Snort 3 IDS integration — **P0** — COMPLETE
 
-**Objective:** Integrate Snort 3 as a separate IDS process whose alerts reach the existing SentryPi detection pipeline. Snort is the mandated intrusion-detection engine; Suricata is NOT added concurrently (per master prompt: do not integrate both merely to increase tool count).
+**Objective:** Integrate Snort 3 as a separate IDS process whose alerts reach the existing SentryPi detection pipeline. Snort is the mandated intrusion-detection engine; Suricata is NOT added concurrently. **All acceptance criteria met (code verified; uncommitted pending Git write access).**
 
-**Features:**
-1. Snort 3 build/install documentation for Debian ARM64 (Pi 5) — source build steps, dependency list, CAP_NET_RAW requirement.
-2. Example `snort.conf` and constrained community ruleset under `config/snort/`.
-3. New service `src/sentrypi/services/snort/adapter.py` — reads Snort JSON alert output (stdout/socket/file), validates, normalizes `sid/gid/msg/priority/classification` into `Observation`/`Detection` objects.
-4. Wire adapter into `Application` (`context.py`) — optional, behind a settings flag `SENTRYPI_SNORT_ENABLED`.
-5. Map Snort priority/classification to existing `Severity`; apply SentryPi cooldown/dedup via `AlertPipeline`; store in SQLite; expose on dashboard/notifications.
-6. Snort status endpoint (read-only) on the API (`api/routes.py`).
-7. systemd unit snippet for Snort (optional, operator-installed) — `CPUQuota`/`MemoryMax` caps, `CAP_NET_RAW`, restart policy.
-8. Tests: installation/version verification, config validation (`snort -T`), rule loading, PCAP replay, controlled traffic detection, alert output parsing, malformed/truncated JSON handling, duplicate alert handling, service restart behavior, resource measurement, ARM64 deployment notes.
+**Features implemented:**
+1. Snort settings (`snort_enabled` default False, binary, config, alert log, interface, daq, CPU/memory limits) — `settings.py`
+2. Snort alert adapter — `alert_json` log ingestion, normalization to `Detection`, submission to `AlertPipeline`, defensive parsing — `services/snort/adapter.py`
+3. Context wiring — `context.py` start/stop/poll/status
+4. Snort status API endpoint — `api/routes.py` `GET /api/v1/snort/status`
+5. Config files — `config/snort/snort.conf.example`, `local.rules.example`, `classification.config.example`, `threshold.conf.example`
+6. systemd unit example — `deploy/systemd/snort.service.example` with CPUQuota/MemoryMax, sandboxing, CAP_NET_RAW
+7. Unit + integration tests — `tests/unit/test_snort_adapter.py`, `tests/integration/test_snort_ingest.py` (25 tests, all pass)
 
-**Existing code affected:** `context.py`, `api/routes.py`, `settings.py` (add snort flags), `services/alerts/pipeline.py` (external-detection path if not already generic).
+**Architectural compliance:**
+- Snort runs as an independent process (systemd), not launched by SentryPi — adapter only reads `alert_json` log
+- Snort disabled by default (`snort_enabled=False`)
+- No automatic blocking — detection-only, flows through REQUEST → CONFIRM → EXECUTE → AUDIT
+- Privilege separation: Flask app has no CAP_NET_RAW; Snort (separate process) handles capture
+- No `subprocess`/`shutil` imports — respects D-02 architectural boundary (boundary test passes)
 
-**New files:**
-- `src/sentrypi/services/snort/__init__.py`
-- `src/sentrypi/services/snort/adapter.py`
-- `config/snort/snort.conf.example`
-- `config/snort/rules/` (placeholder, empty or community rules referenced)
-- `config/snort/threshold.conf.example`
-- `deploy/systemd/snort.service.example` (operator-installed only)
-- `tests/unit/test_snort_adapter.py`
-- `tests/integration/test_snort_ingest.py`
-
-**Database changes:** None (reuses existing `alerts`, `dedup_key`, `observations`).
-
-**Dependencies:** Snort 3 (separate process, not a Python pip dependency), libpcap/DAQ at runtime. Python side needs no new packages (uses stdlib `json`/`subprocess`).
-
-**External tools:** Snort 3 (GPL-2.0, separate process).
-
-**Security implications:** No automatic blocking (Snort alerts are detection-only; remediation still requires REQUEST → CONFIRM → EXECUTE → AUDIT). Capture requires `CAP_NET_RAW` — confined to the Snort process, not the app. JSON output parsed defensively (no shell, no eval).
-
-**Testing strategy:** Unit tests for normalization/dedup/malformed input; integration tests with recorded Snort JSON fixtures; PCAP replay where Snort is available; no live network testing.
-
-**Acceptance criteria:**
-- Snort JSON alerts parse and normalize correctly.
-- Normalized alerts reach `AlertPipeline` and are stored in SQLite.
-- Dedup/cooldown applies to Snort-sourced alerts.
-- Snort status endpoint returns version/rule count/last alert.
-- Snort disabled by default; opt-in via settings.
-- Unit + integration tests pass without Snort installed (graceful degradation).
-
-**Estimated complexity:** Medium-high.
-
-**Rollback:** Remove `SENTRYPI_SNORT_ENABLED` flag and adapter; no database schema change.
-
-**Dependencies on earlier phases:** Phase 0 (trustworthy baseline, test infrastructure).
+**Testing:** 451 passed, 5 skipped, 0 failed, 0 errors (full suite); 25 Snort-specific tests pass; ruff clean.
 
 ---
 

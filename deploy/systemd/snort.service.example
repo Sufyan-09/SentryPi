@@ -1,0 +1,62 @@
+# SentryPi Snort 3 systemd unit (EXAMPLE).
+#
+# Install as /etc/systemd/system/snort.service (operator-installed only).
+# Snort is NOT enabled by default; this unit is a reference for operators.
+#
+# Snort runs as an unprivileged user with AF_PACKET capture via libpcap,
+# which requires CAP_NET_RAW. The Flask application (sentrypi.service) does
+# NOT have CAP_NET_RAW — privileged packet capture is isolated to Snort.
+#
+# CPU and memory limits protect the Raspberry Pi 5. Tune snort_cpu_quota and
+# snort_memory_max in /etc/sentrypi.env.
+
+[Unit]
+Description=Snort 3 IDS (optional, SentryPi integration)
+Documentation=file:///opt/sentrypi/docs/snort-integration.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/sentrypi.env
+ExecStartPre=/usr/bin/install -d -o snort -g snort -m 0750 /var/log/snort /run/snort
+ExecStart=/usr/local/bin/snort \
+    -c /etc/snort/snort.conf \
+    -A alert_json \
+    -l /var/log/snort \
+    -i br0 \
+    --daq afpacket \
+    --daq-dir /usr/local/lib/daq_s3/lib/daq \
+    --create-pidfile
+# Snort drops privileges after binding the interface; start as root for CAP_NET_RAW,
+# then Snort itself drops to the snort user via its internal -u/--perfmon logic.
+# Operators may instead add a dedicated snort user and use systemd User=snort
+# with AmbientCapabilities=CAP_NET_RAW if their Snort build supports it.
+User=root
+Group=root
+# Resource limits for Raspberry Pi 5 (override via /etc/sentrypi.env):
+CPUQuota=${SENTRYPI_SNORT_CPU_QUOTA:-50%}
+MemoryMax=${SENTRYPI_SNORT_MEMORY_MAX:-512M}
+# Sandboxing
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+ReadWritePaths=/var/log/snort /run/snort /etc/snort
+RuntimeDirectory=snort
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

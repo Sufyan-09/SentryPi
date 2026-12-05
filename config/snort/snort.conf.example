@@ -1,0 +1,65 @@
+# SentryPi Snort 3 configuration (EXAMPLE).
+#
+# Copy to config/snort/snort.conf and review before enabling Snort.
+# Snort is NOT enabled by default; set SENTRYPI_SNORT_ENABLED=1 to activate.
+
+# --- Network variables ---
+ipvar HOME_NET any
+ipvar EXTERNAL_NET any
+
+# --- Paths (adjust for your installation) ---
+var RULE_PATH /etc/snort/rules
+var SO_RULE_PATH /etc/snort/so_rules
+var PREPROC_RULE_PATH /etc/snort/preproc_rules
+var WHITE_LIST_PATH /etc/snort/rules/iplist/default.white
+var BLACK_LIST_PATH /etc/snort/rules/iplist/default.black
+
+# --- Output: alert_json to stdout (SentryPi tails the alert log file) ---
+output alert_json: alert_json.txt
+
+# --- Decoder / inspector configuration ---
+config daq_dir: /usr/local/lib/daq_s3/lib/daq
+config daq: afpacket
+config daq_mode: read-file
+config daq_var: buffer_size_mb=256
+config event_queue: max_queue 8, log 3, events 1000
+
+# --- Parsers / decoders ---
+config disable_decode_alerts
+config disable_tcpopt_experimental_alerts
+config disable_tcpopt_experimental_ips
+config disable_ipopt_alerts
+config disable_ipopt_ips
+config disable_ttcp_alerts
+config disable_ttcp_ips
+config disable_smtp_decode_alerts
+
+# --- Detection ---
+config detection: pcre-match-limit 3500, pcre-match-limit-recursion 3500
+config detection: sort-filter-every-n-rules 16384
+config detection: profile-rules
+config detection: profile-preprocs
+
+# --- Performance (tune for Raspberry Pi 5) ---
+# max_pkt_len: max packet length to inspect. 1518 = standard Ethernet MTU.
+config max_pkt_len: 1518
+# thread_count: worker threads. Pi 5 has 4 ARM Cortex-A76 cores.
+config thread_count: 2
+# Track TCP stream state (needed for stream-based rules).
+config stream_global: track_tcp yes
+config stream_global: track_udp yes
+config stream_global: track_icmp no
+
+# --- Reputation / thresholds ---
+include $RULE_PATH/classification.config
+include $RULE_PATH/reference.config
+include $RULE_PATH/generated.conf
+include $RULE_PATH/snort3-community.rules
+include $RULE_PATH/local.rules
+
+# --- Preprocessors (optional, enable as needed) ---
+# preprocessor stream5_global: max_nodes 262144, track_tcp yes, track_udp yes
+
+# --- AppID (optional) ---
+# config appid: app_stats_period 0, app_stats_dir /var/log/snort/appid
+# include $RULE_PATH/appid.rules

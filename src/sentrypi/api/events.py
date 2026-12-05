@@ -28,7 +28,8 @@ from typing import Any
 
 from flask import Blueprint, Response, jsonify, request, stream_with_context
 
-from sentrypi.api.auth import AuthError, AuthService, Session, bearer_token
+from sentrypi.api.auth import DEFAULT_USERNAME, AuthError, AuthService, Session, bearer_token
+from sentrypi.api.routes import SESSION_COOKIE_NAME, SSE_TICKET_PARAM
 
 log = logging.getLogger(__name__)
 
@@ -44,16 +45,53 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
     bp = Blueprint("sentrypi_events", __name__)
 
     def authenticated_session():
-        """Resolve the caller, or raise AuthError. Query token for EventSource.
+        """Resolve the caller, or raise AuthError.
 
-        ``EventSource`` cannot set an Authorization header, so the stream accepts
-        ``?token=`` as well. Both routes used to be fully public, which leaked
-        rule ids, MITRE techniques and device addresses to anyone on the LAN and
-        bypassed the Layman filter (T-UI-02).
+        Accepts authentication via:
+        - Authorization: Bearer <jwt> header
+        - sentrypi_session HttpOnly cookie
+        - ?sse_ticket= query parameter (short-lived, single-use SSE ticket)
+
+        ``?token=`` is accepted for backward compatibility but deprecated in
+        favor of ?sse_ticket=.
         """
         if auth is None:  # pragma: no cover - only when a caller forgets the service
             raise AuthError("Authentication is unavailable", status=503)
-        token = bearer_token(request.headers.get("Authorization")) or request.args.get("token")
+        # SSE ticket takes precedence when present.
+        ticket = request.args.get(SSE_TICKET_PARAM) if hasattr(request, "args") else None
+        if ticket:
+            session_id = auth.consume_sse_ticket(ticket)
+            if session_id is None:
+                raise AuthError("Invalid or expired SSE ticket", code="sse_ticket_invalid")
+            # Re-authenticate via session to get a fresh Session object.
+            # consume_sse_ticket bound the ticket to a session_id; we need to
+            # reconstruct the session. We look up the session directly.
+            row = auth.sessions.get(session_id) if auth.sessions else None
+            if row is None or row.get("revoked"):
+                raise AuthError("Session unknown or revoked", code="session_unknown")
+            user = auth.users.get(row["user_id"]) if auth.users else None
+            if user is None:
+                raise AuthError("Unknown user", code="user_unknown")
+            session = Session(
+                session_id=row["session_id"],
+                user_id=row["user_id"],
+                username=user.get("username", DEFAULT_USERNAME),
+                must_change=bool(user.get("must_change")),
+                totp_enabled=bool(user.get("totp_enabled")),
+                mode=auth._mode_for(row["user_id"]),
+            )
+            if session.must_change:
+                raise AuthError(
+                    "Password change required before any other action",
+                    status=403,
+                    code="password_change_required",
+                )
+            return session
+        token = (
+            bearer_token(request.headers.get("Authorization"))
+            or request.cookies.get(SESSION_COOKIE_NAME)
+            or request.args.get("token")
+        )
         session = auth.authenticate(token)
         if session.must_change:
             raise AuthError(

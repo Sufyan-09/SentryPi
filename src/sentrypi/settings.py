@@ -7,6 +7,7 @@ Pydantic. The app refuses to start on invalid configuration with a clear message
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 from pathlib import Path
@@ -81,6 +82,102 @@ class Settings(BaseSettings):
     # Not part of the appliance config: overridden by tests.
     hal_profile: str | None = None
 
+    # --- Snort 3 optional IDS integration (M34 / FR-11) ---
+    # Snort runs as an independent, optionally-enabled process. SentryPi never
+    # requires Snort to function; when disabled the adapter is a no-op.
+    snort_enabled: bool = False
+    snort_binary: str = "snort"
+    snort_config: str = "/etc/snort/snort.conf"
+    snort_rules_dir: str = "/etc/snort/rules"
+    snort_alert_log: str = "/var/log/snort/alert_json.txt"
+    snort_interface: str | None = None        # e.g. "br0"; None = use config file
+    snort_daq: str = "afpacket"
+    snort_daq_dir: str | None = None          # e.g. "/usr/local/lib/daq_s3/lib/daq"
+    snort_cpu_quota: str = "50%"              # systemd CPUQuota for Pi 5
+    snort_memory_max: str = "512M"            # systemd MemoryMax for Pi 5
+
+    # --- Zeek protocol-level network visibility (optional sidecar) ---
+    # Zeek writes JSON logs (conn.log, dns.log, http.log, ssl.log, files.log) when
+    # LogAsJSON::use_json = T is set in zeek/local.zeek. SentryPi tails these files
+    # and normalizes them into the alert pipeline. Disabled by default.
+    zeek_enabled: bool = False
+    zeek_log_dir: str = "/opt/zeek/logs/current"   # default Zeek install log dir
+    zeek_log_files: list[str] = dataclasses.field(
+        default_factory=lambda: ["conn.log", "dns.log", "http.log", "ssl.log", "files.log"]
+    )
+    zeek_poll_interval_s: float = 5.0
+
+    # --- Threat intelligence connectors (optional, opt-in) ---
+    # Each connector is disabled by default. When enabled, SentryPi sends
+    # observables (public IPs, domains) to the external service. Private/LAN
+    # addresses are never sent (NFR-02).
+    crowdsec_enabled: bool = False
+    crowdsec_api_url: str = "https://api.crowdsec.net/v1"
+    crowdsec_api_key: str = ""
+
+    otx_enabled: bool = False
+    otx_api_key: str = ""                          # AlienVault OTX API key
+    otx_api_url: str = "https://otx.alienvault.com/api/v1"
+
+    abuseipdb_enabled: bool = False
+    abuseipdb_api_key: str = ""                    # AbuseIPDB API key
+    abuseipdb_api_url: str = "https://api.abuseipdb.com/api/v2"
+
+    # --- DNS security sidecar (optional) ---
+    # Pi-hole or AdGuard Home query log ingestion. Only one should be enabled.
+    dns_security_enabled: bool = False
+    dns_security_provider: Literal["pihole", "adguard"] | None = None
+    dns_security_log_path: str = "/var/log/pihole.log"   # or AdGuard query log
+
+    # --- Operational monitoring (optional sidecar) ---
+    # Netdata or Uptime Kuma for host/service health. These are external services;
+    # SentryPi only scrapes their status endpoints.
+    monitoring_enabled: bool = False
+    monitoring_provider: Literal["netdata", "uptime_kuma"] | None = None
+    monitoring_api_url: str = "http://localhost:19999"   # Netdata default
+    monitoring_api_key: str = ""
+
+    # --- Production / security hardening (Phase 2) ---
+
+    # Run in production mode: refuses the Werkzeug development server and
+    # enforces stricter defaults. Set SENTRYPI_ENV=prod (already required to
+    # set a real secret_key) plus this flag to opt into production serving.
+    production: bool = False
+
+    # Session cookie settings. When True, the session JWT is carried in an
+    # HttpOnly cookie instead of (or in addition to) the Authorization header,
+    # preventing JavaScript access and reducing XSS token-theft impact.
+    session_cookie_name: str = "sentrypi_session"
+    session_cookie_secure: bool = False        # True behind HTTPS (set via SENTRYPI_SESSION_COOKIE_SECURE=1)
+    session_cookie_samesite: str = "lax"       # "lax" | "strict" | "none"
+    session_cookie_path: str = "/"
+    session_cookie_domain: str | None = None
+
+    # CSRF protection for cookie-authenticated state-changing requests.
+    csrf_enabled: bool = False                 # enabled automatically when session cookies are used
+    csrf_token_name: str = "sentrypi_csrf"
+    csrf_header_name: str = "X-CSRF-Token"
+    csrf_secret_key: str = ""                  # derived from secret_key if empty
+
+    # SSE ticket authentication. Instead of sending the long-lived JWT in the
+    # SSE query string (?token=...), the browser obtains a short-lived,
+    # single-use ticket from /api/v1/auth/sse-ticket and sends it as
+    # ?sse_ticket=. Tickets bind to the session and expire quickly.
+    sse_ticket_enabled: bool = False           # opt-in; when True, ?token= is deprecated for SSE
+    sse_ticket_ttl_s: int = 300                # tickets expire after 5 minutes
+    sse_ticket_max_uses: int = 1               # single-use by default
+
+    # Trusted proxies for rate limiting and forwarded headers. When the app runs
+    # behind Caddy/nginx, X-Forwarded-For from these IPs is trusted for the
+    # client IP. Empty = trust no proxies (use direct connection only).
+    trusted_proxies: list[str] = dataclasses.field(default_factory=list)
+
+    # TOTP encryption at rest. When set, TOTP secrets are encrypted with
+    # Fernet (authenticated encryption) before storage. The key must be a
+    # URL-safe base64-encoded 32-byte value (Fernet format). Generate with
+    # ``python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"``.
+    totp_encryption_key: str = ""
+
     @field_validator("log_level")
     @classmethod
     def _upper(cls, v: str) -> str:
@@ -100,6 +197,28 @@ class Settings(BaseSettings):
             raise ValueError("require 0 <= disk_warn_pct < disk_prune_pct <= 100")
         if self.env == "prod" and self.secret_key.startswith("change-me"):
             raise ValueError("SENTRYPI_SECRET_KEY must be set to a real value when env=prod")
+
+        # Production-mode validations
+        if self.production:
+            if not self.session_cookie_secure:
+                raise ValueError(
+                    "SENTRYPI_SESSION_COOKIE_SECURE must be 1 in production mode "
+                    "(cookies must be Secure over HTTPS)"
+                )
+            if self.session_cookie_samesite not in {"lax", "strict", "none"}:
+                raise ValueError(
+                    f"SENTRYPI_SESSION_COOKIE_SAMESITE must be 'lax', 'strict' or 'none', "
+                    f"got {self.session_cookie_samesite!r}"
+                )
+            if self.csrf_enabled and not self.csrf_secret_key:
+                raise ValueError(
+                    "SENTRYPI_CSRF_SECRET_KEY must be set when CSRF is enabled"
+                )
+
+        # CSRF secret derivation
+        if self.csrf_enabled and not self.csrf_secret_key:
+            object.__setattr__(self, "csrf_secret_key", self.secret_key)
+
         return self
 
     def ensure_dirs(self) -> None:

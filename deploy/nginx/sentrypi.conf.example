@@ -1,0 +1,69 @@
+# SentryPi reverse proxy — nginx
+#
+# Terminates TLS for the management interface and proxies to the Flask/Werkzeug
+# application running on 127.0.0.1:5000. The Flask process must never be exposed
+# directly to the LAN; this proxy is the only listener.
+#
+# Copy to /etc/nginx/conf.d/sentrypi.conf and adjust the domain/IP and certificate
+# paths. Test with: nginx -t
+#
+# See docs/deploy/CADDY.md (or NGINX.md) for full deployment instructions.
+
+# Management interface — HTTPS only, proxied to the local Flask appliance.
+server {
+    listen 443 ssl http2;
+    server_name <pi-lan-ip-or-hostname>;
+
+    ssl_certificate     /etc/letsencrypt/live/<host>/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/<host>/privkey.pem;
+
+    # Strong TLS settings.
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_tickets off;
+
+    # HSTS.
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 30s;
+        proxy_send_timeout 30s;
+        proxy_next_upstream off;
+
+        # Allow reasonably large JSON bodies.
+        client_max_body_size 1m;
+    }
+
+    # Health endpoint available on HTTPS only.
+    location = /api/v1/health {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# Plaintext HTTP listener on a separate internal port — for load-balancer probes
+# only, never exposed to the LAN. Redirects to HTTPS.
+server {
+    listen 8080;
+    server_name <pi-lan-ip-or-hostname>;
+    return 308 https://$host$request_uri;
+}
