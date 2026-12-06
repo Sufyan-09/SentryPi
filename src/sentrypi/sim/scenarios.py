@@ -208,7 +208,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "living-room-tv",
                             "vendor": "Samsung Electronics",
                             "device_class": "tv",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "services": ["_airplay._tcp"],
                             "phases": [{"bytes_out": 40000, "bytes_in": 2_500_000, "dns_queries": 1}],
                         },
@@ -219,7 +219,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "hallway-bulb",
                             "vendor": "Espressif Inc.",
                             "device_class": "iot",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "services": ["_hap._tcp"],
                             "phases": [
                                 {"bytes_out": 900, "bytes_in": 1200, "dns_queries": 0.5, "ports": [8883]}
@@ -232,7 +232,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "study-laptop",
                             "vendor": "Apple, Inc.",
                             "device_class": "computer",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "phases": [
                                 {"bytes_out": 800_000, "bytes_in": 3_000_000, "dns_queries": 6,
                                  "connections": 12}
@@ -244,8 +244,9 @@ def builtin_scenarios() -> dict[str, Scenario]:
             Scenario.from_dict(
                 {
                     "name": "bulb_exfil",
-                    "description": "The hallway bulb starts uploading 900 MB an hour (SR-01).",
+                    "description": "The hallway bulb starts uploading 900 MB an hour (SR-01, SR-17).",
                     "duration_s": 5400,
+                    "clock_offset_s": 3600,  # start at 1 AM so SR-17 (overnight bulk) can fire
                     "devices": [
                         {
                             "key": "tv",
@@ -254,8 +255,8 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "living-room-tv",
                             "vendor": "Samsung Electronics",
                             "device_class": "tv",
-                            "known": True,
-                            "phases": [{"bytes_out": 40000, "bytes_in": 2_500_000}],
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
+                            "phases": [{"bytes_out": 200_000_000, "bytes_in": 2_500_000}],
                         },
                         {
                             "key": "bulb",
@@ -264,7 +265,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "hallway-bulb",
                             "vendor": "Espressif Inc.",
                             "device_class": "iot",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "phases": [
                                 {"at_s": 0, "label": "normal", "bytes_out": 900, "dns_queries": 0.5},
                                 {"at_s": 300, "label": "exfil", "bytes_out": 16_000_000,
@@ -290,7 +291,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "front-door-camera",
                             "vendor": "TP-LINK TECHNOLOGIES",
                             "device_class": "camera",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "services": ["_rtsp._tcp"],
                             "phases": [
                                 {"at_s": 0, "bytes_out": 5_000, "ports": [554, 443]},
@@ -315,7 +316,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "backup-nas",
                             "vendor": "Synology Incorporated",
                             "device_class": "nas",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "phases": [
                                 {"at_s": 0, "bytes_out": 200_000, "dns_queries": 3},
                                 {"at_s": 180, "label": "tunnel", "dns_queries": 120,
@@ -338,7 +339,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "study-laptop",
                             "vendor": "Apple, Inc.",
                             "device_class": "computer",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "phases": [
                                 {"at_s": 0, "bytes_out": 300_000, "distinct_contacts": 4},
                                 {"at_s": 240, "label": "fanout", "bytes_out": 400_000,
@@ -390,7 +391,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "home-router",
                             "vendor": "Netgear",
                             "device_class": "router",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "phases": [{"bytes_out": 10_000, "bytes_in": 10_000}],
                         }
                     ],
@@ -409,7 +410,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
                             "hostname": "insulin-pump",
                             "vendor": None,
                             "device_class": "medical",
-                            "known": True,
+                            "known": False,  # not VERIFIED so device_new can fire SR-05/SR-21
                             "services": ["_http._tcp"],
                             "phases": [{"bytes_out": 400, "bytes_in": 600, "ports": [443]}],
                         }

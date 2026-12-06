@@ -23,16 +23,18 @@ The NmapAdapter accepts a scanner callable from its caller, keeping the
 services layer free of HAL concrete-driver imports.
 """
 
-from __future__ import annotations
-
 import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
-from sentrypi.services.discovery.registry import FragileClassifier
+from sentrypi.core.models import Device
+from sentrypi.core.models import DeviceClass
+from sentrypi.core.models import Observation
+from sentrypi.core.models import Severity
+from sentrypi.core.models import TrustState
 
-from sentrypi.core.models import Device, DeviceClass, Observation, Severity, TrustState
+from sentrypi.services.discovery.registry import FragileClassifier  # noqa: F401
 
 
 class NmapConsentStatus(Enum):
