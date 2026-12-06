@@ -23,9 +23,9 @@ Deduplication and cooldown are handled by the existing AlertPipeline.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -228,13 +228,21 @@ class ZeekAdapter:
     def _normalize(self, raw: dict[str, Any], log_file: str) -> Detection | None:
         """Convert one Zeek JSON log record into a Detection.
 
-        Returns None when the record lacks meaningful fields.
+        Returns None when the alert lacks the minimum fields needed to be
+        meaningful (no rule/SID and no message).
         """
         # Determine the source IP and destination IP from the record.
         src_ip = raw.get("src_ip") or raw.get("orig_h") or raw.get("client")
         dst_ip = raw.get("dst_ip") or raw.get("resp_h") or raw.get("server")
-        src_port = raw.get("src_port") or raw.get("orig_p")
-        dst_port = raw.get("dst_port") or raw.get("resp_p")
+
+        # Skip traffic where both endpoints are private/LAN — internal-only
+        # traffic is not a security signal (consistent with DNS security NFR-02).
+        if src_ip and dst_ip:
+            try:
+                if ipaddress.ip_address(src_ip).is_private and ipaddress.ip_address(dst_ip).is_private:
+                    return None
+            except ValueError:
+                pass
         proto = raw.get("proto") or raw.get("transport_proto") or ""
 
         # Map Zeek timestamp (ISO 8601 or epoch) to epoch seconds.
@@ -247,6 +255,10 @@ class ZeekAdapter:
             "log_file": log_file,
             "proto": proto,
         }
+        if src_ip:
+            evidence["src_ip"] = src_ip
+        if dst_ip:
+            evidence["dst_ip"] = dst_ip
         # Copy known Zeek fields that are safe to store.
         for key in (
             "uid", "conn_state", "missed_bytes", "orig_bytes", "resp_bytes",

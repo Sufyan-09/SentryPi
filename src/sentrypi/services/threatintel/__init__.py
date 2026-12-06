@@ -22,16 +22,12 @@ blocks alert processing.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
 import requests
-
-from sentrypi.core.ids import new_id
-from sentrypi.core.models import Alert, Detection, Severity
 
 log = logging.getLogger(__name__)
 

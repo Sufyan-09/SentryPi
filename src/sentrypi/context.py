@@ -43,14 +43,18 @@ from sentrypi.services.anomaly.service import AnomalyService
 from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, OuiDb
+from sentrypi.services.dns_security.adapter import DnsSecurityAdapter
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.health.monitor import HealthMonitor
 from sentrypi.services.llm.worker import LlmWorker, build_backend
+from sentrypi.services.monitoring.adapter import MonitoringAdapter
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
+from sentrypi.services.threatintel import ThreatIntelManager
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
+from sentrypi.services.zeek.adapter import ZeekAdapter
 from sentrypi.settings import Settings, get_settings
 from sentrypi.storage.cache import build_cache
 from sentrypi.storage.db import Database
@@ -212,6 +216,18 @@ class Application:
         # --- optional Snort IDS -----------------------------------------
         self.snort = SnortAdapter(settings, pipeline=self.pipeline, devices=self.devices)
 
+        # --- optional Zeek protocol visibility ---------------------------
+        self.zeek = ZeekAdapter(settings, pipeline=self.pipeline, devices=self.devices)
+
+        # --- optional threat intelligence --------------------------------
+        self.threat_intel = ThreatIntelManager(settings, pipeline=self.pipeline)
+
+        # --- optional DNS security visibility ----------------------------
+        self.dns_security = DnsSecurityAdapter(settings, pipeline=self.pipeline)
+
+        # --- optional monitoring -----------------------------------------
+        self.monitoring = MonitoringAdapter(settings, pipeline=self.pipeline)
+
         # --- operations -------------------------------------------------
         self.feeds = BlocklistManager(
             data_dir=settings.data_dir / "feeds",
@@ -316,6 +332,9 @@ class Application:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
         self.snort.start()
+        self.zeek.start()
+        self.dns_security.start()
+        self.monitoring.start()
         self._booted = True
 
     def _seed_known_devices(self) -> None:
@@ -355,6 +374,9 @@ class Application:
         self.hal.packet_source.stop()
         self.llm.stop()
         self.snort.stop()
+        self.zeek.stop()
+        self.dns_security.stop()
+        self.monitoring.stop()
         stop_notifier = getattr(self.notifier, "stop", None)
         if callable(stop_notifier):
             stop_notifier()
@@ -417,6 +439,19 @@ class Application:
         # pipeline as rule and anomaly detections.
         snort_submitted = self.snort.poll(now=now)
         report.detections += snort_submitted
+
+        # 3c. Zeek IDS (optional) — protocol-level detection, flows through the same
+        # pipeline as rule and anomaly detections.
+        zeek_submitted = self.zeek.poll(now=now)
+        report.detections += zeek_submitted
+
+        # 3d. DNS security (optional) — DNS query observation, flows through same pipeline.
+        dns_submitted = self.dns_security.poll(now=now)
+        report.detections += dns_submitted
+
+        # 3e. Monitoring (optional) — host/service health metrics, flows through pipeline.
+        mon_submitted = self.monitoring.poll(now=now)
+        report.detections += mon_submitted
 
         # 4. metrics + anomaly
         self._train_and_score(now, report)
@@ -582,6 +617,9 @@ class Application:
             "counts": self.db.table_counts(),
             "audit": self.remediation.verify_audit(),
             "snort": self.snort.status(),
+            "zeek": self.zeek.status(),
+            "dns_security": self.dns_security.status(),
+            "monitoring": self.monitoring.status(),
         }
 
 

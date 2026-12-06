@@ -72,47 +72,46 @@ SQLite + dashboard + notifications
 
 | Tool | License | Purpose | Existing? | Pi 5 suitability | ARM64/Debian? | Resources | Adds services? | Integrates? | Risks | Verdict |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Nmap | NPSL | Active port/OS scanning | `NmapScanner` wrapper exists (`hal/real/drivers.py:542`) | Yes | ARM64 packages available | Low (scan-time only) | No | Via `DiscoveryService` fragile guard | NPSL not OSI-approved; active scanning risk | **HIGH PRIORITY** (guard already present; enable with consent) |
-| arp-scan | GPL-3.0 | Layer-2 host discovery | No | Yes | ARM64 packages available | Very low | No | Via discovery registry | Requires raw sockets / capability | **OPTIONAL** |
-| Existing discovery | — | Passive frame observation + mDNS/SSDP | `services/discovery/registry.py` | Yes | Native | Low | No | Native | None | **COMPLETE** |
+| **Nmap** | NPSL | Active port/OS scanning | No (stub via EveTailer) | Yes | ARM64 packages available | Moderate (scan-time only) | No | Via `DiscoveryService` fragile guard | NPSL not OSI-approved; active scanning risk | **HIGH PRIORITY** (guard already present; enable with consent) |
+| **arp-scan** | GPL-3.0 | Layer-2 host discovery | No | Yes | ARM64 packages available | Very low | No | Via discovery registry | Requires raw sockets / capability | **EVALUATED DECLINED** — no meaningful benefit beyond Scapy discovery; privilege conflict (Flask app runs as unprivileged sentrypi; arp-scan requires CAP_NET_RAW); duplicate data from existing AF_PACKET capture; security risk from privilege elevation |
 
 ### Threat intelligence / reputation
 
 | Tool | License | Purpose | Existing? | Pi 5 suitability | ARM64/Debian? | Resources | Adds services? | Integrates? | Risks | Verdict |
 |---|---|---|---|---|---|---|---|---|---|---|
-| CrowdSec | MIT | IP reputation + local scenarios | No | Yes (ARM64 packages) | Debian packages | Low-moderate | Yes (local API) | Via feeds/remediation enrichment | Egress to CrowdSec API; consent needed | **OPTIONAL** |
-| AlienVault OTX | Apache-2.0 (SDK) | Threat-indicator enrichment | No | Yes (Python SDK) | PyPI | Low | No | Via feeds manager | API quota; external queries | **OPTIONAL** |
-| AbuseIPDB | Commercial API | IP reputation lookup | No | Yes (HTTP API) | N/A | Low | No | Via feeds manager | API key; external queries; consent | **OPTIONAL** |
+| **CrowdSec** | MIT | IP reputation + local scenarios | No | Yes (ARM64 packages) | Debian packages | Low-moderate | Yes (local API) | Via feeds/remediation enrichment | Egress to CrowdSec API; consent needed | **OPTIONAL** |
+| **AlienVault OTX** | Apache-2.0 (SDK) | Threat-indicator enrichment | No | Yes (Python SDK) | PyPI | Low | No | Via feeds manager | API quota; external queries | **OPTIONAL** |
+| **AbuseIPDB** | Commercial API | IP reputation lookup | No | Yes (HTTP API) | N/A | Low | No | Via feeds manager | API key; external queries; consent | **OPTIONAL** |
 
 ### DNS security
 
 | Tool | License | Purpose | Existing? | Pi 5 suitability | ARM64/Debian? | Resources | Adds services? | Integrates? | Risks | Verdict |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Pi-hole | EUPL-1.2 (core) / FTL separate | DNS sinkholing + visibility | No | Yes | ARM64 packages | Low-moderate | Yes (DNS server) | Via DNS logs / blocklist import | License mixing (EUPL + GPL FTL); double DNS | **OPTIONAL** |
-| AdGuard Home | GPL-3.0 | DNS filtering + blocking | No | Yes | ARM64 binary | Low-moderate | Yes (DNS server) | Via DNS logs | GPL-3.0; double DNS | **OPTIONAL** |
+| **Pi-hole** | EUPL-1.2 (core) / FTL separate | DNS sinkholing + visibility | No | Yes | ARM64 packages | Low-moderate | Yes (DNS server) | Via DNS logs / blocklist import | License mixing (EUPL + GPL FTL); double DNS | **OPTIONAL** |
+| **AdGuard Home** | GPL-3.0 | DNS filtering + blocking | No | Yes | ARM64 binary | Low-moderate | Yes (DNS server) | Via DNS logs | GPL-3.0; double DNS | **OPTIONAL** |
 
 ### Vulnerability visibility
 
 | Tool | License | Purpose | Existing? | Pi 5 suitability | ARM64/Debian? | Resources | Adds services? | Integrates? | Risks | Verdict |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Existing scanner | — | NVD CVE lookup by IP; Shodan opt-in | `services/vulnscan/scanner.py` | Yes | Native | Low | No | Native | NVD rate limits; Shodan off by default | **PARTIAL** |
-| Trivy | Apache-2.0 | Container / filesystem vuln scanning | No | ARM64 binary | Yes | Moderate | No | Via vulnscan service | Only relevant if containerized | **NOT RECOMMENDED** (no container footprint) |
+| **Existing scanner** | — | NVD CVE lookup by IP; Shodan opt-in | `services/vulnscan/scanner.py` | Yes | Native | Low | No | Native | NVD rate limits; Shadan off by default | **PARTIAL** |
+| **Trivy** | Apache-2.0 | Container / filesystem vuln scanning | No | ARM64 binary | Yes | Moderate | No | Via vulnscan service | Only relevant if containerized | **NOT RECOMMENDED** (no container footprint) |
 
 ### Advanced integrations
 
 | Tool | License | Purpose | Pi 5 suitability | ARM64/Debian? | Resources | Adds services? | Integrates? | Risks | Verdict |
 |---|---|---|---|---|---|---|---|---|---|
-| Wazuh | GPL-2.0 | HIDS / FIM / log analysis | Manager too heavy; agent possible | Packages available | Moderate-high | Yes | Via alerts pipeline | AGPL-adjacent complexity | **FUTURE** |
-| MISP | AGPL-3.0 | CTI sharing / IOC import | Server-side only | Yes | Heavy | Yes | Via feeds | AGPL; operational overhead | **FUTURE** |
-| OpenCTI | Apache-2.0 (Community) | CTI knowledge graph | Too heavy for Pi | Yes | Heavy | Yes | Via feeds | Enterprise split | **FUTURE** |
-| Malcolm | Apache-2.0 | Full NSM stack | x86-designed; too heavy | Docker-focused | Very heavy | Yes | Replaces capture | Not Pi-suitable | **NOT RECOMMENDED** |
-| Arkime | Apache-2.0 | PCAP indexing / forensics | Too heavy for Pi | Yes | Very heavy | Yes | Via capture | Storage/CPU | **NOT RECOMMENDED** |
-| RITA | GPL-3.0 | Beacon analysis | x86-first; heavy | Yes | Heavy | Yes | Via capture | Not Pi-default | **FUTURE** |
-| Greenbone / OpenVAS | GPL-2.0 | Full vuln management | Too heavy for Pi | Yes | Very heavy | Yes | Via vulnscan | Not Pi-default | **NOT RECOMMENDED** |
-| ntopng | GPL-3.0 | Traffic telemetry | Overlaps capture | Yes | Moderate-heavy | Yes | Via capture | Duplicates aggregator | **OPTIONAL** |
-| Netdata | GPL-3.0 | Host telemetry | Possible | Yes | Low-moderate | Yes | Via health | Another agent | **OPTIONAL** |
-| Uptime Kuma | MIT | Availability monitoring | External monitor | N/A | Low | Yes | Via notify | Not core detection | **P3** |
-| fail2ban | GPL-2.0 | Host brute-force protection | Only if SSH exposed | Yes | Low | Yes | Via remediation | Narrow scope | **P3** |
+| **Wazuh** | GPL-2.0 | HIDS / FIM / log analysis | Manager too heavy; agent possible | Packages available | Moderate-high | Yes | Via alerts pipeline | AGPL-adjacent complexity | **FUTURE** |
+| **MISP** | AGPL-3.0 | CTI sharing / IOC import | Server-side only | Yes | Heavy | Yes | Via feeds | AGPL; operational overhead | **FUTURE** |
+| **OpenCTI** | Apache-2.0 (Community) | CTI knowledge graph | Too heavy for Pi | Yes | Heavy | Yes | Via feeds | Enterprise split | **FUTURE** |
+| **Malcolm** | Apache-2.0 | Full NSM stack | x86-designed; too heavy | Docker-focused | Very heavy | Yes | Replaces capture | Not Pi-suitable | **NOT RECOMMENDED** |
+| **Arkime** | Apache-2.0 | PCAP indexing / forensics | Too heavy for Pi | Yes | Very heavy | Yes | Via capture | Storage/CPU | **NOT RECOMMENDED** |
+| **RITA** | GPL-3.0 | Beacon analysis | x86-first; heavy | Yes | Heavy | Yes | Via capture | Not Pi-default | **FUTURE** |
+| **Greenbone / OpenVAS** | GPL-2.0 | Full vuln management | Too heavy for Pi | Yes | Very heavy | Yes | Via vulnscan | Not Pi-default | **NOT RECOMMENDED** |
+| **ntopng** | GPL-3.0 | Traffic telemetry | Overlaps capture | Yes | Moderate-heavy | Yes | Via capture | Duplicates aggregator | **OPTIONAL** |
+| **Netdata** | GPL-3.0 | Host telemetry | Possible | Yes | Low-moderate | Yes | Via health | Another agent | **OPTIONAL** |
+| **Uptime Kuma** | MIT | Availability monitoring | External monitor | N/A | Low | Yes | Via notify | Not core detection | **P3** |
+| **fail2ban** | GPL-2.0 | Host brute-force protection | Only if SSH exposed | Yes | Low | Yes | Via remediation | Narrow scope | **P3** |
 
 ---
 
@@ -120,12 +119,16 @@ SQLite + dashboard + notifications
 
 SentryPi is MIT (`README.md:118-120`). Directly incorporating GPL/AGPL source into `src/sentrypi` would change distribution obligations. All GPL/GPL-like tools above (Snort, Suricata, Wazuh, Pi-hole core, AdGuard, fail2ban, etc.) are recommended **only as separate processes/sidecars**, with clear operator installation and explicit license notices in documentation. No GPL code is copied into the Python package.
 
+---
+
 ## Resource policy for Raspberry Pi 5
 
 - No IDS/NSM service enabled by default on Pi 5.
 - Snort (if adopted) runs with a constrained ruleset and CPU/memory caps via systemd `CPUQuota`/`MemoryMax`.
 - PCAP retention bounded by `storage/retention.py`; log rotation configured.
 - All integrations independently enable/disable via `settings.py` flags (`SENTRYPI_*` env).
+
+---
 
 ## Next step
 

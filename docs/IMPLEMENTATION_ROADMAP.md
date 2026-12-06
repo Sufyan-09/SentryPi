@@ -1,8 +1,8 @@
 # SentryPi — Implementation Roadmap
 
-**Date:** 2026-12-04  
+**Date:** 2026-12-06  
 **Based on:** `docs/REPOSITORY_AUDIT.md`, `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md`, live repository inspection  
-**Status:** Phase 0 complete (committed as 745eb68); Phase 1 complete (code verified, uncommitted); Phases 2–7 not started
+**Status:** Phase 0 complete (committed as 745eb68); Phase 1 complete (committed as f0df5aa); Phase 2 complete (committed as f0df5aa); Phase 3 in progress; Phase 4 in progress (Nmap integrated, arp-scan declined); Phases 5–7 not started
 
 ## Priorities
 
@@ -24,7 +24,7 @@
 4. Fix C2 fan-out generator to allow >500 distinct contacts so `SR-12` can fire (`hal/mock/generator.py:50,67-70`; `sim/scenarios.py:318-333`).
 5. Replace scenario count oracle with exact expected rule sets (`scripts/run_all_scenarios.sh:31-40,58-60`).
 6. Fix anomaly sklearn skip guard — validate backend in `build_model()` or catch import in `fit()` (`tests/unit/test_anomaly.py:85-88`; `services/anomaly/model.py:247`).
-7. Randomize/secure the ntfy topic; document third-party egress (`services/notify/ntfy.py:140,147,198-206,316-320`; `core/ids.py:65-67`).
+7. Randomize/secure the ntfy topic; document third-party egress (`services/notify/ntfy.py:140,147,198-206,316-206,320`; `core/ids.py:65-67`).
 8. Add dependency lockfile + pip-audit/SBOM job (`requirements.txt`; `pyproject.toml`; `.github/workflows/ci.yml`).
 9. Regenerate README/STATUS metrics so they match measured output; remove stale claims.
 
@@ -35,8 +35,6 @@
 **Database changes:** None.
 
 **Dependencies:** None beyond declared runtime/test deps.
-
-**External tools:** None.
 
 **Security implications:** Privacy regression fix (D-01); no new exposure; keep Layman filtering server-side.
 
@@ -75,11 +73,11 @@
 - Privilege separation: Flask app has no CAP_NET_RAW; Snort (separate process) handles capture
 - No `subprocess`/`shutil` imports — respects D-02 architectural boundary (boundary test passes)
 
-**Testing:** 451 passed, 5 skipped, 0 failed, 0 errors (full suite); 25 Snort-specific tests pass; ruff clean.
+**Testing:** 491 passed, 5 skipped, 0 failed (full suite); 25 Snort-specific tests pass; ruff clean.
 
 ---
 
-## Phase 2 — Production security and serving — **P0** — 2–3 weeks
+## Phase 2 — Production security and serving — **P0** — COMPLETE (committed as f0df5aa)
 
 **Objective:** Make LAN management safe and production-grade without replacing Flask.
 
@@ -110,7 +108,7 @@
 
 ---
 
-## Phase 3 — Raspberry Pi 5 hardware validation — **P0** — 3–4 weeks
+## Phase 3 — Raspberry Pi 5 hardware validation — **P0** — IN PROGRESS (3–4 weeks, hardware required)
 
 **Objective:** Prove the appliance works on the target hardware.
 
@@ -138,43 +136,48 @@
 
 **Estimated complexity:** High (requires hardware).
 
+**OTA note:** Release artifact name mismatch documented — OTA expects `sentrypi.tar.gz` but release produces `sentrypi-<ver>-appliance.tar.gz`. Default `releases_url` is `https://api.github.com/repos/example/sentrypi` placeholder.
+
 ---
 
-## Phase 4 — Detection depth and open-source integration — **P1** — 4–6 weeks
+## Phase 4 — Additional detection depth — **P1** — IN PROGRESS
 
 **Objective:** Layered detection without replacing the rules engine.
 
 **Features:**
-1. Zeek (optional) for DNS/HTTP/TLS/conn logs — log tailing → aggregator.
-2. Nmap/arp-scan active discovery gated by `FragileClassifier` and explicit consent.
-3. CrowdSec / OTX / AbuseIPDB enrichment with private-IP egress blocking and consent.
-4. Pi-hole or AdGuard Home DNS visibility as optional sidecar.
-5. PCAP retention and replay tests.
+1. **Nmap** (integrated P1) — Active SYN scan with explicit operator consent, FragileClassifier guard, target validation, result normalization. See Stage 1 detailed below.
+2. **arp-scan** (declined P1) — No meaningful benefit beyond existing Scapy discovery; privilege conflict (requires `CAP_NET_RAW`; Flask app runs as unprivileged `sentrypi`). Decision documented in `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md`.
+3. Zeek protocol visibility — log tailing → aggregator (already integrated P1).
+4. Threat intelligence enrichment — CrowdSec/OTX/AbuseIPDB (already integrated P1).
+5. Pi-hole / AdGuard Home DNS visibility — already integrated P1.
+6. DNS security blocklist management — already integrated P1.
 
-**Existing code affected:** `services/capture/aggregator.py`, `services/discovery/registry.py`, `services/feeds/manager.py`, `services/vulnscan/scanner.py`, `config/`, `deploy/`.
+**Existing code affected:** `services/capture/aggregator.py`, `services/discovery/registry.py`, `services/feeds/manager.py`, `services/vulnscan/scanner.py`, `services/nmap/`, `config/`, `deploy/`.
 
-**New files:** Optional service adapters under `services/`.
+**New files:** `services/nmap/` — Nmap adapter; `tests/unit/test_nmap_adapter.py`; `docs/hardware-results.md`.
 
 **Database changes:** None (reuses existing feeds/alerts tables).
 
-**Dependencies:** Zeek, Nmap, arp-scan, CrowdSec, OTX/AbuseIPDB keys, Pi-hole/AdGuard (optional).
+**Dependencies:** Nmap scanner callable (HAL `NmapScanner` or mock); operator consent gate; FragileClassifier.
 
 **Security implications:** License separation (sidecars); no auto-block; egress allow-list; scan consent; fragile-device guard.
 
 **Testing strategy:** PCAP replay; truncated EVE/log handling; scan-guard tests; false-positive suite; resource soak.
 
-**Acceptance criteria:** External alerts appear in the feed with correct dedup/cooldown; no fragile device scanned; Pi 5 within thermal/CPU budget.
+**Acceptance criteria:** External alerts appear in the feed with correct dedup/cooldown; no fragile device scanned; Pi 5 within thermal/CPU budget (mocked/tests only).
 
 **Estimated complexity:** Medium-high.
 
+**Nmap consent gate**: Scans require explicit operator consent via onboarding gate; fragile devices never scanned without authorization.
+
 ---
 
-## Phase 5 — Operations, release, and recovery — **P1** — 3–4 weeks
+## Phase 5 — Operations, release, and recovery — **P1** — NOT STARTED
 
 **Objective:** Maintainable appliance after installation.
 
 **Features:**
-1. Signed release manifests/archives; align OTA asset names (`sentrypi.tar.gz` contract); A/B or rollback.
+1. Signed release manifests/archives; align OTA asset names (`sentrypi-{version}-appliance.tar.gz` contract); A/B or rollback.
 2. Backup/restore for SQLite, settings, keys, audit chain.
 3. Prometheus metrics + structured JSON logs.
 4. Time-sync/NTP configuration and monitoring.
@@ -199,7 +202,7 @@
 
 ---
 
-## Phase 6 — Product hardening and release candidate — **P2** — 3–4 weeks
+## Phase 6 — Product hardening and release candidate — **P2** — NOT STARTED
 
 **Objective:** Quality gates before release candidate.
 
@@ -278,6 +281,7 @@
 - Phase 1 → Phase 4: Snort adapter pattern informs Zeek/feed adapters.
 - Phase 2 → Phase 3: TLS/prod serving should be validated before Pi hardware sign-off.
 - Phase 3 → Phase 4: Pi resource budget must be known before adding more daemons.
+- Phase 4 → Phase 5: Nmap/Arp-scan resolution informs OTA and backup/restore design.
 
 ## Approval checkpoint
 
