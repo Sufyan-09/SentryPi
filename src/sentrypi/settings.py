@@ -96,6 +96,16 @@ class Settings(BaseSettings):
     snort_cpu_quota: str = "50%"              # systemd CPUQuota for Pi 5
     snort_memory_max: str = "512M"            # systemd MemoryMax for Pi 5
 
+    # --- Suricata optional IDS integration (M35 / FR-11) ---
+    # Suricata runs as an independent, optionally-enabled process. SentryPi never
+    # requires Suricata to function; when disabled the adapter is a no-op.
+    suricata_enabled: bool = False
+    suricata_binary: str = "suricata"
+    suricata_config: str = "/etc/suricata/suricata.yaml"
+    suricata_interface: str | None = None        # e.g. "br0"; None = use config file
+    suricata_outputs: str = " Eve JSON output"
+    suricata_eve_log: str = "/var/log/suricata/eve.json"
+
     # --- Zeek protocol-level network visibility (optional sidecar) ---
     # Zeek writes JSON logs (conn.log, dns.log, http.log, ssl.log, files.log) when
     # LogAsJSON::use_json = T is set in zeek/local.zeek. SentryPi tails these files

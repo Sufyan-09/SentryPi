@@ -10,7 +10,7 @@ if b'38' in data:
     # Try decoding with error handling
     try:
         print(f'Context decoded: {context.decode("latin-1")}')
-    except:
+    except Exception:
         print('Could not decode context with latin-1 either')
 
 # Look for key terms - as bytes

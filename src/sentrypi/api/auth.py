@@ -464,7 +464,8 @@ class AuthService:
         encrypted = self._encrypt_totp_secret(secret)
         self.users.update(session.user_id, totp_secret=encrypted, totp_enabled=0)
         uri = pyotp.TOTP(secret).provisioning_uri(name=session.username, issuer_name="SentryPi")
-        return {"secret": secret, "uri": uri}
+        # Return only the URI; the secret is stored encrypted and never sent to the client.
+        return {"uri": uri}
 
     def confirm_totp(self, session: Session, code: str) -> None:
         record = self.users.get(session.user_id)

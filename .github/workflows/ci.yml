@@ -39,7 +39,7 @@ env:
   MYPY_VERSION: "2.4.0"
   BUILD_VERSION: "1.6.1"
   TWINE_VERSION: "7.0.0"
-  PIP_AUDIT_VERSION: "2.8.2"
+  PIP_AUDIT_VERSION: "2.10.1"
   # Ratchet: CI fails if findings exceed these. Lower them as findings are fixed.
   # The five remaining ruff findings are UP042 (str+Enum); moving to StrEnum changes
   # str()/format() output, so it is a behaviour decision, not a lint cleanup.
@@ -158,9 +158,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # skip-budget: how many tests this platform may skip. Linux runs every
-        # platform-gated test (netns lab bundle, AF_UNIX helper socket, SO_PEERCRED);
-        # Windows legitimately skips exactly those four.
         include:
           - { os: ubuntu-24.04, python: "3.11", skip-budget: 0, primary: true }
           - { os: ubuntu-24.04, python: "3.12", skip-budget: 0 }
@@ -269,7 +266,7 @@ jobs:
 
       - name: Smoke test the installed package (CLI, config, scenario, HTTP)
         working-directory: ${{ runner.temp }}
-        run: >-
+        run: |
           "$RUNNER_TEMP/wheel-venv/bin/python" "$GITHUB_WORKSPACE/.github/scripts/smoke_installed.py"
           --config-dir "$GITHUB_WORKSPACE/config" --repo "$GITHUB_WORKSPACE"
 

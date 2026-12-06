@@ -181,6 +181,26 @@ class OtaUpdater:
         self.enabled = enabled
 
     # ------------------------------------------------------------------
+    def _asset_names(self, version: str) -> dict[str, str]:
+        """Return candidate asset name patterns for the release version.
+
+        The report's release assets use the pattern
+        ``sentrypi-<version>-appliance.tar.gz`` and corresponding
+        ``sentrypi-<version>-appliance.tar.gz.sha256 / .sig`` sidecars.
+        We also accept the legacy ``sentrypi.tar.gz`` name for backward
+        compatibility with older releases.
+        """
+        legacy = "sentrypi.tar.gz"
+        appliance = f"sentrypi-{version}-appliance.tar.gz"
+        return {
+            "legacy": legacy,
+            "appliance": appliance,
+            "legacy_sha256": f"{legacy}.sha256",
+            "legacy_sig": f"{legacy}.sig",
+            "appliance_sha256": f"{appliance}.sha256",
+            "appliance_sig": f"{appliance}.sig",
+        }
+
     def check(self) -> ReleaseInfo | None:
         """Ask whether a newer release exists. Sends no identifying information."""
         if not self.enabled:
@@ -196,14 +216,42 @@ class OtaUpdater:
         version = str(payload.get("tag_name", "")).lstrip("v")
         if not version or version == self.current_version:
             return None
+        names = self._asset_names(version)
         assets = {a.get("name"): a.get("browser_download_url") for a in payload.get("assets", [])}
-        digest = self._fetch_digest(assets.get("sentrypi.tar.gz.sha256"))
+
+        # Prefer the appliance-named asset; fall back to legacy.
+        url_key = None
+        sha_key = None
+        sig_key = None
+        for key in (names["appliance"], names["legacy"]):
+            if key in assets:
+                url_key = key
+                break
+        if url_key is None:
+            # Last resort: any asset ending in .tar.gz
+            for key, _url in assets.items():
+                if key.endswith(".tar.gz"):
+                    url_key = key
+                    break
+
+        if url_key is None:
+            log.info("OTA no tar.gz asset found in release %s", version)
+            return None
+
+        # Determine sha256 and signature keys based on which URL pattern was chosen
+        if url_key == names["appliance"]:
+            sha_key = names["appliance_sha256"]
+            sig_key = names["appliance_sig"]
+        else:
+            sha_key = names["legacy_sha256"]
+            sig_key = names["legacy_sig"]
+
+        digest = self._fetch_digest(assets.get(sha_key))
         return ReleaseInfo(
             version=version,
-            url=assets.get("sentrypi.tar.gz", "") or "",
-            # The field is a digest, not the URL of the digest file.
+            url=assets.get(url_key, "") or "",
             sha256=digest,
-            signature=assets.get("sentrypi.tar.gz.sig", "") or "",
+            signature=assets.get(sig_key, "") or "",
             notes=str(payload.get("body", ""))[:2000],
             published_at=str(payload.get("published_at", "")),
         )
