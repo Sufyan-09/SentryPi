@@ -1,35 +1,193 @@
-# SentryPi — Home Network Security Operations Center
+# SentryPi: home network security monitoring appliance
 
-A self-hosted appliance that watches your home network, tells you (in plain English)
-when something on it starts behaving badly, and lets *you* decide what to do about it.
-It runs on a Raspberry Pi 5 (or any Debian box) sitting between your modem and your
-router, and it is designed so that a non-specialist can operate it safely:
+SentryPi is a self-hosted appliance that watches a home network and tells you, in plain
+English, when a device starts behaving badly. It lets *you* decide what to do about it.
+It is designed to run on a Raspberry Pi 5, or any Debian machine, placed between the
+modem and the router as a transparent bridge, so that a non-specialist can operate it
+safely.
 
-* **Nothing is blocked without your confirmation.** Remediation is two-phase:
-  request → confirm → audit → rollback, and every action is written to an
-  append-only audit log.
-* **The default view is plain English.** A "Home" mode strips rule IDs, MITRE
-  technique codes, CVEs and raw addresses from what you see; a "Professional"
-  mode shows the same data with full technical detail. The stripping happens in
-  the API, not in CSS (`T-UI-02`).
-* **Your addresses never leave the network.** GeoIP-style mapping on the
-  dashboard is illustrative; the appliance does not send device data anywhere.
+* **Nothing is blocked without your confirmation.** Remediation is two-phase
+  (request → confirm). Every action is written to an append-only, hash-chained audit log,
+  and executed actions can be rolled back.
+* **Plain English by default.** *Home* (Layman) mode strips rule IDs, MITRE technique
+  codes, CVEs and raw addresses from what you see. *Professional* mode shows full detail.
+  The stripping happens in the API, not in CSS.
+* **Local-first.** Detection, storage, the dashboard and alert translation run on the
+  device. The only outbound requests are:
+  * threat-feed downloads, made only when a refresh is triggered;
+  * CVE lookups to NVD, made when a vulnerability scan runs. These carry only a product
+    name and version, such as `lighttpd 1.4.59`;
+  * notification pushes for high and critical alerts (off in dev). These carry a device
+    name and a one-line summary, never a MAC address, IP address or rule ID (T-NT-02);
+  * opt-in integrations.
 
-## Quick start (mock appliance on any machine)
+  There is no telemetry.
 
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt            # + pip install -e ".[ml]" for anomaly detection
-cp .env.example .env
+> **Project status: development (`0.2.0`, not yet tagged).** It runs end-to-end in
+> *mock* mode on any machine, and CI runs on Linux and Windows. **It has not been
+> validated on a physical Raspberry Pi 5**: see
+> [`docs/testing/HARDWARE_VALIDATION_PLAN.md`](docs/testing/HARDWARE_VALIDATION_PLAN.md).
 
-PYTHONPATH=src python -m sentrypi.app \
-    --scenario bulb_exfil --password 'Your-First-Password!' --port 5000
+## Who it is for
+
+* **Households:** you want to know when a smart bulb starts uploading gigabytes at 3 am,
+  without learning what a SIEM is.
+* **Students and enthusiasts:** a small, fully tested SOC pipeline to study and extend:
+  rules, anomaly detection, IDS ingestion, audit, and a hardware abstraction layer (HAL).
+
+## Architecture in one picture
+
+```
+            ┌─────────────────────── SentryPi (one Python process) ───────────────────────┐
+ modem ─ eth0 ─┤ HAL (mock │ lab │ real)  →  capture/aggregation  →  rules engine (SR-01…21) ├─ br0 ─ router
+            │      │                                    anomaly (Isolation Forest)          │
+            │      ├─ discovery + fragile-device guard  Snort / Suricata / Zeek adapters    │
+            │      └─ bridge manager + nftables ───┐    DNS-security / monitoring adapters  │
+            │                                       ▼              │                       │
+            │   remediation (request → confirm → audit → rollback) ◄── alert pipeline ──► │
+            │   SQLite (WAL) · Flask REST API · SSE / Socket.IO · static dashboard         │
+            └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Open <http://127.0.0.1:5000>, sign in as `admin`, and rotate the seeded password
-(the appliance forces this at first login, `T-AU-01`). The `bulb_exfil` scenario
-will start producing alerts, demonstrating the detection pipeline.
+The full description is in [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md).
 
----
+## Features and their status
 
-[Full Project Report](docs/reports/SENTRYPI_COMPLETE_PROJECT_REPORT.md)
+Status legend:
+* **Verified**: implemented and covered by automated tests, run in CI.
+* **Partial**: implemented with a stated gap.
+* **Library**: implemented and tested, but no runtime path uses it yet.
+* **Hardware**: depends on Pi or Linux networking that CI cannot exercise.
+
+| Feature | Status | Notes |
+|---|---|---|
+| Static detection rules SR-01…SR-21, with MITRE mapping | Verified | `services/rules`. All 8 built-in scenarios are checked against exact expected rule sets |
+| Per-device anomaly detection (Isolation Forest) with contamination guard | Verified | `services/anomaly`; needs the `ml` extra |
+| Alert pipeline: deduplication, cooldowns, Layman/Pro filtering | Verified | `services/alerts`, `api/routes.py` |
+| Authentication | Verified | One account; bcrypt; JWT sessions; idle timeout; TOTP; single-use recovery key; login rate limit; CSRF; forced first-login password change |
+| Two-phase remediation with hash-chained audit log and rollback | Verified | `services/remediation`. The audit log is append-only by SQLite trigger |
+| Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned |
+| Dashboard (static HTML/CSS/vanilla JS) with Home and Professional modes | Verified (served, assets, CSP) | No browser end-to-end tests yet |
+| Live events over SSE and Socket.IO | Verified | The opt-in SSE ticket flow was fixed in 0.2.0 |
+| Snort IDS ingestion (JSON alert log) | Verified (with fixtures) | Opt-in; Snort runs as its own service |
+| Suricata IDS ingestion (`eve.json`) | Verified (with fixtures) | Opt-in (`SENTRYPI_SURICATA_ENABLED`). Wired in 0.2.0 |
+| Zeek log ingestion | Verified (with fixtures) | Opt-in |
+| DNS-security log ingestion (Pi-hole / AdGuard Home) | Partial | Opt-in; 62% coverage |
+| Operational monitoring (Netdata / Uptime Kuma) | Partial | Opt-in; 33% coverage |
+| Vulnerability scanning with CVE lookup (NVD) | Partial | On demand (`POST /scan/run`); fragile devices skipped. The 02:00 `ScanScheduler` exists and is tested, but nothing calls it |
+| Threat feeds (blocklists) with atomic swap; offline GeoIP | Verified | `services/feeds` |
+| Notifications (ntfy; WhatsApp optional) | Verified (mocked HTTP) | Off in dev; on by default in prod |
+| Alert translation (templates; optional local Qwen2.5 via llama.cpp) | Verified (templates) | The llama path needs the `llm` extra and a model file |
+| Health monitoring (thermal, disk, capture stall) | Verified (mock HAL) | |
+| Transparent bridge + nftables, with a 90 s watchdog rollback | Hardware | Ruleset syntax is checked in CI (`nft -c`); lab tests use network namespaces |
+| Threat-intel reputation (CrowdSec, OTX, AbuseIPDB) | Library | Instantiated, but nothing queries it yet |
+| Backup and restore (encrypted, verified, audited) | Library | Rewritten in 0.2.0; no API, UI or CLI yet ([doc](docs/deployment/BACKUP_AND_RESTORE.md)) |
+| Operator-approved Nmap scans (LAN-only) | Library | Safety-fixed in 0.2.0; not wired in |
+| OTA update check and verification (GPG + SHA-256) | Library | Not invoked at runtime; releases are not signed yet |
+
+## Supported platforms
+
+| Platform | Status |
+|---|---|
+| Raspberry Pi 5, Raspberry Pi OS (Debian 12, Python 3.11), `real` HAL | Target platform. **Not yet validated on hardware** |
+| Debian/Ubuntu x86-64, Python 3.11–3.14 | CI-tested (mock HAL; Linux-specific tests unprivileged) |
+| Windows, Python 3.14 | CI-tested for development (4 Linux-only tests skipped) |
+| ARM64 (aarch64) dependency installability | Every locked dependency resolves for aarch64 by resolution; not run in CI |
+
+## Quick start (mock appliance, any OS)
+
+```bash
+git clone https://github.com/Sufyan-09/SentryPi.git && cd SentryPi
+python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -e ".[ml]"                                     # add ",dev" to run the tests
+cp .env.example .env
+
+sentrypi --scenario bulb_exfil --password 'Your-First-Password!' --port 5000
+# equivalently: python -m sentrypi.app --scenario bulb_exfil ...
+```
+
+Open <http://127.0.0.1:5000> and sign in as `admin`. You will be made to change the seeded
+password first (`T-AU-01`). The `bulb_exfil` scenario then starts producing alerts.
+`sentrypi --help` lists all options. Other scenarios: `quiet_home`, `telnet_probe`,
+`dns_tunnel`, `c2_beacon_fanout`, `new_device_3am`, `arp_conflict`, `fragile_medical`.
+
+To run a scenario headlessly and print what it detected:
+
+```bash
+python -m sentrypi.sim.runner bulb_exfil
+```
+
+## Development
+
+```bash
+pip install -e ".[dev,ml]"
+pytest                                   # ~580 tests, about a minute
+ruff check . && mypy src                 # both must be clean
+bash scripts/run_all_scenarios.sh        # 8 scenarios vs. exact expected rules
+```
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), [`docs/development/TESTING.md`](docs/development/TESTING.md),
+and [`docs/development/CI_CD.md`](docs/development/CI_CD.md) for every CI gate and how to
+run it locally.
+
+## Configuring integrations
+
+Everything is configured with `SENTRYPI_*` environment variables or a `.env` file. The
+full, generated list is in [`docs/development/CONFIGURATION.md`](docs/development/CONFIGURATION.md).
+All integrations are **off by default**:
+
+| Integration | Enable with | Reads |
+|---|---|---|
+| Snort | `SENTRYPI_SNORT_ENABLED=1` | `SENTRYPI_SNORT_ALERT_LOG` (JSON) |
+| Suricata | `SENTRYPI_SURICATA_ENABLED=1` | `SENTRYPI_SURICATA_EVE_LOG` (`eve.json`, `alert` records) |
+| Zeek | `SENTRYPI_ZEEK_ENABLED=1` | `SENTRYPI_ZEEK_LOG_DIR` (JSON logs) |
+| Pi-hole / AdGuard Home | `SENTRYPI_DNS_SECURITY_ENABLED=1` | Query log |
+| Netdata / Uptime Kuma | `SENTRYPI_MONITORING_ENABLED=1` | Metrics endpoint |
+| ntfy / WhatsApp | `SENTRYPI_NTFY_*`, `SENTRYPI_WHATSAPP_*` | Push only |
+
+SentryPi never launches, configures or controls these tools. It only reads their output.
+
+## Deployment
+
+On a Pi or Debian host: `sudo deploy/install.sh` installs into a virtualenv with the
+`capture` extra and sets up the systemd units in `deploy/systemd/`. Then put a TLS reverse
+proxy in front of it ([`docs/deployment/CADDY.md`](docs/deployment/CADDY.md)). Read
+[`docs/deployment/`](docs/deployment/) and the
+[hardware validation plan](docs/testing/HARDWARE_VALIDATION_PLAN.md) first: bridge mode can
+take the home network offline if misconfigured, and that is why it has a watchdog rollback.
+
+## Security and privacy
+
+* Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
+* No telemetry. GeoIP is resolved locally. The outbound requests are listed at the top of
+  this file.
+* Production mode (`SENTRYPI_ENV=prod`) refuses the development secret key; production
+  serving requires secure cookies.
+* Network-impacting actions (blocking, rollback) require explicit confirmation and are
+  audited. Bridge activation is protected by a watchdog rather than a confirmation step
+  (see the API reference).
+* CI enforces pip-audit, Bandit, Gitleaks, zero lint and type findings, and a coverage
+  floor.
+
+## Known limitations
+
+* No validation on physical Raspberry Pi hardware yet.
+* OTA, backup/restore, Nmap scans and threat-intel lookups are libraries with no runtime
+  path yet, and the nightly vulnerability-scan scheduler is never invoked.
+* Releases are not signed. Do not point the OTA updater at them.
+* No browser end-to-end tests for the dashboard.
+
+## Releases and versioning
+
+Semantic Versioning, with the version in one place (`sentrypi.__version__`). Changes are
+listed in [`CHANGELOG.md`](CHANGELOG.md). Tagging `vX.Y.Z` builds a **draft** GitHub Release
+with an sdist, a wheel, an appliance archive, a CycloneDX SBOM and `SHA256SUMS`; a
+maintainer reviews and publishes it. See [`docs/releases/RELEASING.md`](docs/releases/RELEASING.md).
+
+## Documentation
+
+Start at [`docs/README.md`](docs/README.md).
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

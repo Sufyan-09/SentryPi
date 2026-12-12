@@ -230,16 +230,19 @@ scripts when it is installed).
 
 ## Releases
 
-1. On a branch, bump the version in **both** `pyproject.toml` and `src/sentrypi/__init__.py`.
-   Merge to `main` through a PR.
-2. Tag the merged commit and push the tag: `git tag -a v0.2.0 -m "SentryPi 0.2.0" && git push origin v0.2.0`.
+The full procedure is in [`../releases/RELEASING.md`](../releases/RELEASING.md). In short:
+
+1. In a PR, set `__version__` in `src/sentrypi/__init__.py` (the single version source;
+   `pyproject.toml` reads it) and date the `## [X.Y.Z]` section of `CHANGELOG.md`.
+2. Tag the merged commit: `git tag -a vX.Y.Z -m "SentryPi X.Y.Z" && git push origin vX.Y.Z`.
 3. `release.yml` then:
-   - checks that the tag is `vX.Y.Z` (optionally `aN`/`bN`/`rcN`) and equals both version strings;
-   - checks that the tagged commit is on `main`;
+   - checks that the tag equals `__version__` and that `CHANGELOG.md` has the section;
+   - checks that the commit is on the default branch;
    - re-runs the full CI;
-   - builds the sdist, the wheel and `sentrypi-<ver>-appliance.tar.gz` (`git archive` of the tag,
-     reproducible via `SOURCE_DATE_EPOCH`), inspects them, and writes `SHA256SUMS`;
-   - after the `release` environment approval, creates a **draft** release with those files.
+   - builds the sdist, the wheel, `sentrypi-<ver>-appliance.tar.gz` (reproducible with
+     `SOURCE_DATE_EPOCH`) and a CycloneDX SBOM, then writes `SHA256SUMS`;
+   - after the `release` environment approval, creates a **draft** release. The notes come
+     from the changelog. `0.x` and `aN`/`bN`/`rcN` versions are marked as pre-releases.
 4. A maintainer reviews the draft and publishes it by hand. Nothing is published to PyPI.
 
 ### Release signing and OTA: not ready yet
@@ -261,9 +264,15 @@ CI. They are **fixed and covered** by `tests/unit/test_ota.py`:
 - the default `releases_url` still points at the placeholder `example/sentrypi` and must be
   changed before the updater is enabled.
 
-The updater looks for assets named `sentrypi.tar.gz`, `.sha256` and `.sig`. The release
-archive is deliberately named `sentrypi-<ver>-appliance.tar.gz`, so the updater finds nothing and
-fails closed. Rename it only once release signing exists.
+Commit `40d551c` taught the updater to also accept `sentrypi-<ver>-appliance.tar.gz`, with
+matching `.sha256` and `.sig` sidecars. Verification still fails closed for releases from
+`release.yml`:
+- they publish `SHA256SUMS`, not per-file `.sha256` sidecars, so the digest is empty and is
+  rejected;
+- they carry no `.sig`, so with a pinned key they are rejected as unsigned.
+
+The "any `*.tar.gz`" fallback added in the same commit would have picked the sdist; it was
+removed in 0.2.0. **Do not enable OTA until release signing exists.**
 
 ## Manual deployment
 
