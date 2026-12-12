@@ -56,8 +56,8 @@ But the last week of history had broken it in ways the repository's own reports 
 
 **Test count:** 474 on `main` → 586 at the head of the stack (no test removed).
 
-**Overall result.** At the head of the stack (`ci/pipeline-repair` `138a92e`) **all 12 CI
-jobs pass** ([run 49012769223](https://github.com/Sufyan-09/SentryPi/actions/runs/49012769223)).
+**Overall result.** At the head of the full stack (`docs/release-management` `1ab43e1`)
+**all 12 CI jobs pass** ([run 49014484255](https://github.com/Sufyan-09/SentryPi/actions/runs/49014484255)).
 That includes Linux on Python 3.11–3.14, Windows, and the browser job. Locally,
 586 tests pass with 81% coverage. The PRs are open; per the brief, none was merged without
 owner review. **No physical Raspberry Pi validation was possible.** Hardware behaviour
@@ -283,8 +283,8 @@ The full write-up is in [`../architecture/ARCHITECTURE.md`](../architecture/ARCH
 | Suite | Result | Evidence |
 |---|---|---|
 | Unit + integration (Linux, CPython 3.13, `TZ=UTC`) | **586 passed**, 0 skipped | Local run on `docs/release-management` |
-| Same, CPython 3.11 | 579 passed at an intermediate head, coverage 80.45% | Local; CI 3.11 green at `138a92e` (583 tests) |
-| CI matrix: Ubuntu 3.11, 3.12, 3.13, 3.14; Windows 3.14 | All green; Windows skips exactly 4 Linux-only tests | [Run 49012769223](https://github.com/Sufyan-09/SentryPi/actions/runs/49012769223) |
+| Same, CPython 3.11 and 3.14 | 3.14: **586 passed**; 3.11: 579 passed at an intermediate head, coverage 80.45% | Local; CI green on every cell at `1ab43e1` |
+| CI matrix: Ubuntu 3.11, 3.12, 3.13, 3.14; Windows 3.14 | All green; Windows skips exactly 4 Linux-only tests | [Run 49014484255](https://github.com/Sufyan-09/SentryPi/actions/runs/49014484255) |
 | Scenario regression (8) | All fire exactly their expected rules; silent scenarios silent; fragile device never scanned | Locally under UTC, Asia/Karachi and America/Los_Angeles; CI primary cell |
 | API tests | 23 restored (T-AU-01/04, OQ-05, FR-19, T-UI-02, T-OB-01, T-RM-*, CSRF/origin), 9 SSE-ticket tests, 3 cookie/CSRF contract tests, 3 reference-doc drift tests | `tests/integration/` |
 | Frontend | `node --check`; 25 static, contract and CSP tests; **headless-Chrome smoke test** | CI `hygiene`, `test`, `e2e` |
@@ -303,6 +303,9 @@ The full write-up is in [`../architecture/ARCHITECTURE.md`](../architecture/ARCH
 4. Browser test: CSP blocked inline styles on map markers; they now go through the CSSOM (#10).
 5. Gitleaks allowlist syntax for 8.24 (`[allowlist]`), verified with a canary.
 6. Bandit `nosec` placement, verified with JSON output (0 medium or above).
+7. The reference-doc drift test differed on Python 3.14, where `(str | None).__name__` is
+   `Union`. Types are now rendered structurally; verified locally on 3.11, 3.13 and 3.14
+   (586 tests pass on 3.14).
 
 ---
 
@@ -375,7 +378,8 @@ clean.**
 | `ci/pipeline-repair` @ `7bd4c35` | [49011559667](https://github.com/Sufyan-09/SentryPi/actions/runs/49011559667) | success: 11/11 (before the `e2e` job existed) |
 | `ci/pipeline-repair` @ `210f025` | [49011175336](https://github.com/Sufyan-09/SentryPi/actions/runs/49011175336) | failure (Windows handle leak, fixed in `c5426ad`) |
 | `fix/restore-deleted-tests` @ `2b0551d` (PR #9 alone, old workflow) | [49008277819](https://github.com/Sufyan-09/SentryPi/actions/runs/49008277819) | failure from pre-existing workflow bugs only. pytest and scenarios now pass on Linux; Windows coverage 74 < 75 |
-| `docs/release-management` (PR #13) | See O. Recorded after the PR was opened | — |
+| `docs/release-management` @ `1ab43e1` (**head of the whole stack, #9–#13**) | [49014484255](https://github.com/Sufyan-09/SentryPi/actions/runs/49014484255) | **success: 12/12 jobs** |
+| `docs/release-management` @ `a5ca339` | [49013548898](https://github.com/Sufyan-09/SentryPi/actions/runs/49013548898) | failure: drift test on Python 3.14 (`Union` type name), fixed in `1ab43e1` |
 
 **Remaining failures.** The Labeler run on stacked PRs fails until PR #12 merges, because
 `pull_request_target` uses the base branch's workflow. PR #9 shown alone keeps the
@@ -411,7 +415,7 @@ Merge order: #9 → #10 → #11 → #12 → #13. Each PR is based on the previou
 | [10](https://github.com/Sufyan-09/SentryPi/pull/10) | Correctness and security fixes with tests | `fix/correctness-and-security` @ `1b65c90` | Dashboard CSRF/session, SSE, XFF, backup, Suricata, Nmap, OTA, storage leak, lint/types | 509 → **583** tests | Open |
 | [11](https://github.com/Sufyan-09/SentryPi/pull/11) | Reorganise repository structure; archive root scratch files | `chore/repository-structure` @ `38f88f3` | `git mv` only; doc links; ignore/attributes; pre-commit | 583 tests + link check | Open |
 | [12](https://github.com/Sufyan-09/SentryPi/pull/12) | Repair all failing CI jobs; strict security gates | `ci/pipeline-repair` @ `138a92e` | Workflows, lock, dependency check, Gitleaks, Bandit, e2e | **CI 12/12 green** | Open |
-| [13](https://github.com/Sufyan-09/SentryPi/pull/13) | Versioning, release pipeline, documentation, final report | `docs/release-management` | Version source, CHANGELOG, release.yml, README, docs, this report | 583 → **586** tests (reference-doc drift); full CI | Open |
+| [13](https://github.com/Sufyan-09/SentryPi/pull/13) | Versioning, release pipeline, documentation, final report | `docs/release-management` @ `1ab43e1` | Version source, CHANGELOG, release.yml, README, docs, this report | 583 → **586** tests (reference-doc drift); full CI | Open |
 
 No PR was merged and nothing was force-pushed. Updates were carried up the stack with
 merge commits.
@@ -491,7 +495,7 @@ merge commits.
 | Functionality | **Substantially improved.** The dashboard works again; Suricata is wired; the backup library works; known gaps are labelled honestly |
 | Test quality | **Good.** 586 tests at 81%; no weakened assertions; regression tests fail on old code; real-browser test |
 | Security | **Good for a pre-1.0 appliance.** Fixes in H; strict SAST, dependency and secret gates; residual risks listed |
-| CI/CD | **Good.** Strict, least-privilege, SHA-pinned, green on 12/12 jobs at the stack head |
+| CI/CD | **Good.** Strict, least-privilege, SHA-pinned, green on 12/12 jobs at the stack head (`1ab43e1`) |
 | Release readiness | **Prepared, not released.** Pipeline dry-run passes; unsigned; needs merge, approval and tag |
 | Documentation | **Good.** Accurate README status table, architecture, testing, release and security docs; generated references |
 | Hardware validation | **Not done.** The main blocker for 1.0 |
@@ -508,7 +512,7 @@ development release candidate** whose CI result means something.
 | Default branch | `development` (unchanged; owner decision pending). `main` = `development` = `ce151f7` |
 | Branches created | `fix/restore-deleted-tests`, `fix/correctness-and-security`, `chore/repository-structure`, `ci/pipeline-repair`, `docs/release-management` |
 | PRs | [#9](https://github.com/Sufyan-09/SentryPi/pull/9), [#10](https://github.com/Sufyan-09/SentryPi/pull/10), [#11](https://github.com/Sufyan-09/SentryPi/pull/11), [#12](https://github.com/Sufyan-09/SentryPi/pull/12), [#13](https://github.com/Sufyan-09/SentryPi/pull/13), merged in that order |
-| Latest green CI | [Run 49012769223](https://github.com/Sufyan-09/SentryPi/actions/runs/49012769223) on `138a92e` (top of #12). The PR #13 run is recorded on the PR |
+| Latest green CI | [Run 49014484255](https://github.com/Sufyan-09/SentryPi/actions/runs/49014484255) on `1ab43e1` (top of the stack, 12/12 jobs). This report's own commit is checked by the run that follows it on PR #13 |
 | Version | `0.2.0` (unreleased) |
 | Release status | No tags or releases. The pipeline is ready; tagging needs approval |
 
