@@ -1,5 +1,5 @@
-# Keeps the SHA-pinned actions in .github/workflows current. Each bump arrives as a PR
-# that runs full CI, so a pin is never updated without review.
+# Dependency update PRs. Each one runs the full CI (including pip-audit), so nothing
+# is bumped without review. Both ecosystems target the default branch.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,3 +9,14 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  # Runtime/dev dependency ranges in pyproject.toml. After merging a bump, regenerate
+  # requirements.lock (command in its header); CI's check_deps.py enforces it.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]

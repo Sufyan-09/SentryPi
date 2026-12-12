@@ -74,3 +74,8 @@ python_version = "3.11"
 warn_unused_ignores = true
 ignore_missing_imports = true
 exclude = ["frontend/", "\\.venv/"]
+
+[tool.bandit]
+# Bandit runs in CI at medium severity and above (-ll). Low-severity B404/B603/B607
+# findings are the HAL's deliberate, argv-list (never shell) subprocess calls.
+exclude_dirs = ["tests", "archive", ".venv"]
