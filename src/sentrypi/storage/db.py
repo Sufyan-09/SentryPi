@@ -45,9 +45,16 @@ class Database:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            for pragma in PRAGMAS:
-                self._conn.execute(pragma)
+        try:
+            with self._lock:
+                for pragma in PRAGMAS:
+                    self._conn.execute(pragma)
+        except BaseException:
+            # A file that is not a database fails on the first PRAGMA. Close the handle
+            # before propagating: an orphaned connection keeps the file locked on
+            # Windows, so the caller could not even delete it.
+            self._conn.close()
+            raise
 
     # -- lifecycle ---------------------------------------------------------
     def migrate(self) -> int:

@@ -349,6 +349,9 @@ class BackupService:
     def _verify_plain(self, path: Path) -> tuple[list[str], int]:
         """Integrity, audit chain and schema checks on a plaintext snapshot."""
         errors: list[str] = []
+        with path.open("rb") as fh:
+            if fh.read(16) != b"SQLite format 3\x00":
+                return ["archive is not a SQLite database (bad header)"], 0
         try:
             snap = Database(path)
         except sqlite3.Error as exc:
