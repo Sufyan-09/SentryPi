@@ -127,6 +127,42 @@ class Database:
                 if not already:
                     self._conn.execute("COMMIT")
 
+    # -- online backup -----------------------------------------------------
+    def backup_to(self, target: sqlite3.Connection) -> None:
+        """Copy a consistent snapshot of this database into ``target``.
+
+        Uses SQLite's online backup API under the write lock, so the snapshot includes
+        every committed page (WAL contents too) and no writer can interleave.
+        """
+        with self._lock:
+            self._conn.backup(target)
+
+    def restore_from(self, source: sqlite3.Connection) -> None:
+        """Replace this database's contents with ``source``, in place.
+
+        The page copy happens through the live connection under the write lock, so
+        other threads never observe a half-replaced file and no file is swapped under
+        an open handle. Callers are responsible for verifying ``source`` first.
+        """
+        with self._lock:
+            source.backup(self._conn)
+
+    @staticmethod
+    def latest_schema_version() -> int:
+        """Highest migration number shipped with this build."""
+        versions = []
+        for path in MIGRATIONS_DIR.glob("*.sql"):
+            with contextlib.suppress(ValueError, IndexError):
+                versions.append(int(path.name.split("_", 1)[0]))
+        return max(versions, default=0)
+
+    def schema_version(self) -> int:
+        """Schema version recorded in this database (0 if it was never migrated)."""
+        try:
+            return int(self.scalar("SELECT MAX(version) FROM schema_version") or 0)
+        except sqlite3.OperationalError:
+            return 0
+
     # -- diagnostics -------------------------------------------------------
     def integrity_check(self) -> bool:
         return self.scalar("PRAGMA integrity_check") == "ok"
