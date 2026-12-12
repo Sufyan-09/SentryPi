@@ -35,6 +35,7 @@ in place with its justification, like the three `# nosec B608` lines.
 | `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` over the whole repository and `mypy src`: **zero findings required**. `archive/` is excluded. |
 | `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
 | `package` | ubuntu-24.04, Python 3.11 | `python -m build`, `twine check --strict` and `check_dist.py`. Then it installs the wheel into a **clean venv**, runs `pip check` and the smoke test: `sentrypi --help`, `python -m sentrypi.settings`, scenario `bulb_exfil`, and booting the server to probe `/api/v1/health`, `/` and an authenticated endpoint. |
+| `e2e` | ubuntu-24.04, Python 3.11 | `scripts/e2e_dashboard_smoke.py` drives the real dashboard in headless Chrome (the runner's own; Playwright pinned). It covers login, the forced password change, live alerts, Layman hiding / Pro showing rule IDs, map markers, and sign-out surviving a reload. Any console error, failed request, 5xx or CSP violation fails the job. A screenshot is uploaded. |
 | `security` | ubuntu-24.04, Python 3.11 | **pip-audit** over the full locked dependency closure (any known vulnerability fails). **Bandit** at medium severity and above. **Gitleaks** over the entire git history (pinned v8.24.3, checksum-verified), plus a negative control proving it catches a planted token. **CycloneDX SBOM** from the lock, uploaded as an artifact. |
 | `ci-ok` ("CI result") | ubuntu-24.04 | Runs even if earlier jobs failed or were skipped, and fails unless every job above succeeded. **This is the one check to mark as required.** |
 
@@ -104,6 +105,7 @@ owner (see below).
 | `test-reports-<os>-py<ver>` | `test` | 14 days | `junit.xml`, `coverage.xml`, `htmlcov/`, `pip-freeze.txt` |
 | `python-dist` | `package` | 14 days | sdist and wheel |
 | `sbom` | `security` | 14 days | `sbom.cdx.json` (CycloneDX 1.6) |
+| `dashboard-screenshot` | `e2e` | 14 days | The dashboard in Professional mode with live alerts |
 | `release-<version>` | `release.yml` | 30 days | sdist, wheel, appliance archive, SBOM, `SHA256SUMS` |
 
 Each test job also writes a pass/fail/skip table, with skip reasons and failures, to the run
@@ -196,6 +198,10 @@ python .github/scripts/check_dist.py dist
 python -m venv /tmp/wheel-venv && /tmp/wheel-venv/bin/python -m pip install dist/*.whl
 (cd /tmp && /tmp/wheel-venv/bin/python "$OLDPWD/.github/scripts/smoke_installed.py" \
   --config-dir "$OLDPWD/config" --repo "$OLDPWD")
+
+# e2e job (needs Chrome/Chromium)
+python -m pip install "playwright==1.66.0"
+python scripts/e2e_dashboard_smoke.py --chrome "$(command -v google-chrome)" --screenshot dashboard.png
 
 # security job
 python -m pip install "pip-audit==2.10.1" "bandit==1.9.4" "cyclonedx-bom==7.3.0"

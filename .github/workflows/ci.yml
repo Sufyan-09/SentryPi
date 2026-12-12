@@ -47,6 +47,7 @@ env:
   TWINE_VERSION: "7.0.0"
   PIP_AUDIT_VERSION: "2.10.1"
   CYCLONEDX_BOM_VERSION: "7.3.0"
+  PLAYWRIGHT_VERSION: "1.66.0"
   GITLEAKS_VERSION: "8.24.3"
   GITLEAKS_SHA256: "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
   # Measured: 80 % on Linux, slightly lower on Windows (Linux-only paths skip there).
@@ -303,6 +304,51 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  e2e:
+    name: Dashboard in a real browser (headless Chrome)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # Playwright drives the Chrome that ships on the runner image; no browser download.
+      - name: Install project and Playwright
+        run: python -m pip install -e . "playwright==${PLAYWRIGHT_VERSION}"
+
+      - name: Locate Chrome
+        id: chrome
+        run: |
+          set -euo pipefail
+          path="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$path" ]; then echo "::error::no Chrome/Chromium on the runner"; exit 1; fi
+          "$path" --version
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - name: Login, forced password change, live alerts, Layman/Pro, sign-out
+        run: >-
+          python scripts/e2e_dashboard_smoke.py
+          --chrome "${{ steps.chrome.outputs.path }}"
+          --screenshot "$RUNNER_TEMP/dashboard.png"
+
+      - name: Upload screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashboard-screenshot
+          path: ${{ runner.temp }}/dashboard.png
+          retention-days: 14
+          if-no-files-found: warn
+
   security:
     name: Security (pip-audit, Bandit, Gitleaks, SBOM)
     runs-on: ubuntu-24.04
@@ -376,7 +422,7 @@ jobs:
     # matrix cells are added or renamed.
     name: CI result
     if: ${{ always() }}
-    needs: [hygiene, ruleset, lint, test, package, security]
+    needs: [hygiene, ruleset, lint, test, package, e2e, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
