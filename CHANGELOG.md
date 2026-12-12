@@ -1,0 +1,124 @@
+# Changelog
+
+All notable changes to SentryPi are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is
+`0`, minor versions may contain breaking changes (see `docs/releases/RELEASING.md`).
+
+Every entry can be traced to a commit or pull request in this repository. No release has
+been tagged yet: `0.1.0` was the version string in the metadata of untagged builds from
+`main`, and `0.2.0` is the first version intended to be tagged.
+
+## [0.2.0] - Unreleased
+
+The first version prepared for tagging. It follows a full repository audit (PRs #9–#13).
+The focus is correctness of features that had been merged without working tests, plus a CI
+pipeline that tells the truth.
+
+### Security
+- **Rate limiting:** `X-Forwarded-For` is honoured only when the direct peer is a
+  configured trusted proxy. Previously any LAN client could spoof the header to bypass the
+  login rate limit (FR-19). (#10)
+- **Nmap adapter:** consent is now a real two-step operator gate, with tokens that are
+  single-use, expiring, and bound to one target and port list. Previously `scan()`
+  approved its own request. Targets are restricted to private LAN addresses; previously
+  only *public* addresses were accepted. Fragile devices are refused, whether flagged by
+  the `fragile` attribute or by trust state. The adapter is not yet wired into the
+  application. (#10)
+- **OTA:** the updater no longer falls back to "any `*.tar.gz`" release asset, which
+  would have selected the Python sdist as an appliance image. (#10)
+- **SSE tickets** are 256-bit random tokens and cannot outlive their session. (#10)
+- `UserRepo.update` accepts only allowlisted column names (defence in depth, Bandit B608). (#10)
+
+### Fixed
+- **Backup and restore** (`sentrypi.services.backup`) rewritten. The previous version could
+  not work:
+  - its archives were invisible to listing;
+  - its metadata was never written;
+  - it verified the audit log with a different hash algorithm, so every real log failed;
+  - its restore `INSERT` had 14 columns but 13 placeholders.
+
+  The rewrite uses SQLite's online backup API with an in-place restore, a SHA-256 sidecar,
+  optional scrypt + AES-256-GCM encryption, a preview/confirm restore with a safety backup,
+  and an audit entry. It is still a library only, with no API, UI or CLI. (#10)
+- **Suricata ingestion** is now wired into the application (`SENTRYPI_SURICATA_ENABLED=1`).
+  The previous adapter filtered on `event` instead of EVE's `event_type`, so it would have
+  discarded every real record. It is now a thin bridge between the tested `EveTailer` and
+  `AlertPipeline.handle_suricata`, and only `alert` records become alerts. (#10)
+- **SSE ticket authentication** (opt-in) never worked, because tickets were written to a
+  repository without a `set` method. (#10)
+- **Scenario replay is timezone-independent.** The time-of-day rules SR-17 and SR-21 read
+  the host's local hour, so the scenario oracle passed in UTC+5 and failed on UTC CI
+  runners. A new optional `Settings.timezone` (default: host local time) fixes this, and
+  the harness pins UTC. (#9)
+- A Zeek record with an unparsable timestamp produced an alert with `ts=None`; it now
+  falls back to ingest time. (#10)
+
+### Changed
+- **Version source:** `sentrypi.__version__` is the single source; `pyproject.toml`
+  reads it dynamically. (#13)
+- **Release workflow:** the draft release carries a CycloneDX SBOM, takes its notes
+  from this changelog, and is marked as a pre-release for `0.x` and `aN`/`bN`/`rcN`
+  versions. (#13)
+- **CI** is strict:
+  - zero ruff and mypy findings (previously tolerated through baselines);
+  - pip-audit fails on any known vulnerability (previously hidden by `|| true`);
+  - Bandit (medium and above) and Gitleaks (full history, with a negative control) are
+    new;
+  - the coverage floor rose from 75% to 78%;
+  - CI runs on every pull request and on pushes to `main` and `development`.
+
+  (#12)
+- `requirements.lock` is now a universal lock of the full transitive closure (54 pins).
+  `requirements.txt` gains `cryptography`, which was imported but undeclared there. (#12)
+- **Repository layout:** root scratch scripts moved to `archive/` and session reports to
+  `docs/reports/history/`; `docs/` is grouped by purpose. No files were deleted. (#11)
+- `NmapAdapter.scan()` requires `consent_token=`. This breaks the module's API, but it
+  has no callers in the repository. (#10)
+- `BackupService.restore(confirm=False)` is now a side-effect-free preview. (#10)
+
+### Restored
+- The 608-line API integration suite deleted in `40d551c`. It covers T-AU-01, T-AU-04,
+  OQ-05, FR-19, T-UI-02, T-OB-01, T-RM-\* and cross-origin refusal. (#9)
+- The original built-in scenario definitions, edited in `d2c3a76`. (#9)
+
+### Removed
+- The unused `suricata_outputs` setting. `extra="ignore"` means an old value in `.env`
+  is harmless. (#10)
+
+### Known limitations
+- **No hardware validation:** nothing has been validated on a physical Raspberry Pi 5
+  (`docs/testing/HARDWARE_VALIDATION_PLAN.md`; every item is UNVERIFIED).
+- **Libraries with no runtime path:** OTA update, backup/restore and the Nmap adapter are
+  libraries that no runtime path invokes. The threat-intel manager is instantiated but
+  never queried.
+- **Unsigned releases:** do not point the OTA updater at them.
+
+## [0.1.0] - never tagged
+
+The state of `main` at `ce151f7` (2026-12-06), reconstructed from the commit history.
+
+### Added
+- Appliance MVP (`074b983`):
+  - Flask API and a static dashboard with Layman and Professional modes;
+  - single-account authentication with bcrypt, JWT sessions, TOTP and a recovery key;
+  - a static rules engine (SR-01…SR-21) with MITRE mapping;
+  - Isolation Forest anomaly detection;
+  - device discovery with fragile-device classification;
+  - two-phase remediation with a hash-chained audit log;
+  - a hardware abstraction layer with mock, lab and real bundles, plus a scenario
+    simulator;
+  - ntfy notifications, an LLM translation worker (templates or llama.cpp), and
+    vulnerability scanning with CVE lookup.
+- GitHub Actions CI and draft-release workflows (`1ce3229`, `3554fae`, `4ab52a4`).
+- Runtime and security hardening (`13b50d0`), lab nftables namespace isolation and
+  IPv6 MAC-block fixes (`2dd59ac`…`65a83b5`, PR #5), and secured socket feeds (`4e34924`).
+- Snort and Zeek adapters, threat intelligence, a TLS reverse-proxy configuration, and
+  production security settings (`f0df5aa`).
+- Backup service, DNS-security and monitoring adapters, and the Nmap adapter (`31b3bb8`).
+  The backup service and Nmap adapter were defective; see 0.2.0.
+- Suricata adapter and OTA asset naming (`40d551c`). Defective; see 0.2.0.
+
+### Regressions introduced in this period (all addressed in 0.2.0)
+- `40d551c` deleted the API integration suite and `d2c3a76` edited scenario inputs. Both
+  were done to make CI pass, and CI stayed red on every run from `3daf595` to `ce151f7`.

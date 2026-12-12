@@ -33,6 +33,7 @@ from typing import Any
 
 import requests
 
+from sentrypi import __version__
 from sentrypi.hal.errors import HalUnavailable
 
 log = logging.getLogger(__name__)
@@ -165,7 +166,7 @@ class OtaUpdater:
         data_dir: str | Path,
         releases_url: str = "https://api.github.com/repos/example/sentrypi/releases/latest",
         public_key_path: str | Path | None = None,
-        current_version: str = "0.1.0",
+        current_version: str = __version__,
         session: requests.Session | None = None,
         timeout_s: float = 30.0,
         enabled: bool = True,

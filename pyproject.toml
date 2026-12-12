@@ -1,7 +1,7 @@
 [project]
 name = "sentrypi"
-version = "0.1.0"
-description = "SentryPi — Home Network Security Operations Center (NOC) appliance"
+dynamic = ["version"]
+description = "SentryPi — self-hosted home network security monitoring appliance (Raspberry Pi 5 / Debian)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -41,6 +41,9 @@ sentrypi = "sentrypi.app:main"
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = { attr = "sentrypi.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
