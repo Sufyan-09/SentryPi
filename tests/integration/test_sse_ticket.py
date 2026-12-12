@@ -8,10 +8,9 @@ rejected; the feature could never work. These tests drive the real Flask app.
 from __future__ import annotations
 
 import pytest
+from test_api import full_access  # tests/ dirs are on sys.path (rootdir prepend)
 
 from sentrypi.api.auth import AuthService
-
-from test_api import full_access  # tests/ dirs are on sys.path (rootdir prepend)
 
 PASSWORD = "Seed-Password-12345"
 

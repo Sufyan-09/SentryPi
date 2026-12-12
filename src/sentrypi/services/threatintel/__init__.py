@@ -281,7 +281,7 @@ class AbuseIPDBClient(ThreatIntelClient):
             "Key": self.api_key,
             "Accept": "application/json",
         }
-        params = {"ipAddress": ip, "maxAgeInDays": 90}
+        params: dict[str, str | int] = {"ipAddress": ip, "maxAgeInDays": 90}
         try:
             resp = requests.get(f"{self.api_url}/check", headers=headers, params=params, timeout=self.timeout_s)
         except requests.RequestException as exc:
