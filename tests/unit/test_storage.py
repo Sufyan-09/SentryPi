@@ -61,3 +61,16 @@ def test_an_empty_migrations_directory_is_an_error(tmp_path, monkeypatch):
         raise AssertionError("an empty migration directory must fail loudly")
     finally:
         db.close()
+
+
+def test_user_update_refuses_columns_outside_the_allowlist(repos):
+    """Column names are interpolated into SQL, so only known columns may be written."""
+    import pytest
+
+    user_id = repos.users.create("admin", "hash", must_change=True, recovery_hash="r")
+    repos.users.update(user_id, failed_attempts=2)
+    assert repos.users.get(user_id)["failed_attempts"] == 2
+    with pytest.raises(ValueError, match="not an updatable"):
+        repos.users.update(user_id, **{"failed_attempts=0, password_hash": "x"})
+    with pytest.raises(ValueError, match="not an updatable"):
+        repos.users.update(user_id, created_ts=0)  # real column, but not updatable
