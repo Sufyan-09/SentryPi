@@ -69,6 +69,7 @@ def test_every_referenced_asset_is_served(client, index_html):
     assert refs, "index.html references no local assets"
     for ref in refs:
         response = client.get(ref)
+        response.close()  # send_file streams the file; close it so no handle leaks
         assert response.status_code == 200, f"{ref} -> {response.status_code}"
         if ref.endswith(".css"):
             assert "text/css" in response.headers["Content-Type"], ref
