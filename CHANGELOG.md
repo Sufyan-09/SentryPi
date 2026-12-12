@@ -31,6 +31,16 @@ pipeline that tells the truth.
 - `UserRepo.update` accepts only allowlisted column names (defence in depth, Bandit B608). (#10)
 
 ### Fixed
+- **The dashboard was unusable after login.** In every browser, the forced first-login
+  password change failed with "CSRF token missing or mismatched". `f0df5aa` moved the
+  session into an HttpOnly cookie and dropped `token` from the login response, but
+  `app.js` still expected a bearer token and never sent `X-CSRF-Token`. The dashboard now
+  follows the cookie + double-submit CSRF contract. It no longer stores a credential in
+  `localStorage` or puts one in the SSE URL, and sign-out revokes the server session.
+  Traffic-map markers were blocked by the CSP and are now styled through the CSSOM. Found
+  with a new headless-Chrome test. (#10)
+- On Windows, opening a non-database file leaked the SQLite connection and kept the file
+  locked. Found by the Windows CI cell. (#10)
 - **Backup and restore** (`sentrypi.services.backup`) rewritten. The previous version could
   not work:
   - its archives were invisible to listing;
@@ -66,6 +76,7 @@ pipeline that tells the truth.
   - Bandit (medium and above) and Gitleaks (full history, with a negative control) are
     new;
   - the coverage floor rose from 75% to 78%;
+  - a new `e2e` job drives the dashboard in headless Chrome;
   - CI runs on every pull request and on pushes to `main` and `development`.
 
   (#12)

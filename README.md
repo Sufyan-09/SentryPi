@@ -67,7 +67,7 @@ Status legend:
 | Authentication | Verified | One account; bcrypt; JWT sessions; idle timeout; TOTP; single-use recovery key; login rate limit; CSRF; forced first-login password change |
 | Two-phase remediation with hash-chained audit log and rollback | Verified | `services/remediation`. The audit log is append-only by SQLite trigger |
 | Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned |
-| Dashboard (static HTML/CSS/vanilla JS) with Home and Professional modes | Verified (served, assets, CSP) | No browser end-to-end tests yet |
+| Dashboard (static HTML/CSS/vanilla JS) with Home and Professional modes | Verified | A headless-Chrome test in CI covers login, the forced password change, live alerts, both modes and sign-out. The first-login flow was broken until 0.2.0 |
 | Live events over SSE and Socket.IO | Verified | The opt-in SSE ticket flow was fixed in 0.2.0 |
 | Snort IDS ingestion (JSON alert log) | Verified (with fixtures) | Opt-in; Snort runs as its own service |
 | Suricata IDS ingestion (`eve.json`) | Verified (with fixtures) | Opt-in (`SENTRYPI_SURICATA_ENABLED`). Wired in 0.2.0 |
@@ -175,7 +175,7 @@ take the home network offline if misconfigured, and that is why it has a watchdo
 * OTA, backup/restore, Nmap scans and threat-intel lookups are libraries with no runtime
   path yet, and the nightly vulnerability-scan scheduler is never invoked.
 * Releases are not signed. Do not point the OTA updater at them.
-* No browser end-to-end tests for the dashboard.
+* Browser testing covers one smoke flow (`scripts/e2e_dashboard_smoke.py`), not the whole UI.
 
 ## Releases and versioning
 

@@ -45,8 +45,17 @@ rules, to make a run pass.** Find out why the engine's behaviour changed.
 * **Markers:** `lab` needs root and network namespaces; `pi` needs Raspberry Pi hardware.
   Both are deselected by default, and **no test carries them yet**. Hardware validation is
   a manual plan: [`../testing/HARDWARE_VALIDATION_PLAN.md`](../testing/HARDWARE_VALIDATION_PLAN.md).
-* **The dashboard** is checked by the static-asset tests and by `node --check app.js`.
-  There are **no browser end-to-end tests** yet.
+* **The dashboard** is checked by:
+  * the static-asset and auth-contract tests;
+  * `node --check app.js`;
+  * a **real-browser smoke test**, `scripts/e2e_dashboard_smoke.py` (headless Chrome through
+    Playwright; CI job `e2e`). It covers login, the forced password change, live alerts,
+    Layman hiding and Pro showing rule IDs, map markers, and sign-out surviving a reload.
+    Any console error, failed request or CSP violation fails it. Run it locally with
+    `pip install playwright` and a Chrome or Chromium binary.
+
+  The API tests authenticate with bearer tokens, which are exempt from CSRF. That is why
+  they could not catch the dashboard's cookie/CSRF breakage that the browser test found.
 
 ## Writing tests
 
