@@ -2,7 +2,7 @@
 #
 # A pushed v* tag builds and checksums the release, then a gated job creates a DRAFT
 # GitHub Release. Nothing is published, and nothing is deployed to an appliance: a human
-# reviews the draft, publishes it, and installs it on the Pi (docs/CI_CD.md, "Releases").
+# reviews the draft, publishes it, and installs it on the Pi (docs/development/CI_CD.md, "Releases").
 #
 # Action pins:
 #   actions/checkout          v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -120,7 +120,7 @@ jobs:
           mkdir -p release
           # deploy/install.sh installs from a source tree, so the appliance artifact is
           # the tagged tree itself. It is deliberately NOT named sentrypi.tar.gz (the OTA
-          # updater's asset name) until release signing exists; see docs/CI_CD.md.
+          # updater's asset name) until release signing exists; see docs/development/CI_CD.md.
           git archive --format=tar.gz --prefix="sentrypi-${VERSION}/" \
             -o "release/sentrypi-${VERSION}-appliance.tar.gz" "$GITHUB_SHA"
 
@@ -182,7 +182,7 @@ jobs:
           Verify before installing: \`sha256sum -c SHA256SUMS\`.
 
           This release is **not signed**. Do not expose it to the OTA updater until release
-          signing is in place (docs/CI_CD.md). Install on the appliance manually, following
+          signing is in place (docs/development/CI_CD.md). Install on the appliance manually, following
           the documented procedure.
           EOF
           gh release create "$TAG" release/* \

@@ -222,7 +222,7 @@ class OtaUpdater:
         # Only the two documented asset names are ever considered. There is no
         # "any *.tar.gz" fallback: a release also carries the Python sdist
         # (sentrypi-<ver>.tar.gz), which is not an installable appliance image, and
-        # the release workflow names its archive deliberately (docs/CI_CD.md).
+        # the release workflow names its archive deliberately (docs/development/CI_CD.md).
         url_key: str | None = None
         for key in (names["appliance"], names["legacy"]):
             if key in assets:

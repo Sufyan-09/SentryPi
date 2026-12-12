@@ -12,7 +12,7 @@
 # Run:
 #   sudo caddy run --config /etc/caddy/Caddyfile
 #
-# See docs/deploy/CADDY.md for full deployment instructions.
+# See docs/deployment/CADDY.md for full deployment instructions.
 
 {
     email admin@example.com

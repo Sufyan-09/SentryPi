@@ -5,7 +5,7 @@
 **Working directory:** `C:\Users\User\Documents\GitHub\SentryPi`  
 **Constraint:** assessment only — no files modified, no commits created, no dependencies installed.
 
-**Gap:** The user-promised "major reference/test report" has not been provided. The file `07_MASTER_IMPLEMENTATION_PLAN.md` referenced by `docs/STATUS.md:3` does not exist in the repository. The comparison table required by the master execution prompt (reference requirement → existing implementation → missing work → recommendation) cannot be completed until that report is supplied.
+**Gap:** The user-promised "major reference/test report" has not been provided. The file `07_MASTER_IMPLEMENTATION_PLAN.md` referenced by `docs/planning/STATUS.md:3` does not exist in the repository. The comparison table required by the master execution prompt (reference requirement → existing implementation → missing work → recommendation) cannot be completed until that report is supplied.
 
 ---
 
@@ -73,7 +73,7 @@ Each feature is assigned one of: COMPLETE, MOSTLY COMPLETE, PARTIALLY COMPLETE, 
 | 7 | Alert pipeline + MITRE | COMPLETE | `services/alerts/pipeline.py`, `services/alerts/mitre.py` | None material |
 | 8 | Authentication + MFA | MOSTLY COMPLETE | `api/auth.py:81-84` (bcrypt 12), `35-36` (jwt/pyotp imports), `133-162` (bootstrap), `231-272` (JWT/idle), `345-371` (TOTP/recovery) | 27 tests blocked locally by missing `jwt`; TOTP secret plaintext |
 | 9 | REST API | MOSTLY COMPLETE | 42 route decorators in `api/routes.py`; auth guard `PUBLIC_ROUTES:41-46`; same-origin `routes.py:129-135`; Layman filter `routes.py:48-68,104-126` | No OpenAPI contract (`docs/openapi.yaml` absent) |
-| 10 | Remediation | MOSTLY COMPLETE | `services/remediation/service.py` two-phase; request→confirm→execute→audit→rollback; target validation `service.py:275-308` | Real actuation unverified; `dns_block` decision conflict (`docs/STATUS.md:86` vs code) |
+| 10 | Remediation | MOSTLY COMPLETE | `services/remediation/service.py` two-phase; request→confirm→execute→audit→rollback; target validation `service.py:275-308` | Real actuation unverified; `dns_block` decision conflict (`docs/planning/STATUS.md:86` vs code) |
 | 11 | Discovery | PARTIALLY COMPLETE | `services/discovery/registry.py` passive frames, OUI seed, fragile classifier, grace policy | No real OUI DB, no DHCP lease ingestion, no real mDNS/SSDP producer |
 | 12 | Anomaly detection | PARTIALLY COMPLETE | `services/anomaly/model.py` pure Isolation Forest + optional sklearn backend | One reproduced sklearn test failure (`tests/unit/test_anomaly.py:85-88`) |
 | 13 | Feeds + GeoIP | PARTIALLY COMPLETE | `services/feeds/manager.py` Tor/FireHOL/Hagezi; private-IP guard `manager.py:280-284` | No feed signature verification |
@@ -92,9 +92,9 @@ Each feature is assigned one of: COMPLETE, MOSTLY COMPLETE, PARTIALLY COMPLETE, 
 | 26 | CI/CD | PARTIALLY COMPLETE | `.github/workflows/ci.yml` 5-cell matrix; lint ratchets; coverage floor; package smoke; nft syntax job | No green run observed (GitHub API 404 unauthenticated; `gh` not installed) |
 | 27 | Test suite | PARTIALLY COMPLETE | 428 collected; 390 passed / 10 skipped / 1 failed / 27 errors locally | 27 errors = missing `jwt`; 1 failure = sklearn skip guard |
 | 28 | OpenAPI contract | NOT STARTED | `docs/openapi.yaml` absent | DEC-08 unmet |
-| 29 | TLS / HTTPS | NOT STARTED | No TLS termination anywhere | C-9 open (`docs/STATUS.md:222`) |
+| 29 | TLS / HTTPS | NOT STARTED | No TLS termination anywhere | C-9 open (`docs/planning/STATUS.md:222`) |
 | 30 | Release signing | NOT STARTED | `release.yml:184-185` explicitly unsigned | OTA rejects unsigned updates |
-| 31 | Hardware validation | NOT STARTED | No `docs/hardware-results.md`; HIL-01…14 never run | Pi 5 untested |
+| 31 | Hardware validation | NOT STARTED | No `docs/testing/HARDWARE_VALIDATION_PLAN.md`; HIL-01…14 never run | Pi 5 untested |
 | 32 | Release documentation | NOT STARTED | `INSTALL`/`RECOVERY`/`MAINTENANCE`/`LIMITATIONS`/`CHANGELOG` absent | Operator runbooks missing |
 | 33 | Hardening / e2e / a11y / perf | NOT STARTED | No `tests/system/`; no Playwright/axe/pip-audit | Production quality gates absent |
 | 34 | IDS/NSM integration | IN DEVELOPMENT | `EveTailer` `services/capture/aggregator.py:236` + Scapy capture | No Suricata/Zeek/Snort deployment |
@@ -142,7 +142,7 @@ Run with `C:\Python314\python.exe -m pytest -q -p no:cacheprovider` on Windows, 
 | D-14 | Medium | No dependency lockfile / pip-audit / SBOM / SAST | `requirements.txt:1-12` (ranges only); `pyproject.toml:10-35` (ranges only); `dependabot.yml:4-11` (Actions only) |
 | D-15 | Medium | Installer OS assumptions | `install.sh:39` (`rsync`), `45-48` (venv), `53` (`scapy/nmap/zeroconf` import check) without installing OS packages |
 | D-16 | High | AP onboarding mode unimplemented | `hal/real/drivers.py:525-533` raises `HalUnavailable` |
-| D-17 | Medium | `dns_block` documentation/code conflict | `service.py:37` lists it; `docs/STATUS.md:86` says excluded (DEC-10) |
+| D-17 | Medium | `dns_block` documentation/code conflict | `service.py:37` lists it; `docs/planning/STATUS.md:86` says excluded (DEC-10) |
 | D-18 | Medium | `_same_origin()` accepts missing `Origin` header | `routes.py:129-135` |
 | D-19 | Low | In-memory rate limiter | `app.py:195` (`storage_uri="memory://"`) |
 | D-20 | Low | Bootstrap password printed to journal | `auth.py:146-162`; `install.sh:81` |
@@ -171,21 +171,21 @@ Run with `C:\Python314\python.exe -m pytest -q -p no:cacheprovider` on Windows, 
 | Claim | Source | Measured |
 |---|---|---|
 | "334 passed, 4 skipped" | `README.md:104` | 428 collected; 390 passed / 10 skipped / 1 failed / 27 errors |
-| "418 passed, 4 skipped; 422 collected" | `docs/STATUS.md:16,33` | 428 collected |
-| "79% coverage" | `docs/STATUS.md:19,34` | Prior run excluding blocked files measured 67%; not directly comparable |
-| "4 commits" / "single commit" | `docs/STATUS.md:36,143` | 6 commits visible on `main` |
-| "41 handlers" | `docs/STATUS.md:84` | 42 route decorators |
-| "all 8 scenarios as specified" | `docs/STATUS.md:72` | Count-based replay passes; exact rule sets differ for 2 scenarios |
-| "DNS-block correctly excluded (DEC-10)" | `docs/STATUS.md:86` | Code supports `dns_block`; helper implements `dns.block` |
+| "418 passed, 4 skipped; 422 collected" | `docs/planning/STATUS.md:16,33` | 428 collected |
+| "79% coverage" | `docs/planning/STATUS.md:19,34` | Prior run excluding blocked files measured 67%; not directly comparable |
+| "4 commits" / "single commit" | `docs/planning/STATUS.md:36,143` | 6 commits visible on `main` |
+| "41 handlers" | `docs/planning/STATUS.md:84` | 42 route decorators |
+| "all 8 scenarios as specified" | `docs/planning/STATUS.md:72` | Count-based replay passes; exact rule sets differ for 2 scenarios |
+| "DNS-block correctly excluded (DEC-10)" | `docs/planning/STATUS.md:86` | Code supports `dns_block`; helper implements `dns.block` |
 | CI green | implied by docs | UNVERIFIED |
 
 ---
 
 ## G. Reference report status
 
-The master execution prompt requires analysis of a "major reference/test report" and a comparison table. That report has **not been provided** in this conversation. `07_MASTER_IMPLEMENTATION_PLAN.md` (referenced at `docs/STATUS.md:3`) does not exist in the repository. This is a blocker for Step 4 of the master prompt, not for the repository audit itself.
+The master execution prompt requires analysis of a "major reference/test report" and a comparison table. That report has **not been provided** in this conversation. `07_MASTER_IMPLEMENTATION_PLAN.md` (referenced at `docs/planning/STATUS.md:3`) does not exist in the repository. This is a blocker for Step 4 of the master prompt, not for the repository audit itself.
 
-**Next step:** request the reference report, then complete the comparison table in `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md`.
+**Next step:** request the reference report, then complete the comparison table in `docs/architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`.
 
 ---
 

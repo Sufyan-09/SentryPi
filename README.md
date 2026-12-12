@@ -32,4 +32,4 @@ will start producing alerts, demonstrating the detection pipeline.
 
 ---
 
-[Full Project Report](docs/SENTRYPI_COMPLETE_PROJECT_REPORT.md)
+[Full Project Report](docs/reports/SENTRYPI_COMPLETE_PROJECT_REPORT.md)

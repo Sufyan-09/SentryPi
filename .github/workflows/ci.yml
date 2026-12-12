@@ -2,7 +2,7 @@
 # SentryPi continuous integration.
 #
 # Runs untrusted pull-request code with a read-only token and no secrets. Nothing here
-# deploys, publishes, or touches a real appliance. See docs/CI_CD.md for the full design.
+# deploys, publishes, or touches a real appliance. See docs/development/CI_CD.md for the full design.
 #
 # Action pins (update via Dependabot, .github/dependabot.yml):
 #   actions/checkout        v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1

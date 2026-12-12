@@ -7,7 +7,7 @@
 # Copy to /etc/nginx/conf.d/sentrypi.conf and adjust the domain/IP and certificate
 # paths. Test with: nginx -t
 #
-# See docs/deploy/CADDY.md (or NGINX.md) for full deployment instructions.
+# See docs/deployment/CADDY.md (or NGINX.md) for full deployment instructions.
 
 # Management interface — HTTPS only, proxied to the local Flask appliance.
 server {
