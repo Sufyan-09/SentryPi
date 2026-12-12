@@ -4,7 +4,7 @@
 |---|---|
 | Repository | <https://github.com/Sufyan-09/SentryPi> (private) |
 | Audit baseline | `main` = `development` = `ce151f7` (2026-12-06) |
-| Work period | 2026-12-12 |
+| Work period | 2026-12-12 to 2026-12-13 (PKT) |
 | Delivered as | Five stacked pull requests, #9 to #13 |
 | Evidence standard | Every "done" below has a commit, a test, a CI run, or a command output. Anything unverified is labelled so |
 
