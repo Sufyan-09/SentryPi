@@ -163,6 +163,28 @@ def api_reference() -> str:
     return "".join(lines)
 
 
+def _type_name(ann: object) -> str:
+    """Render a type annotation identically on every Python version.
+
+    ``str | None`` is ``types.UnionType``; its ``__name__`` is "Union" on 3.14 but absent
+    before, and ``str()`` spellings differ too, so build the text from origin and args.
+    """
+    import types
+    import typing
+
+    if ann is type(None):
+        return "None"
+    origin, args = typing.get_origin(ann), typing.get_args(ann)
+    if origin in (typing.Union, types.UnionType):
+        return " | ".join(_type_name(a) for a in args)
+    if origin is typing.Literal:
+        return "Literal[" + ", ".join(repr(a) for a in args) + "]"
+    if origin is not None:
+        name = getattr(origin, "__name__", str(origin))
+        return f"{name}[{', '.join(_type_name(a) for a in args)}]" if args else name
+    return getattr(ann, "__name__", str(ann).replace("typing.", ""))
+
+
 def configuration_reference() -> str:
     from pydantic_core import PydanticUndefined
 
@@ -182,8 +204,7 @@ def configuration_reference() -> str:
     ]
     secretish = ("key", "token", "secret", "password")
     for name, field in Settings.model_fields.items():
-        ann = field.annotation
-        type_name = getattr(ann, "__name__", None) or str(ann).replace("typing.", "")
+        type_name = _type_name(field.annotation)
         default = field.default
         if default is PydanticUndefined:
             shown = "*(required)*"

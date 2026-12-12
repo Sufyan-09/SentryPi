@@ -12,13 +12,13 @@ server.
 
 | Variable | Type | Default |
 |---|---|---|
-| `SENTRYPI_ENV` | `Literal` | `'dev'` |
-| `SENTRYPI_HAL` | `Literal` | `'mock'` |
-| `SENTRYPI_TOPOLOGY` | `Literal` | `'behind_router'` |
+| `SENTRYPI_ENV` | `Literal['dev', 'prod']` | `'dev'` |
+| `SENTRYPI_HAL` | `Literal['mock', 'lab', 'real']` | `'mock'` |
+| `SENTRYPI_TOPOLOGY` | `Literal['behind_router', 'downstream_of_router']` | `'behind_router'` |
 | `SENTRYPI_DATA_DIR` | `Path` | `data` |
 | `SENTRYPI_DB_PATH` | `Path` | `data/sentrypi.db` |
 | `SENTRYPI_CONFIG_DIR` | `Path` | `<repository>/config` |
-| `SENTRYPI_CACHE_BACKEND` | `Literal` | `'auto'` |
+| `SENTRYPI_CACHE_BACKEND` | `Literal['auto', 'memory', 'redis']` | `'auto'` |
 | `SENTRYPI_REDIS_URL` | `str` | `'redis://localhost:6379/0'` |
 | `SENTRYPI_SECRET_KEY` | `str` | *(development placeholder; set a real value)* |
 | `SENTRYPI_JWT_ACCESS_MIN` | `int` | `15` |
@@ -36,7 +36,7 @@ server.
 | `SENTRYPI_WHATSAPP_TO` | `str` | *(empty)* |
 | `SENTRYPI_NVD_API_KEY` | `str` | *(empty)* |
 | `SENTRYPI_LLM_ENABLED` | `bool` | `True` |
-| `SENTRYPI_LLM_MODE` | `Literal` | `'template'` |
+| `SENTRYPI_LLM_MODE` | `Literal['template', 'llama']` | `'template'` |
 | `SENTRYPI_LLM_MODEL_PATH` | `Path` | `data/models/qwen2.5-1.5b-instruct-q4_k_m.gguf` |
 | `SENTRYPI_TIME_SCALE` | `float` | `1.0` |
 | `SENTRYPI_RETENTION_DAYS` | `int` | `30` |
@@ -66,7 +66,7 @@ server.
 | `SENTRYPI_SURICATA_INTERFACE` | `str | None` | *(empty)* |
 | `SENTRYPI_ZEEK_ENABLED` | `bool` | `False` |
 | `SENTRYPI_ZEEK_LOG_DIR` | `str` | `'/opt/zeek/logs/current'` |
-| `SENTRYPI_ZEEK_LOG_FILES` | `list` | *(required)* |
+| `SENTRYPI_ZEEK_LOG_FILES` | `list[str]` | *(required)* |
 | `SENTRYPI_ZEEK_POLL_INTERVAL_S` | `float` | `5.0` |
 | `SENTRYPI_CROWDSEC_ENABLED` | `bool` | `False` |
 | `SENTRYPI_CROWDSEC_API_URL` | `str` | `'https://api.crowdsec.net/v1'` |
@@ -78,10 +78,10 @@ server.
 | `SENTRYPI_ABUSEIPDB_API_KEY` | `str` | *(empty)* |
 | `SENTRYPI_ABUSEIPDB_API_URL` | `str` | `'https://api.abuseipdb.com/api/v2'` |
 | `SENTRYPI_DNS_SECURITY_ENABLED` | `bool` | `False` |
-| `SENTRYPI_DNS_SECURITY_PROVIDER` | `Optional` | *(empty)* |
+| `SENTRYPI_DNS_SECURITY_PROVIDER` | `Literal['pihole', 'adguard'] | None` | *(empty)* |
 | `SENTRYPI_DNS_SECURITY_LOG_PATH` | `str` | `'/var/log/pihole.log'` |
 | `SENTRYPI_MONITORING_ENABLED` | `bool` | `False` |
-| `SENTRYPI_MONITORING_PROVIDER` | `Optional` | *(empty)* |
+| `SENTRYPI_MONITORING_PROVIDER` | `Literal['netdata', 'uptime_kuma'] | None` | *(empty)* |
 | `SENTRYPI_MONITORING_API_URL` | `str` | `'http://localhost:19999'` |
 | `SENTRYPI_MONITORING_API_KEY` | `str` | *(empty)* |
 | `SENTRYPI_PRODUCTION` | `bool` | `False` |
@@ -97,7 +97,7 @@ server.
 | `SENTRYPI_SSE_TICKET_ENABLED` | `bool` | `False` |
 | `SENTRYPI_SSE_TICKET_TTL_S` | `int` | `300` |
 | `SENTRYPI_SSE_TICKET_MAX_USES` | `int` | `1` |
-| `SENTRYPI_TRUSTED_PROXIES` | `list` | *(required)* |
+| `SENTRYPI_TRUSTED_PROXIES` | `list[str]` | *(required)* |
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
