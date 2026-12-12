@@ -69,6 +69,10 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
             row = auth.sessions.get(session_id) if auth.sessions else None
             if row is None or row.get("revoked"):
                 raise AuthError("Session unknown or revoked", code="session_unknown")
+            # The bearer path enforces the session's absolute expiry; a ticket must not
+            # outlive the session it was issued for.
+            if time.time() > float(row.get("expires_ts") or 0):
+                raise AuthError("Session expired", code="session_expired")
             user = auth.users.get(row["user_id"]) if auth.users else None
             if user is None:
                 raise AuthError("Unknown user", code="user_unknown")
