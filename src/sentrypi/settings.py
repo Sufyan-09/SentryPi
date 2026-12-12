@@ -188,6 +188,24 @@ class Settings(BaseSettings):
     # ``python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"``.
     totp_encryption_key: str = ""
 
+    # Zone for the time-of-day rules (SR-17/SR-21) and the 02:00 scan window, as an
+    # IANA name such as "Asia/Karachi" or "UTC". Unset = the host's local time, which is
+    # what an appliance wants; simulations pin it so a replay is machine-independent.
+    timezone: str | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        from sentrypi.clock import resolve_timezone
+
+        try:
+            resolve_timezone(v)
+        except Exception as exc:  # ZoneInfoNotFoundError, ValueError
+            raise ValueError(f"unknown timezone {v!r}") from exc
+        return v
+
     @field_validator("log_level")
     @classmethod
     def _upper(cls, v: str) -> str:

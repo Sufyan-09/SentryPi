@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sentrypi.clock import Clock
+from sentrypi.clock import Clock, resolve_timezone
 from sentrypi.core.events import EV_DEVICE_UPDATED, EV_SYSTEM, EventBus
 from sentrypi.core.ids import stable_id
 from sentrypi.core.models import (
@@ -162,11 +162,13 @@ class Application:
         self.oui = OuiDb(settings.config_dir / "oui.txt")
         self.discovery = DiscoveryService(self.devices, oui_db=self.oui)
         self.mitre = MitreMapper(settings.config_dir / "mitre_map.yaml")
+        self.tz = resolve_timezone(settings.timezone)
         self.rules = RuleEngine(
             load_rules(settings.config_dir / "static_rules.yaml"),
             metric_repo=self.metrics,
             trust_lookup=self._trust_of,
             device_name_lookup=self._name_of,
+            tz=self.tz,
         )
         self.mitre.verify_coverage(
             [s.id for s in self.rules.specs],
@@ -244,7 +246,7 @@ class Application:
             cve_client=CveClient(cache=self.cache, api_key=settings.nvd_api_key),
             cve_repo=self.cve_repo,
         )
-        self.scan_scheduler = ScanScheduler(self.scanner)
+        self.scan_scheduler = ScanScheduler(self.scanner, tz=self.tz)
         self.remediation = RemediationService(
             bridge=self.bridge,
             pending=self.pending,
