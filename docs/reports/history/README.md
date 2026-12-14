@@ -11,7 +11,7 @@ status claims.**
 > failed lint, tests (coverage 68.81% < 75%), scenarios, packaging and dependency
 > audit. The green claims were also obtained partly by deleting the API integration
 > test suite (`40d551c`) and editing scenario inputs (`d2c3a76`), both reverted since.
-> See `docs/reports/SENTRYPI_COMPLETE_REPOSITORY_AUDIT_AND_IMPLEMENTATION_REPORT.md`
+> See [`../SENTRYPI_COMPLETE_REPOSITORY_AUDIT_AND_IMPLEMENTATION_REPORT.md`](../SENTRYPI_COMPLETE_REPOSITORY_AUDIT_AND_IMPLEMENTATION_REPORT.md)
 > for the verified state.
 
 | File | Origin commit | What it is |

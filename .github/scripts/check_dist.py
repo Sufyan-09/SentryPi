@@ -50,12 +50,19 @@ def fail(msg: str) -> None:
 
 
 def project_version() -> str:
+    """The version from its single source, sentrypi.__version__ (pyproject is dynamic)."""
     with (ROOT / "pyproject.toml").open("rb") as fh:
-        version = tomllib.load(fh)["project"]["version"]
+        project = tomllib.load(fh)["project"]
+    if "version" in project or "version" not in project.get("dynamic", []):
+        fail("pyproject.toml must declare `dynamic = [\"version\"]` and no static version")
     init = (ROOT / "src" / "sentrypi" / "__init__.py").read_text(encoding="utf-8")
     match = re.search(r'^__version__\s*=\s*"([^"]+)"', init, re.M)
-    if not match or match[1] != version:
-        fail(f"sentrypi.__version__ ({match[1] if match else 'missing'}) != pyproject ({version})")
+    if not match:
+        fail("sentrypi.__version__ is missing")
+        return "0"
+    version = match[1]
+    if not re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", version):
+        fail(f"sentrypi.__version__ {version!r} is not MAJOR.MINOR.PATCH[aN|bN|rcN]")
     return version
 
 

@@ -1,0 +1,36 @@
+# SentryPi documentation
+
+| Area | Document |
+|---|---|
+| **Start here** | [`../README.md`](../README.md): what SentryPi is, the feature status table, quick start |
+| Architecture | [`architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md): process model, modules, tick, security boundaries, HAL |
+| | [`architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`](architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md): why each external tool was chosen |
+| Development | [`development/TESTING.md`](development/TESTING.md): running and writing tests, scenario regression |
+| | [`development/CI_CD.md`](development/CI_CD.md): every CI gate, running them locally, manual deployment |
+| | [`development/API_REFERENCE.md`](development/API_REFERENCE.md): all REST endpoints (generated) |
+| | [`development/CONFIGURATION.md`](development/CONFIGURATION.md): all `SENTRYPI_*` settings (generated) |
+| Deployment | [`../deploy/README.md`](../deploy/README.md): installer, systemd units, privilege model |
+| | [`deployment/CADDY.md`](deployment/CADDY.md): TLS reverse proxy |
+| | [`deployment/BACKUP_AND_RESTORE.md`](deployment/BACKUP_AND_RESTORE.md) and [`deployment/DISASTER_RECOVERY.md`](deployment/DISASTER_RECOVERY.md) |
+| Security | [`../SECURITY.md`](../SECURITY.md): reporting, supported versions, security model summary |
+| Testing on hardware | [`testing/HARDWARE_VALIDATION_PLAN.md`](testing/HARDWARE_VALIDATION_PLAN.md): Pi 5 procedure (**all UNVERIFIED**) |
+| | [`testing/FYP_EXPERIMENTAL_VALIDATION_MATRIX.md`](testing/FYP_EXPERIMENTAL_VALIDATION_MATRIX.md) |
+| Releases | [`releases/RELEASING.md`](releases/RELEASING.md): versioning, cutting a release, validating, rolling back. See also [`../CHANGELOG.md`](../CHANGELOG.md) |
+| UI design | [`ui/DESIGN_SYSTEM.md`](ui/DESIGN_SYSTEM.md), [`ui/contrast-report.md`](ui/contrast-report.md), [`ui/AUDIT.md`](ui/AUDIT.md) |
+| Reports | [`reports/SENTRYPI_COMPLETE_REPOSITORY_AUDIT_AND_IMPLEMENTATION_REPORT.md`](reports/SENTRYPI_COMPLETE_REPOSITORY_AUDIT_AND_IMPLEMENTATION_REPORT.md): **current, verified state** |
+| | [`reports/SENTRYPI_COMPLETE_PROJECT_REPORT.md`](reports/SENTRYPI_COMPLETE_PROJECT_REPORT.md), FYP reports, [`reports/history/`](reports/history/README.md): earlier reports (some claims superseded) |
+| Planning (historical) | [`planning/`](planning/): roadmap, progress, status, session hand-offs |
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Dashboard login loops back to the password screen | The seeded password must be changed first (T-AU-01). Use the change-password screen |
+| `SENTRYPI_SECRET_KEY must be set to a real value when env=prod` | Set a long random `SENTRYPI_SECRET_KEY` in `/etc/sentrypi.env` |
+| `HAL='real' cannot run in simulation mode` | Start with `--no-simulate`, as the shipped systemd unit does |
+| No alerts in mock mode | Start with `--scenario <name>`; `quiet_home` and `fragile_medical` are silent by design |
+| Time-of-day rules (SR-17/SR-21) fire at unexpected hours | Set `SENTRYPI_TIMEZONE` (IANA name, such as `Asia/Karachi`); unset means the host's local time |
+| Suricata alerts do not appear | `SENTRYPI_SURICATA_ENABLED=1`; `eve-log` enabled with the `alert` type; the path in `SENTRYPI_SURICATA_EVE_LOG` is readable by the `sentrypi` user. Lines already in the file at start are not replayed. See `/api/v1/status` → `suricata` |
+| `429 rate_limited` behind a reverse proxy | Set `SENTRYPI_TRUSTED_PROXIES` to the proxy's address so the real client IP is used |
+| `hardware profile not found` when running an installed wheel | The wheel does not ship `config/`. Set `SENTRYPI_CONFIG_DIR` |
+| Bridge rolled back by itself | The watchdog found the bridge unverified within `SENTRYPI_BRIDGE_WATCHDOG_S`. Check interface names in `config/hardware.pi5.yaml` (`ip -br link`) |
