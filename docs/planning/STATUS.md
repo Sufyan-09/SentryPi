@@ -65,7 +65,7 @@ Two honest adjustments for a repo that is not yet committed or CI-checked:
 | Module | Status | Evidence in this repo | Gaps / Δ |
 |---|---|---|---|
 | MOD-001 Repository foundation | **Implemented** | `pyproject.toml` (markers + `addopts` with `-m 'not lab and not pi'`), `.gitignore`, `.env.example`, `README.md`, full tree | `docs/` holds **only** `BRAINSTORM.md` — **docs 01–07 are absent**, so MS-0's condition fails. No `requirements.lock`. No `tests/unit/test_smoke.py`. Nothing committed |
-| MOD-002 CI baseline | **Integrated** | `.github/workflows/ci.yml` (hygiene, nftables `-c` check, lint ratchets, 5-cell test matrix, package smoke) and `release.yml`; `docs/CI_CD.md` documents the design | Cannot be *observed* green from this laptop — every claim rests on the local commands above |
+| MOD-002 CI baseline | **Integrated** | `.github/workflows/ci.yml` (hygiene, nftables `-c` check, lint ratchets, 5-cell test matrix, package smoke) and `release.yml`; `docs/development/CI_CD.md` documents the design | Cannot be *observed* green from this laptop — every claim rests on the local commands above |
 | MOD-003 Configuration | **Integrated** | `settings.py` (81 %), `config/hardware.dev.yaml`, `config/hardware.pi5.yaml`; T-CF-01 present | — |
 | MOD-004 Core primitives | **Integrated** | `core/models.py` (92 %), `core/events.py` (88 %), `core/ids.py` (100 %); `core/` total **92 %** ≥ Phase-1's 90 % | **Δ** no `core/logging.py`, no `core/repositories.py`, no `storage/fakes.py`; the clock is `clock.py` at package root, not `core/clock.py`. In-memory repo fakes do not exist — tests run against real SQLite |
 | MOD-005 HAL + mocks | **Integrated** | `hal/interfaces.py` declares **all six** protocols (`PacketSource`, `BridgeController`, `SystemHealth`, `Watchdog`, `DeviceIdentity`, `AccessPointController`); mock drivers 90 %/81 %; import guard holds — `scapy` appears **only** in `hal/real/drivers.py` | — |
@@ -98,7 +98,7 @@ Two honest adjustments for a repo that is not yet committed or CI-checked:
 | MOD-032 Real HAL drivers | **Hardware Validation Pending** | `hal/real/drivers.py` (554 lines) incl. `PrivilegedHelperClient`; `deploy/sentrypi_helper.py` (root, allow-list, `SO_PEERCRED` peer check, no shell) | **26 % coverage**; never executed on a Pi |
 | MOD-033 System health | **Integrated** | `health/monitor.py` (81 %); T-HL-01 | T-HL-02/03/04 not literal |
 | MOD-034 Pi packaging | **Hardware Validation Pending** | `deploy/install.sh` (idempotent, creates the unprivileged user, generates the secret, enables units), 2 systemd units, final nftables ruleset | `systemd-analyze verify` / a clean-VM install cannot be run on Windows; **C-9 (TLS termination) is still open** — `deploy/README.md` contains no TLS/step-ca decision; DEC-02 (bypass) and DEC-03 (disk key) unmade |
-| MOD-035 Hardware validation | **Planned** | — | No `docs/hardware-results.md`; HIL-01…14 never run; **no Pi in the loop** |
+| MOD-035 Hardware validation | **Planned** | — | No `docs/testing/HARDWARE_VALIDATION_PLAN.md`; HIL-01…14 never run; **no Pi in the loop** |
 | MOD-036 Release docs | **Planned** | — | No `docs/{INSTALL,RECOVERY,MAINTENANCE,LIMITATIONS}.md`, no `CHANGELOG.md` |
 
 ---

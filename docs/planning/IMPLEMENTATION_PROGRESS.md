@@ -35,7 +35,7 @@ All acceptance criteria implemented and tested:
 
 | Gap | Status | Documentation |
 |---|---|---|
-| TLS config files exist (`deploy/caddy/Caddyfile.example`, `deploy/nginx/sentrypi.conf.example`) but need validation documentation | UNVERIFIED | `docs/deploy/CADDY.md` exists; TLS hardening notes needed |
+| TLS config files exist (`deploy/caddy/Caddyfile.example`, `deploy/nginx/sentrypi.conf.example`) but need validation documentation | UNVERIFIED | `docs/deployment/CADDY.md` exists; TLS hardening notes needed |
 | WSGI mode (gunicorn/waitress) not actually tested on Pi | UNVERIFIED | No HIL test written; Windows host can't run gunicorn |
 | Rate limiter still in-memory (Redis not integrated) | DOCUMENTED LIMITATION | `trusted_proxies` configured; shared limiter deferred |
 | TOTP migration path exists but needs testing | NEEDS TESTING | Plaintext secrets still decryptable for migration; round-trip test needed |
@@ -117,7 +117,7 @@ All acceptance criteria implemented and tested:
 
 ### Session handoff
 
-See `docs/SESSION_HANDOFF.md` for the exact checkpoint and next action.
+See `docs/planning/SESSION_HANDOFF.md` for the exact checkpoint and next action.
 
 ### Git permission diagnosis (exact)
 
