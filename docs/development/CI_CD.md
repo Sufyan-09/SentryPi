@@ -4,40 +4,45 @@ SentryPi's CI tests every change on GitHub-hosted runners. Release builds are st
 end in a **draft** GitHub Release. **No workflow deploys to an appliance**: a person installs
 a reviewed release on the Pi by hand (see [Manual deployment](#manual-deployment)).
 
+Every gate is **strict**. Nothing uses `|| true`, `continue-on-error` or a findings
+baseline. A red check means the code needs fixing. A genuine false positive is annotated
+in place with its justification, like the three `# nosec B608` lines.
+
 | File | Purpose |
 |---|---|
-| `.github/workflows/ci.yml` | Tests, lint, packaging, hygiene. Runs on PRs, pushes to `main`, manual dispatch, and is called by `release.yml`. |
-| `.github/workflows/release.yml` | On a `v*` tag: checks the version, re-runs CI, builds and checksums artifacts, creates a draft release. |
-| `.github/dependabot.yml` | Weekly update PRs for the pinned GitHub Actions. |
-| `.github/scripts/*.py` | Stdlib-only helpers used by the workflows, which can also be run locally. |
+| `.github/workflows/ci.yml` | Hygiene, lint/types, tests, packaging, security. Runs on every PR, pushes to `main`/`development`, manual dispatch, and is called by `release.yml`. |
+| `.github/workflows/release.yml` | On a `v*` tag: checks the version, re-runs CI, builds artifacts with checksums and an SBOM, creates a **draft** release. |
+| `.github/workflows/label.yml` | Path-based PR labels (`.github/labeler.yml`). |
+| `.github/dependabot.yml` | Weekly update PRs for pinned GitHub Actions and for Python dependencies. |
+| `.github/scripts/*.py` | Stdlib-only helpers used by the workflows. Each can also be run locally. |
 
 ## Triggers
 
 | Event | Workflow | Notes |
 |---|---|---|
-| `pull_request` targeting `main` | CI | Read-only token, no secrets. A new push cancels the in-progress run for that PR. |
-| `push` to `main` | CI | Never cancelled, so each merged commit gets a complete result. |
+| `pull_request` (any base branch) | CI | Read-only token, no secrets. Stacked PRs are checked too. A new push cancels that PR's in-progress run. |
+| `push` to `main` or `development` | CI | Never cancelled, so each merged commit gets a complete result. `development` is the repository's **default branch**. |
 | `workflow_dispatch` | CI | Actions tab, then "CI", then "Run workflow". |
 | `push` of a tag `v*` | Release | See [Releases](#releases). |
-
-`pull_request_target` is not used anywhere. Fork PRs run with the same read-only, secret-free
-permissions as any other PR.
+| `pull_request_target` | Labeler only | It never checks out PR code; it reads the changed-file list through the API. |
 
 ## Jobs (`ci.yml`)
 
 | Job | Runner | What it checks |
 |---|---|---|
-| `hygiene` | ubuntu-24.04 | No tracked `.env`, keys, SQLite files, `.audit_keys/` or `data/`; no private-key headers in tracked files; `bash -n` and `shellcheck --severity=warning` on `deploy/install.sh` and `scripts/*.sh`; `node --check` on the dashboard's `app.js`. |
-| `ruleset` | ubuntu-24.04 | `nft -c -f deploy/nftables/sentrypi.nft`, run as root inside a throwaway network namespace (`unshare --net`), plus a negative control proving that `nft -c` rejects a broken ruleset. |
-| `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` and `mypy src`, using the configuration already in `pyproject.toml`, as ratchets (see below). |
-| `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a coverage floor. Per-platform skip budget. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
-| `package` | ubuntu-24.04, Python 3.11 | `python -m build` (sdist and wheel), `twine check --strict`, `check_dist.py` (version consistency, packaged static assets and migrations, entry point, no secrets). Installs the wheel into a clean venv, runs `pip check`, then the smoke test: `sentrypi --help`, `python -m sentrypi.settings`, scenario `bulb_exfil`, and booting the server to check `/api/v1/health`, `/` and an authenticated endpoint returning 401. |
+| `hygiene` | ubuntu-24.04 | No tracked `.env`, keys, SQLite files, `.audit_keys/` or `data/`, and no private-key headers. No tracked file matches `.gitignore`. **`check_deps.py`**: `pyproject.toml`, `requirements.txt` and `requirements.lock` agree. **`check_docs_links.py`**: Markdown links resolve. `bash -n` and `shellcheck --severity=warning` on `deploy/install.sh`, `scripts/*.sh` and `scripts/lab/*.sh`. `node --check` on the dashboard's `app.js`. |
+| `ruleset` | ubuntu-24.04 | `nft -c -f deploy/nftables/sentrypi.nft`, as root in a throwaway network namespace (`unshare --net`), plus a negative control proving `nft -c` rejects a broken ruleset. |
+| `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` over the whole repository and `mypy src`: **zero findings required**. `archive/` is excluded. |
+| `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
+| `package` | ubuntu-24.04, Python 3.11 | `python -m build`, `twine check --strict` and `check_dist.py`. Then it installs the wheel into a **clean venv**, runs `pip check` and the smoke test: `sentrypi --help`, `python -m sentrypi.settings`, scenario `bulb_exfil`, and booting the server to probe `/api/v1/health`, `/` and an authenticated endpoint. |
+| `e2e` | ubuntu-24.04, Python 3.11 | `scripts/e2e_dashboard_smoke.py` drives the real dashboard in headless Chrome (the runner's own; Playwright pinned). It covers login, the forced password change, live alerts, Layman hiding / Pro showing rule IDs, map markers, and sign-out surviving a reload. Any console error, failed request, 5xx or CSP violation fails the job. A screenshot is uploaded. |
+| `security` | ubuntu-24.04, Python 3.11 | **pip-audit** over the full locked dependency closure (any known vulnerability fails). **Bandit** at medium severity and above. **Gitleaks** over the entire git history (pinned v8.24.3, checksum-verified), plus a negative control proving it catches a planted token. **CycloneDX SBOM** from the lock, uploaded as an artifact. |
 | `ci-ok` ("CI result") | ubuntu-24.04 | Runs even if earlier jobs failed or were skipped, and fails unless every job above succeeded. **This is the one check to mark as required.** |
 
 ### Python versions and runners
 
 `requires-python = ">=3.11"`. The **primary** version is 3.11 because Raspberry Pi OS (Debian 12)
-ships it. Lint, packaging and the scenario regression all run there.
+ships it. Lint, packaging, security and the scenario regression all run there.
 
 | OS | Python | Skip budget |
 |---|---|---|
@@ -46,7 +51,7 @@ ships it. Lint, packaging and the scenario regression all run there.
 
 The **skip budget** is the number of skipped tests allowed before the job fails. That stops tests
 from silently disappearing behind a `skipif`. Linux must run every test. Windows
-legitimately skips exactly four tests, the platform-gated ones:
+legitimately skips exactly four, the platform-gated ones:
 
 - `test_hal_and_boundary.py`: the netns lab bundle.
 - `test_helper.py`: two AF_UNIX helper-socket tests and one SO_PEERCRED test.
@@ -56,34 +61,42 @@ If a skip is added on purpose, raise the budget in the matrix in the same PR.
 Runner labels are pinned (`ubuntu-24.04`, `windows-2025`), not `-latest`. A runner image change
 then becomes a deliberate edit instead of a surprise.
 
-### Lint and type-check ratchets
+**No CI run happens on ARM64 or on a Raspberry Pi.** Every dependency in the lock is either
+pure Python or publishes `aarch64` wheels, but that is checked by resolution, not by running
+anything. See `docs/testing/HARDWARE_VALIDATION_PLAN.md`.
 
-When CI was introduced, the code base already had **31 ruff findings and 26 mypy errors** (on Linux;
-28 on Windows, where `socket.AF_UNIX` is missing from the stubs). Gating on zero would make CI red
-from day one. Reformatting the code base would be a large unrelated diff. The counts are now
-**5 and 2** (mypy: 2 on Windows, 0 on Linux). Two passes fixed the findings the correctness
-work touched: unused imports, a broad `except` assertion, two `deque` type mixes, four stale
-`type: ignore`s, `list` shadowing in `repos.py`, and the Socket.IO `request.sid` attribute —
-plus the missing OTA, cache and onboarding tests. The five remaining ruff findings are all
-`UP042` (`class X(str, Enum)`), which is deliberately not auto-fixed: `StrEnum` changes
-`str()`/`format()` output. So instead:
+### Lint and type checks
 
-- ruff and mypy versions are pinned in `ci.yml` (`RUFF_VERSION`, `MYPY_VERSION`), so counts
-  can't move with an upstream release;
-- `lint_ratchet.py` fails if the count **exceeds** `RUFF_BASELINE` / `MYPY_BASELINE`, and
-  annotates each finding in the PR;
-- when the count drops, the job prints a notice. Lower the baseline in the same PR so the gain
-  is locked in.
+ruff (`RUFF_VERSION`) and mypy (`MYPY_VERSION`) are pinned in `ci.yml`, and both must report
+**zero** findings. The earlier "ratchet" tolerated a fixed count, and that count was silently
+exceeded on `main` (132 ruff, 13 mypy) before this was fixed. The ratchet script is kept in
+`archive/ci-superseded/`. `UP042` (`class X(str, Enum)` → `StrEnum`) is ignored in
+`pyproject.toml` on purpose: `StrEnum` changes `str()`/`format()` output, so it is a
+behaviour change, not a lint fix.
 
-`ruff format` is **not** enforced (50 files would change). Enforce it after a one-off
-formatting commit, if wanted.
+`ruff format` is **not** enforced. Enforce it after a one-off formatting commit, if wanted.
 
 ### Coverage
 
-The baseline is 79% line coverage of `sentrypi`. `COVERAGE_FLOOR` is 75: it catches a big
-regression, such as a test module that stops being collected, without blocking ordinary PRs.
-It is a floor, not a target. Raise it as coverage rises. Do not use it as a reason to write
-low-value tests.
+Measured line coverage of `sentrypi` is about **80%** on Linux. Windows is slightly lower,
+because Linux-only code is skipped there. `COVERAGE_FLOOR` is **78**. It was raised from 75 when
+the deleted API suite was restored and backup, Suricata, Nmap and SSE tests were added, so those
+gains can't silently erode. It is a floor, not a target: raise it as coverage rises, and never
+lower it to make a run pass.
+
+### Security checks
+
+| Tool | Scope | Gate |
+|---|---|---|
+| pip-audit | `requirements.lock`: the full transitive closure of runtime deps plus the `capture` and `ml` extras | Any known vulnerability fails. Fix by bumping the dependency and regenerating the lock. |
+| Bandit | `src/` | Medium severity and above fails. The 14 low findings are the HAL's argv-list `subprocess` calls (B404/B603/B607), which are intended. |
+| Gitleaks | full git history | Any finding fails. `.gitleaks.toml` allowlists exactly one string: the test suite's fixed JWT key. |
+| CycloneDX | `requirements.lock` | Produces `sbom.cdx.json`, which must contain components. |
+
+**Not available on this repository:** CodeQL code scanning, GitHub secret scanning and push
+protection all need GitHub Advanced Security on a private repository. Gitleaks in CI covers
+secret detection. Dependabot alerts work on private repositories and should be enabled by the
+owner (see below).
 
 ## Artifacts
 
@@ -91,22 +104,25 @@ low-value tests.
 |---|---|---|---|
 | `test-reports-<os>-py<ver>` | `test` | 14 days | `junit.xml`, `coverage.xml`, `htmlcov/`, `pip-freeze.txt` |
 | `python-dist` | `package` | 14 days | sdist and wheel |
-| `release-<version>` | `release.yml` | 30 days | sdist, wheel, appliance archive, `SHA256SUMS` |
+| `sbom` | `security` | 14 days | `sbom.cdx.json` (CycloneDX 1.6) |
+| `dashboard-screenshot` | `e2e` | 14 days | The dashboard in Professional mode with live alerts |
+| `release-<version>` | `release.yml` | 30 days | sdist, wheel, appliance archive, SBOM, `SHA256SUMS` |
 
 Each test job also writes a pass/fail/skip table, with skip reasons and failures, to the run
 summary.
 
 ## Secrets and permissions
 
-- **CI uses no secrets.** The default token is `contents: read` at the workflow level, and no job
-  raises it.
-- Every checkout uses `persist-credentials: false`, so the token isn't left in `.git/config`
-  for later steps.
-- All third-party actions are pinned to a full commit SHA (the version is in a trailing comment),
-  and Dependabot proposes updates.
-- The **only** write permission in the repository is `contents: write` on the `draft-release`
-  job. That job runs only for tag pushes, never for pull requests, and is bound to the `release`
-  environment.
+- **CI uses no secrets.** The default token is `contents: read` at the workflow level, and no CI
+  job raises it.
+- Every checkout uses `persist-credentials: false`, so the token isn't left in `.git/config`.
+- All third-party actions are pinned to a full commit SHA. The version is in a trailing comment,
+  each SHA was verified against its tag with `git ls-remote`, and Dependabot proposes updates.
+  The Gitleaks binary is fetched from its release and checked against a pinned SHA-256.
+- Write permissions exist in exactly two places:
+  - `pull-requests: write` on the labeler, which never runs PR code;
+  - `contents: write` on the release workflow's `draft-release` job, which runs only for tag
+    pushes and is bound to the `release` environment.
 - The release build does not use the pip cache, so a cache written by an earlier, less trusted
   run cannot influence a release.
 - Tests run with no `SENTRYPI_SECRET_KEY`. `SENTRYPI_ENV` defaults to `dev`, which is allowed to
@@ -114,17 +130,21 @@ summary.
 
 ### What a repository admin still has to configure
 
-None of this is configured by the workflows, and none of it was changed as part of adding them:
+The workflows cannot configure any of this:
 
-1. **Branch protection / ruleset for `main`:** require a pull request, require the status check
-   **`CI result`** (only that one; it covers every matrix cell), and require branches to be up to
-   date before merging. Block force pushes and deletion.
-2. **Environment `release`** (Settings → Environments): add required reviewers, and restrict
+1. **Choose one default branch.** It is currently `development`, while release ancestry checks
+   and the docs treat `main` as the stable line. CI now runs on both, but branch protection
+   should target whichever is the default.
+2. **Branch protection / ruleset** for that branch: require a pull request, require the status
+   check **`CI result`** (only that one; it covers every matrix cell), and require branches to be
+   up to date before merging. Block force pushes and deletion.
+3. **Environment `release`** (Settings → Environments): add required reviewers, and restrict
    deployment to tags matching `v*`. If the environment doesn't exist, GitHub creates it
-   unprotected on first use. The job then runs without approval, though it still only creates a
-   draft.
-3. **Tag protection** (a ruleset on `refs/tags/v*`) so only maintainers can create release tags.
-4. **Actions settings:** require approval for workflows from outside collaborators' forks.
+   unprotected on first use. The job then runs without approval, though it still only creates
+   a draft.
+4. **Tag protection** (a ruleset on `refs/tags/v*`) so only maintainers can create release tags.
+5. **Dependabot alerts and security updates** (Settings → Code security).
+6. **Actions settings:** require approval for workflows from outside collaborators' forks.
 
 ## Linux-only and hardware-dependent tests
 
@@ -152,17 +172,23 @@ with an environment, and select it with a dedicated runner label.
 From the repository root, in a virtualenv:
 
 ```bash
-python -m pip install -e ".[dev,ml]" "ruff==0.17.0" "mypy==2.4.0"
+python -m pip install -e ".[dev,ml]" "ruff==0.17.7" "mypy==2.4.1"
+
+# hygiene job
+python .github/scripts/check_deps.py
+python scripts/check_docs_links.py
+shellcheck --severity=warning deploy/install.sh scripts/*.sh scripts/lab/*.sh
+node --check src/sentrypi/web/static/app.js
+
+# lint job
+ruff check .
+mypy src
 
 # test job
 python -m pytest -ra --junitxml=reports/junit.xml --cov=sentrypi \
-  --cov-report=term-missing:skip-covered --cov-fail-under=75
+  --cov-report=term-missing:skip-covered --cov-fail-under=78
 python .github/scripts/junit_report.py reports/junit.xml --max-skips 0   # 4 on Windows
 PYTHON=python bash scripts/run_all_scenarios.sh
-
-# lint job
-python .github/scripts/lint_ratchet.py ruff --baseline 5
-python .github/scripts/lint_ratchet.py mypy --baseline 2
 
 # package job
 python -m pip install "build==1.6.1" "twine==7.0.0"
@@ -173,27 +199,40 @@ python -m venv /tmp/wheel-venv && /tmp/wheel-venv/bin/python -m pip install dist
 (cd /tmp && /tmp/wheel-venv/bin/python "$OLDPWD/.github/scripts/smoke_installed.py" \
   --config-dir "$OLDPWD/config" --repo "$OLDPWD")
 
-# hygiene and ruleset jobs (Linux)
-shellcheck --severity=warning deploy/install.sh scripts/*.sh
-node --check src/sentrypi/web/static/app.js
+# e2e job (needs Chrome/Chromium)
+python -m pip install "playwright==1.66.0"
+python scripts/e2e_dashboard_smoke.py --chrome "$(command -v google-chrome)" --screenshot dashboard.png
+
+# security job
+python -m pip install "pip-audit==2.10.1" "bandit==1.9.4" "cyclonedx-bom==7.3.0"
+python -m pip_audit -r requirements.lock
+python -m bandit -c pyproject.toml -r src -ll
+gitleaks git --config .gitleaks.toml .        # https://github.com/gitleaks/gitleaks
+python -m cyclonedx_py requirements requirements.lock --output-file sbom.cdx.json
+
+# ruleset job (Linux, root)
 sudo unshare --net -- nft -c -f deploy/nftables/sentrypi.nft
 ```
 
-`actionlint` (`pip install actionlint-py`) checks the workflow files themselves.
+`actionlint` checks the workflow files themselves (and runs `shellcheck` on their inline
+scripts when it is installed).
 
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
 |---|---|
 | `skip budget exceeded` | A test started skipping on that platform. The summary lists each skip and its reason. Fix the cause, or raise the budget deliberately in the same PR. |
-| `ruff findings increased` / `mypy errors increased` | New findings. Each is annotated in the PR's "Files changed" view. Fix them; don't raise the baseline. |
-| `... dropped below the baseline` notice | Good. Lower `RUFF_BASELINE` / `MYPY_BASELINE` to the new count. |
-| A ratchet fails right after a Dependabot or tool bump | The pinned linter changed. Bump the version and re-measure the baseline in one PR. |
-| `Coverage failure: total of X is less than fail-under=75` | A large drop in coverage, often a test module that stopped being collected. Look at `coverage.xml` / `htmlcov` in the artifact. |
+| `ruff` / `mypy` job red | Any finding fails. Each is annotated in the PR's "Files changed" view. Fix it. Use a per-line `noqa`/`type: ignore` only with a reason. |
+| `check_deps.py` fails | A dependency was added to or removed from `pyproject.toml` without updating `requirements.txt` and regenerating `requirements.lock` (the command is in the lock's header). |
+| `pip-audit` fails | A pinned dependency has a published vulnerability. Bump it in `pyproject.toml` if needed, regenerate the lock, and re-run. |
+| Bandit fails | A new medium or high finding in `src/`. Fix it. Use `# nosec BXXX` only for a verified false positive, with the justification on the line above. |
+| Gitleaks fails | A secret is in a tracked file or in history. Rotate it first, then remove it. History rewriting needs the owner's approval. |
+| `Coverage failure: total of X is less than fail-under=78` | A coverage drop, often a test module that stopped being collected. Look at `coverage.xml` / `htmlcov` in the artifact. |
 | Installed wheel: `hardware profile not found: .../config/hardware.<profile>.yaml` | The wheel doesn't ship `config/` (see below). The smoke test passes `SENTRYPI_CONFIG_DIR`; a manual run must do the same. |
 | `ruleset` job fails | Run `nft -c -f deploy/nftables/sentrypi.nft` locally; the error names the line. If the *negative control* fails, the check itself has stopped proving anything. |
 | `CI result` fails but every other job is green | One job was cancelled or skipped (for example, a superseded PR run). Re-run the workflow. |
 | Windows-only test failure | Usually path, SQLite file-locking, or socket-family differences. Linux is the deployment target, but a Windows failure is still a real bug in a developer workflow. |
+| Scenario regression differs between machines | The time-of-day rules (SR-17/SR-21) read the hour in `Settings.timezone`. The harness pins `UTC`; a custom run must pin a zone too. |
 
 ## Releases
 

@@ -110,7 +110,7 @@ echo $! > "${LAB_PID_FILE}"
 
 # Wait for the app to be reachable
 log "waiting for SentryPi to become ready inside namespace"
-for i in $(seq 1 30); do
+for _ in $(seq 1 30); do
     if ip netns exec "${LAB_NS}" curl -sf http://127.0.0.1:5000/api/v1/health >/dev/null 2>&1; then
         log "SentryPi is ready inside ${LAB_NS}"
         echo

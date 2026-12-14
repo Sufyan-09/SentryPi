@@ -25,3 +25,10 @@ packaging or deployment. Before archiving, each one was checked for that.
 
 **Recommended owner action:** delete `archive/session-scratch/` in a follow-up commit.
 `git log --follow` keeps every file's history either way.
+
+## `ci-superseded/`: CI helpers replaced by stricter gates
+
+| File | Replaced by |
+|------|-------------|
+| `lint_ratchet.py` | `ruff check .` and `mypy src` with **zero** findings allowed. The ratchet tolerated a fixed number of findings (5 ruff, 2 mypy). That baseline was exceeded on `main` (132 and 13) once the root scratch scripts and new modules landed. |
+| `sbom_fallback.py` | `cyclonedx-py requirements requirements.lock` (pinned `cyclonedx-bom`). The old step called `python -m cyclonedx_bom`, which does not exist in `cyclonedx-python-lib`, so it always used this fallback under `continue-on-error`. |

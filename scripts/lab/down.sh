@@ -25,7 +25,7 @@ if [ -f "${LAB_PID_FILE}" ]; then
         log "stopping SentryPi (pid ${PID}) inside namespace"
         ip netns exec "${LAB_NS}" kill "${PID}" 2>/dev/null || true
         # Give it a moment to exit
-        for i in $(seq 1 10); do
+        for _ in $(seq 1 10); do
             kill -0 "${PID}" 2>/dev/null || break
             sleep 0.5
         done

@@ -188,4 +188,8 @@ class Database:
             "cve_findings",
             "device_credentials_found",
         ]
-        return {t: int(self.scalar(f"SELECT COUNT(*) FROM {t}") or 0) for t in tables}
+        # Table names come from the fixed list above, never from input.
+        return {
+            t: int(self.scalar(f"SELECT COUNT(*) FROM {t}") or 0)  # nosec B608
+            for t in tables
+        }

@@ -1,21 +1,25 @@
-#!/usr/bin/env python3
 # SentryPi continuous integration.
 #
 # Runs untrusted pull-request code with a read-only token and no secrets. Nothing here
-# deploys, publishes, or touches a real appliance. See docs/development/CI_CD.md for the full design.
+# deploys, publishes, or touches a real appliance. See docs/development/CI_CD.md.
 #
-# Action pins (update via Dependabot, .github/dependabot.yml):
+# Every gate is strict: no "|| true", no continue-on-error, no finding baselines. If a
+# check is red, fix the code (or, for a genuine false positive, annotate it in place
+# with a justification, as with the three "nosec B608" lines).
+#
+# Action pins (bumped by Dependabot, .github/dependabot.yml; tags verified with
+# `git ls-remote`):
 #   actions/checkout        v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1
-#   actions/setup-python    v7.0.0  5fda3b95a4ea91299a34e894583c3862153e4b97
+#   actions/setup-python    v7.1.0  6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
 #   actions/upload-artifact v7.0.2  cf430e030ddbb5b0abf93d22962f4752f3646cd9
 #
 name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    # The repository's default branch is `development`; `main` is the release line.
+    branches: [main, development]
+  pull_request:          # every base branch, so stacked PRs are checked too
   workflow_dispatch:
   workflow_call:
 
@@ -35,20 +39,20 @@ env:
   PYTHONUNBUFFERED: "1"
   PYTHONIOENCODING: utf-8
   PRIMARY_PYTHON: "3.11"        # Raspberry Pi OS (Debian 12) ships 3.11
-  # Linters are pinned so the ratchet counts below cannot move with an upstream release.
-  RUFF_VERSION: "0.17.0"
-  MYPY_VERSION: "2.4.0"
+  # Tool versions are pinned so a gate cannot change with an upstream release.
+  RUFF_VERSION: "0.17.7"
+  MYPY_VERSION: "2.4.1"
+  BANDIT_VERSION: "1.9.4"
   BUILD_VERSION: "1.6.1"
   TWINE_VERSION: "7.0.0"
   PIP_AUDIT_VERSION: "2.10.1"
-  # Ratchet: CI fails if findings exceed these. Lower them as findings are fixed.
-  # The five remaining ruff findings are UP042 (str+Enum); moving to StrEnum changes
-  # str()/format() output, so it is a behaviour decision, not a lint cleanup.
-  RUFF_BASELINE: "5"
-  # Two on Windows only (socket.AF_UNIX absent from its stubs); Linux reports 0.
-  MYPY_BASELINE: "2"
-  # Measured baseline is 79 %; the floor only catches a large regression.
-  COVERAGE_FLOOR: "75"
+  CYCLONEDX_BOM_VERSION: "7.3.0"
+  PLAYWRIGHT_VERSION: "1.66.0"
+  GITLEAKS_VERSION: "8.24.3"
+  GITLEAKS_SHA256: "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
+  # Measured: 80 % on Linux, slightly lower on Windows (Linux-only paths skip there).
+  # Raised from 75 after the restored API suite and new tests; never lower it to pass.
+  COVERAGE_FLOOR: "78"
 
 jobs:
   hygiene:
@@ -64,7 +68,7 @@ jobs:
       - name: No secrets or runtime data are tracked
         run: |
           set -euo pipefail
-          bad="$(git ls-files | grep -E '(^|/)\\.env$|(^|/)\\.env\\.local$|\\.(pem|key|db|db-wal|db-shm|sqlite3?)$|(^|/)\\.audit_keys/|^data/' || true)"
+          bad="$(git ls-files | grep -E '(^|/)\.env$|(^|/)\.env\.local$|\.(pem|key|p12|db|db-wal|db-shm|sqlite3?)$|(^|/)\.audit_keys/|^data/' || true)"
           if [ -n "$bad" ]; then
             echo "::error::secrets or runtime data are tracked by git:"
             echo "$bad"
@@ -76,12 +80,27 @@ jobs:
           fi
           echo "no tracked .env, keys, databases or data/ files"
 
+      - name: No tracked file is also git-ignored
+        run: |
+          set -euo pipefail
+          ignored="$(git ls-files -ci --exclude-standard)"
+          if [ -n "$ignored" ]; then
+            echo "::error::these tracked files match .gitignore:"; echo "$ignored"; exit 1
+          fi
+
+      - name: Dependency manifests agree (pyproject, requirements.txt, lock)
+        run: python3 .github/scripts/check_deps.py
+
+      - name: Markdown links resolve
+        run: python3 scripts/check_docs_links.py
+
       - name: Shell scripts (bash -n, shellcheck)
         run: |
           set -euo pipefail
           shellcheck --version | head -2
-          for f in deploy/install.sh scripts/*.sh; do bash -n "$f"; done
-          shellcheck --severity=warning deploy/install.sh scripts/*.sh
+          files=(deploy/install.sh scripts/*.sh scripts/lab/*.sh)
+          for f in "${files[@]}"; do bash -n "$f"; done
+          shellcheck --severity=warning "${files[@]}"
 
       - name: Dashboard JavaScript parses
         run: |
@@ -101,23 +120,23 @@ jobs:
       - name: Install nft
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables
 
-      # nft needs CAP_NET_ADMIN even for a dry run (-c). Run it as root inside a fresh,
-      # throwaway network namespace so it can never see or alter the runner's own ruleset.
-      - name: Confirm nftables tooling is installed and report its version
+      - name: Report nftables version
         run: |
           set -euo pipefail
           command -v nft
           nft --version
 
+      # nft needs CAP_NET_ADMIN even for a dry run (-c). Run it as root inside a fresh,
+      # throwaway network namespace so it can never see or alter the runner's ruleset.
       - name: Ruleset passes the kernel's check (nft -c)
-        run: |
-          set -euo pipefail
-          sudo unshare --net -- nft -c -f deploy/nftables/sentrypi.nft
+        run: sudo unshare --net -- nft -c -f deploy/nftables/sentrypi.nft
 
       - name: Negative control (a broken ruleset must be rejected)
         run: |
           set -euo pipefail
           printf 'table inet broken {\n chain c { type filter hook nonsense priority 0; }\n}' > "$RUNNER_TEMP/broken.nft"
+          # The redirect is meant to run as the runner user (its own temp dir).
+          # shellcheck disable=SC2024
           if sudo unshare --net -- nft -c -f "$RUNNER_TEMP/broken.nft" > "$RUNNER_TEMP/broken.out" 2>&1; then
             cat "$RUNNER_TEMP/broken.out"
             echo "::error::nft -c accepted an invalid ruleset; the check above proves nothing"
@@ -126,7 +145,7 @@ jobs:
           echo "malformed ruleset rejected as expected"
 
   lint:
-    name: Lint and type check (ratchet)
+    name: Lint and type check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -145,12 +164,12 @@ jobs:
       - name: Install project and pinned linters
         run: python -m pip install -e ".[dev,ml]" "ruff==${RUFF_VERSION}" "mypy==${MYPY_VERSION}"
 
-      - name: ruff check
-        run: python .github/scripts/lint_ratchet.py ruff --baseline "$RUFF_BASELINE"
+      - name: ruff check (whole repository, zero findings)
+        run: python -m ruff check . --output-format=github
 
-      - name: mypy src
+      - name: mypy src (zero errors)
         if: ${{ !cancelled() }}
-        run: python .github/scripts/lint_ratchet.py mypy --baseline "$MYPY_BASELINE"
+        run: python -m mypy src
 
   test:
     name: test (matrix os, py)
@@ -196,9 +215,11 @@ jobs:
           --cov-report=xml:reports/coverage.xml --cov-report=html:reports/htmlcov
           --cov-fail-under="$COVERAGE_FLOOR"
 
+      # Each argument must stay on the folded (>-) line: in a literal block the
+      # flags became separate shell commands ("--title: command not found").
       - name: Test report and skip budget
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
+        run: >-
           python .github/scripts/junit_report.py reports/junit.xml
           --title "pytest on ${{ matrix.os }} / Python ${{ matrix.python }}"
           --max-skips ${{ matrix.skip-budget }}
@@ -258,6 +279,16 @@ jobs:
       - name: Inspect distributions
         run: python .github/scripts/check_dist.py dist
 
+      # The smoke test needs a clean venv with only the wheel installed. This step was
+      # missing, so the next one failed with "wheel-venv/bin/python: No such file".
+      - name: Install the wheel into a clean virtualenv
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip check
+
       - name: Smoke test the installed package (CLI, config, scenario, HTTP)
         working-directory: ${{ runner.temp }}
         run: |
@@ -273,8 +304,8 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  security:
-    name: Dependency security (pip-audit + SBOM)
+  e2e:
+    name: Dashboard in a real browser (headless Chrome)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -288,48 +319,110 @@ jobs:
         with:
           python-version: ${{ env.PRIMARY_PYTHON }}
           cache: pip
-          cache-dependency-path: requirements.lock
+          cache-dependency-path: pyproject.toml
 
-      - name: Install audit tooling
-        run: python -m pip install "pip-audit==${PIP_AUDIT_VERSION}" "cyclonedx-python-lib"
+      # Playwright drives the Chrome that ships on the runner image; no browser download.
+      - name: Install project and Playwright
+        run: python -m pip install -e . "playwright==${PLAYWRIGHT_VERSION}"
 
-      - name: pip-audit against pinned lockfile
-        id: audit
+      - name: Locate Chrome
+        id: chrome
         run: |
           set -euo pipefail
-          python -m pip-audit --requirement requirements.lock --format json --out "$RUNNER_TEMP/audit.json" || true
-          echo "vuln_count=$(python -c 'import json;d=json.load(open("'$RUNNER_TEMP/audit.json'"));print(len(d.get("vulnerabilities",[])))'" >> "$GITHUB_OUTPUT"
+          path="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$path" ]; then echo "::error::no Chrome/Chromium on the runner"; exit 1; fi
+          "$path" --version
+          echo "path=$path" >> "$GITHUB_OUTPUT"
 
-      - name: Report audit results
+      - name: Login, forced password change, live alerts, Layman/Pro, sign-out
+        run: >-
+          python scripts/e2e_dashboard_smoke.py
+          --chrome "${{ steps.chrome.outputs.path }}"
+          --screenshot "$RUNNER_TEMP/dashboard.png"
+
+      - name: Upload screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashboard-screenshot
+          path: ${{ runner.temp }}/dashboard.png
+          retention-days: 14
+          if-no-files-found: warn
+
+  security:
+    name: Security (pip-audit, Bandit, Gitleaks, SBOM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out (full history for the secret scan)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+
+      - name: Install security tooling
+        run: >-
+          python -m pip install "pip-audit==${PIP_AUDIT_VERSION}" "bandit==${BANDIT_VERSION}"
+          "cyclonedx-bom==${CYCLONEDX_BOM_VERSION}"
+
+      # The module is pip_audit; "python -m pip-audit" exited 2 on every run, and
+      # "|| true" hid it. Any known vulnerability now fails the job.
+      - name: pip-audit (full locked dependency closure)
+        run: python -m pip_audit --requirement requirements.lock --progress-spinner off --desc
+
+      - name: Bandit (medium severity and above)
+        run: python -m bandit -c pyproject.toml -r src -ll
+
+      - name: Install gitleaks ${{ env.GITLEAKS_VERSION }} (checksum-verified)
         run: |
-          if [ "${{ steps.audit.outputs.vuln_count }}" -gt 0 ]; then
-            echo "::warning::pip-audit found ${{ steps.audit.outputs.vuln_count }} vulnerability(ies) in requirements.lock"
-            python -m json.tool "$RUNNER_TEMP/audit.json"
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+
+      - name: Gitleaks (entire git history)
+        run: '"$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml .'
+
+      - name: Gitleaks negative control (a planted key must be caught)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/canary"
+          # Assembled at run time so the literal never appears in the repository.
+          printf 'token = "%s%s"\n' "ghp_" "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8" > "$RUNNER_TEMP/canary/leak.txt"
+          if "$RUNNER_TEMP/gitleaks" dir --no-banner --config .gitleaks.toml "$RUNNER_TEMP/canary"; then
+            echo "::error::gitleaks did not detect a planted token; the scan above proves nothing"
+            exit 1
           fi
-          echo "pip-audit completed"
+          echo "planted token detected as expected"
 
-      - name: Generate CycloneDX SBOM
-        continue-on-error: true
+      - name: CycloneDX SBOM (from the lock)
         run: |
-          set -uo pipefail
-          python -m cyclonedx_bom -o "$RUNNER_TEMP/sbom.json" || {
-            echo "cyclonedx_bom unavailable; using fallback SBOM generator"
-            python .github/scripts/sbom_fallback.py "$RUNNER_TEMP/sbom.json"
-          }
+          set -euo pipefail
+          python -m cyclonedx_py requirements requirements.lock \
+            --output-format JSON --output-file "$RUNNER_TEMP/sbom.cdx.json"
+          python -c "import json,sys; d=json.load(open(sys.argv[1])); n=len(d.get('components',[])); print(n,'components'); sys.exit(0 if n else 1)" "$RUNNER_TEMP/sbom.cdx.json"
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
-          path: ${{ runner.temp }}/sbom.json
+          path: ${{ runner.temp }}/sbom.cdx.json
           retention-days: 14
+          if-no-files-found: error
 
   ci-ok:
     # The single check to mark as required in branch protection: it stays stable when
     # matrix cells are added or renamed.
     name: CI result
     if: ${{ always() }}
-    needs: [hygiene, ruleset, lint, test, package, security]
+    needs: [hygiene, ruleset, lint, test, package, e2e, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

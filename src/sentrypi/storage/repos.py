@@ -259,8 +259,9 @@ class MetricRepo:
         """Median of a clean metric over a window — feeds the SR-03/SR-19 baseline rules."""
         if metric not in MetricSnapshot.FEATURES:
             raise ValueError(f"unknown metric: {metric}")
+        # metric is checked against MetricSnapshot.FEATURES above, so it is a column name.
         rows = self.db.query(
-            f"SELECT {metric} AS v FROM clean_training_data WHERE device_id=? AND ts>=? ORDER BY v",
+            f"SELECT {metric} AS v FROM clean_training_data WHERE device_id=? AND ts>=? ORDER BY v",  # nosec B608
             (device_id, since_ts),
         )
         values = [float(r["v"]) for r in rows if r["v"] is not None]
@@ -602,8 +603,9 @@ class UserRepo:
         if unknown:
             raise ValueError(f"not an updatable users column: {sorted(unknown)}")
         columns = ", ".join(f"{k}=?" for k in fields)
-        self.db.execute(  # nosec B608 - column names are checked against UPDATABLE
-            f"UPDATE users SET {columns} WHERE user_id=?", (*fields.values(), user_id)
+        # Column names were checked against UPDATABLE above; values are bound parameters.
+        self.db.execute(
+            f"UPDATE users SET {columns} WHERE user_id=?", (*fields.values(), user_id)  # nosec B608
         )
 
     def record_login(self, user_id: str, ok: bool) -> None:
