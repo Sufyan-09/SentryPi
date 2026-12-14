@@ -12,18 +12,46 @@ Two reasons this exists rather than calling ``time.time()`` everywhere:
 from __future__ import annotations
 
 import time as _time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
+
+
+def resolve_timezone(name: str | None) -> tzinfo | None:
+    """Turn an IANA zone name into a ``tzinfo``; ``None``/empty means system local time.
+
+    ``"UTC"`` is special-cased so it works without the ``tzdata`` package (Windows has
+    no system zone database for :mod:`zoneinfo`).
+    """
+    if not name:
+        return None
+    if name.upper() in {"UTC", "Z", "ETC/UTC"}:
+        return UTC
+    from zoneinfo import ZoneInfo
+
+    return ZoneInfo(name)
+
+
+def local_hour(ts: float, tz: tzinfo | None = None) -> int:
+    """Hour of day for ``ts`` in ``tz`` (system local time when ``tz`` is ``None``).
+
+    The time-boxed rules (SR-17/SR-21) and the 02:00 scan window depend on this. Making
+    the zone explicit is what lets a scenario replay give the same answer on every
+    machine; leaving it ``None`` keeps an appliance on its own local time.
+    """
+    return datetime.fromtimestamp(ts, tz=tz).hour
 
 
 class Clock:
     """Real wall clock, optionally accelerated by ``time_scale``."""
 
-    def __init__(self, time_scale: float = 1.0, epoch: float | None = None) -> None:
+    def __init__(
+        self, time_scale: float = 1.0, epoch: float | None = None, *, tz: tzinfo | None = None
+    ) -> None:
         if time_scale <= 0:
             raise ValueError("time_scale must be > 0")
         self.time_scale = float(time_scale)
         self._epoch = _time.time() if epoch is None else float(epoch)
         self._monotonic_origin = _time.monotonic()
+        self.tz = tz
 
     def now(self) -> float:
         """Unix timestamp, scaled."""
@@ -35,7 +63,7 @@ class Clock:
 
     def local_hour(self) -> int:
         """Hour of day in local time — drives the time-boxed rules SR-17/SR-21."""
-        return datetime.fromtimestamp(self.now()).hour
+        return local_hour(self.now(), self.tz)
 
     def iso(self, ts: float | None = None) -> str:
         return datetime.fromtimestamp(self.now() if ts is None else ts, tz=UTC).isoformat()
@@ -44,8 +72,8 @@ class Clock:
 class FrozenClock(Clock):
     """Deterministic clock for tests and replay: advances only when told to."""
 
-    def __init__(self, start: float = 1_700_000_000.0) -> None:
-        super().__init__(time_scale=1.0, epoch=start)
+    def __init__(self, start: float = 1_700_000_000.0, *, tz: tzinfo | None = None) -> None:
+        super().__init__(time_scale=1.0, epoch=start, tz=tz)
         self._frozen = float(start)
         self.time_scale = 0.0  # neutralise parent drift; we override now() anyway
 
