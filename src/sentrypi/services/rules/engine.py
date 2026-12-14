@@ -29,11 +29,13 @@ import logging
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import tzinfo
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from sentrypi.clock import local_hour
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Observation, Severity
 from sentrypi.storage.repos import MetricRepo
@@ -142,8 +144,11 @@ class RuleEngine:
         blocklists: dict[str, set[str]] | None = None,
         trust_lookup: Callable[[str], str] | None = None,
         device_name_lookup: Callable[[str], str | None] | None = None,
+        tz: tzinfo | None = None,
     ) -> None:
         self.specs = list(specs)
+        # Zone used by time_box rules; None = the host's local time (appliance default).
+        self.tz = tz
         self.metric_repo = metric_repo
         self.blocklists: dict[str, set[str]] = blocklists or {}
         self._blocklist_networks: dict[str, list[Any]] = {}
@@ -251,10 +256,7 @@ class RuleEngine:
         return detections
 
     def _in_hours(self, spec: RuleSpec, now: float) -> bool:
-        from datetime import datetime
-
-        hour = datetime.fromtimestamp(now).hour
-        return hour in spec.hours
+        return local_hour(now, self.tz) in spec.hours
 
     def _devices_for_metric(self, metric: str) -> list[str]:
         return [dev for (dev, m) in self._metric_windows if m == metric]

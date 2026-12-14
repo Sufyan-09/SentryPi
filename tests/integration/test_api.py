@@ -1,20 +1,614 @@
-"""Integration tests for the SentryPi API."""
+"""End-to-end API tests (M12) — the contract the dashboard actually talks to.
 
-# TOTP test - D-11 fix: no longer returns plaintext secret
-def test_enabling_totp_makes_password_insufficient():
-    """TOTP begin no longer returns the plaintext secret (D-11 fix).
-    Only the provisioning URI is returned; the secret is stored encrypted.
+These cover the requirement IDs that unit tests cannot reach because they only exist
+at the HTTP boundary:
+
+* T-AU-01 — an unchanged default password may touch exactly one endpoint
+* T-AU-04 — the recovery key is single-use, bypasses MFA and forces a reset
+* OQ-05   — the idle timeout ends a session regardless of the JWT's expiry
+* FR-19   — login rate limit and a uniform failure message
+* T-UI-02 — Layman mode strips technical identifiers from responses, not CSS
+* T-OB-01 — monitoring cannot start without recorded ownership consent
+* T-RM-*  — request → confirm → audit → rollback over HTTP
+* SEC     — cross-origin mutations are refused
+
+Every test drives a real Flask app built by ``create_app`` against a fresh mock
+appliance; no route is stubbed.
+"""
+
+from __future__ import annotations
+
+import time
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from sentrypi.core.models import Alert, Severity
+
+PASSWORD = "Seed-Password-12345"
+NEW_PASSWORD = "Rotated-Password-67890"
+
+
+@pytest.fixture
+def api(settings):
+    from sentrypi.app import create_app
+
+    app = create_app(
+        settings, simulate=True, scenario=None, notify=False, initial_password=PASSWORD
+    )
+    ctx = app.extensions["sentrypi"]
+    runner = getattr(ctx, "runner", None)
+    if runner is not None:
+        runner.stop()
+        runner.join(timeout=5)
+    try:
+        yield app.test_client(), ctx
+    finally:
+        ctx.stop()
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _session_cookie_from_response(resp) -> str | None:
+    """Extract the sentrypi_session cookie value from a response's Set-Cookie header."""
+    set_cookie = resp.headers.get("Set-Cookie", "")
+    for part in set_cookie.split(";"):
+        part = part.strip()
+        if part.startswith("sentrypi_session="):
+            return part.split("=", 1)[1]
+    return None
+
+
+def login(client, password: str = PASSWORD):
+    return client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": password}
+    )
+
+
+def _alert_payload(events: list[dict]) -> dict:
+    """Pick the alert out of the feed by name, never by position.
+
+    A running appliance publishes ``metrics.tick`` and ``system.status`` around the
+    same time, so ``events[0]`` is not necessarily the alert.
     """
-    from sentrypi.api.auth import AuthService
-    from sentrypi.storage import UserRepo, SessionRepo
-    from sentrypi.storage.db import Database
+    for item in events:
+        if item["event"] == "alert.new":
+            return item["payload"]
+    raise AssertionError(f"no alert.new event in the feed: {[e['event'] for e in events]}")
 
-    db = Database(':memory:')
-    db.migrate()
-    user_repo = UserRepo(db)
-    session_repo = SessionRepo(db)
 
-    client = AuthService(users=user_repo, sessions=session_repo, secret_key='test-secret-key-that-is-long-enough-for-hs256')
-    result = client.begin_totp(type('obj', (object,), {'user_id': 1, 'username': 'test'})())
-    assert 'uri' in result
-    print('TOTP begin test passed')
+def full_access(client) -> dict[str, str]:
+    """Log in with the seeded password, rotate it, return headers with a fresh token.
+
+    The session token is carried in an HttpOnly cookie; the test client sends it
+    automatically on subsequent requests. We also pass it explicitly in the
+    Authorization header for clarity.
+    """
+    resp = login(client)
+    assert resp.status_code == 200, resp.get_json()
+    token = _session_cookie_from_response(resp)
+    assert token, "session cookie not set by login"
+    changed = client.post(
+        "/api/v1/auth/change-password",
+        json={"current": PASSWORD, "new": NEW_PASSWORD},
+        headers=_bearer(token),
+    )
+    assert changed.status_code == 200, changed.get_json()
+    new_token = _session_cookie_from_response(changed) or changed.get_json().get("token")
+    assert new_token, "no session token after password change"
+    return _bearer(new_token)
+
+
+# ---------------------------------------------------------------------------
+# health, session guard
+# ---------------------------------------------------------------------------
+class TestSessionGuard:
+    def test_health_is_public_and_honest(self, api):
+        client, _ctx = api
+        resp = client.get("/api/v1/health")
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["status"] == "ok"
+        assert body["single_user"] is True
+        assert body["offline_capable"] is True
+
+    def test_private_endpoints_reject_a_missing_token(self, api):
+        client, _ctx = api
+        resp = client.get("/api/v1/status")
+        assert resp.status_code == 401
+        assert resp.get_json()["error"]["code"] == "unauthorized"
+
+    def test_a_forged_token_is_rejected(self, api):
+        client, _ctx = api
+        resp = client.get("/api/v1/status", headers=_bearer("not.a.jwt"))
+        assert resp.status_code == 401
+        assert resp.get_json()["error"]["code"] in {"token_invalid", "unauthorized"}
+
+    def test_cross_origin_mutations_are_refused(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        resp = client.post(
+            "/api/v1/settings/mode",
+            json={"mode": "pro"},
+            headers={**headers, "Origin": "http://evil.example"},
+        )
+        assert resp.status_code == 403
+        assert resp.get_json()["error"]["code"] == "bad_origin"
+
+
+# ---------------------------------------------------------------------------
+# T-AU-01 / T-AU-04
+# ---------------------------------------------------------------------------
+class TestAccountLifecycle:
+    def test_t_au_01_default_password_reaches_only_the_change_flow(self, api):
+        client, _ctx = api
+        resp = login(client)
+        assert resp.status_code == 200
+        token = _session_cookie_from_response(resp)
+        assert token, "session cookie not set"
+        assert resp.get_json()["session"]["must_change"] is True
+
+        # The one endpoint the seeded account is allowed to use works...
+        session = client.get("/api/v1/auth/session", headers=_bearer(token))
+        assert session.status_code == 200
+        assert session.get_json()["must_change"] is True
+
+        # ...everything else is refused until the password is rotated.
+        blocked = client.get("/api/v1/status", headers=_bearer(token))
+        assert blocked.status_code == 403
+        assert blocked.get_json()["error"]["code"] == "password_change_required"
+
+        changed = client.post(
+            "/api/v1/auth/change-password",
+            json={"current": PASSWORD, "new": NEW_PASSWORD},
+            headers=_bearer(token),
+        )
+        assert changed.status_code == 200
+
+        # The response must carry the rotated session — otherwise the browser keeps
+        # its stale must_change=true and stays stuck on the password screen.
+        assert changed.get_json()["session"]["must_change"] is False
+
+        fresh_token = _session_cookie_from_response(changed)
+        assert fresh_token, "session cookie not set by change-password"
+        fresh = client.get("/api/v1/status", headers=_bearer(fresh_token))
+        assert fresh.status_code == 200
+
+    def test_a_wrong_password_and_an_unknown_user_share_one_message(self, api):
+        client, _ctx = api
+        wrong = login(client, "definitely-not-the-password")
+        unknown = client.post(
+            "/api/v1/auth/login",
+            json={"username": "nobody", "password": "definitely-not-the-password"},
+        )
+        assert wrong.status_code == unknown.status_code == 401
+        assert wrong.get_json()["error"]["message"] == unknown.get_json()["error"]["message"]
+
+    def test_login_is_rate_limited(self, api):
+        pytest.importorskip("flask_limiter")
+        client, _ctx = api
+        for _ in range(5):
+            assert login(client, "wrong-password").status_code == 401
+        resp = login(client, "wrong-password")
+        assert resp.status_code == 429
+        assert resp.get_json()["error"]["code"] == "rate_limited"
+
+    def test_t_au_04_the_recovery_key_is_single_use(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+
+        regen = client.post(
+            "/api/v1/auth/regenerate-recovery-key",
+            json={"password": NEW_PASSWORD},
+            headers=headers,
+        )
+        assert regen.status_code == 200
+        key = regen.get_json()["recovery_key"]
+        assert regen.get_json()["shown_once"] is True
+
+        client.post("/api/v1/auth/logout", headers=headers)
+        used = client.post("/api/v1/auth/recovery", json={"key": key})
+        assert used.status_code == 200
+        temporary = used.get_json()["temporary_password"]
+        assert used.get_json()["must_change"] is True
+
+        # The temporary password works, but only for the change flow.
+        temp_login = login(client, temporary)
+        assert temp_login.status_code == 200
+        temp_token = _session_cookie_from_response(temp_login)
+        assert temp_token, "session cookie not set by temp login"
+        blocked = client.get("/api/v1/status", headers=_bearer(temp_token))
+        assert blocked.status_code == 403
+
+        # Spent keys are dead, whatever password they once produced.
+        again = client.post("/api/v1/auth/recovery", json={"key": key})
+        assert again.status_code == 400
+        assert again.get_json()["error"]["code"] == "recovery_used"
+
+    def test_enabling_totp_makes_the_password_alone_not_enough(self, api):
+        client, _ctx = api
+        pyotp = pytest.importorskip("pyotp")
+        headers = full_access(client)
+
+        begin = client.post("/api/v1/auth/totp/begin", headers=headers)
+        assert begin.status_code == 200
+        body = begin.get_json()
+        # D-11: the response carries only the provisioning URI (rendered as a QR code
+        # by an authenticator app); the bare secret is no longer a separate field.
+        assert "secret" not in body
+        query = parse_qs(urlparse(body["uri"]).query)
+        secret = query["secret"][0]
+
+        confirm = client.post(
+            "/api/v1/auth/totp/confirm", json={"code": pyotp.TOTP(secret).now()},
+            headers=headers,
+        )
+        assert confirm.status_code == 200
+
+        without_code = login(client, NEW_PASSWORD)
+        assert without_code.status_code == 401
+        assert without_code.get_json()["error"]["code"] == "totp_required"
+
+        with_code = client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": NEW_PASSWORD,
+                  "totp": pyotp.TOTP(secret).now()},
+        )
+        assert with_code.status_code == 200
+
+    def test_oq_05_idle_timeout_ends_the_session(self, api):
+        client, ctx = api
+        headers = full_access(client)
+
+        session = client.get("/api/v1/auth/session", headers=headers)
+        assert session.status_code == 200
+        session_id = session.get_json()["session_id"]
+
+        # The JWT is still young; the session has not been touched for an hour.
+        ctx.sessions.db.execute(
+            "UPDATE sessions SET last_seen_ts=? WHERE session_id=?",
+            (time.time() - 3600, session_id),
+        )
+        resp = client.get("/api/v1/status", headers=headers)
+        assert resp.status_code == 401
+        assert resp.get_json()["error"]["code"] == "session_idle_timeout"
+
+        # The timeout revokes the session, so it cannot be resumed afterwards either.
+        again = client.get("/api/v1/status", headers=headers)
+        assert again.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# T-UI-02 / T-OB-01
+# ---------------------------------------------------------------------------
+class TestDashboardContract:
+    def test_t_ui_02_layman_responses_carry_no_technical_identifiers(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        ctx.alerts.insert(
+            Alert(
+                alert_id="al-ui02", ts=ctx.clock.now(), severity=Severity.HIGH,
+                title="Unusual upload from the camera", source="rules",
+                device_id="dev-demo", device_name="front-door-camera",
+                description="The camera sent far more data than usual.",
+                rule_id="SR-01", mitre=["T0814"],
+                evidence={"observed": 943_718_400, "threshold": 524_288_000},
+            ),
+            cooldown_s=0,
+        )
+
+        layman = client.get("/api/v1/alerts", headers=headers)
+        assert layman.status_code == 200
+        items = layman.get_json()
+        assert items, "the seeded alert must be visible"
+        for item in items:
+            for key in ("rule_id", "mitre", "evidence", "device_id", "threshold", "observed"):
+                assert key not in item, f"{key} leaked into the Layman view"
+        assert items[0]["alert_id"] == "al-ui02", "stripping must not drop the alert"
+
+        toggled = client.post("/api/v1/settings/mode", json={"mode": "pro"}, headers=headers)
+        assert toggled.status_code == 200
+
+        pro = client.get("/api/v1/alerts", headers=headers).get_json()
+        mine = next(a for a in pro if a["alert_id"] == "al-ui02")
+        assert mine["rule_id"] == "SR-01"
+        assert mine["mitre"] == ["T0814"]
+        assert mine["device_id"] == "dev-demo"
+
+    def test_layman_devices_keep_their_routing_handle(self, api):
+        """Home mode must still be able to open the drawer and verify devices.
+
+        ``device_id`` is stripped from *alerts* (above) but kept on device
+        payloads: without it the browser requests /api/v1/devices/undefined.
+        """
+        client, ctx = api
+        headers = full_access(client)
+
+        from sentrypi.core.models import Device, DeviceClass
+
+        ctx.devices.upsert(
+            Device(
+                device_id="dev-drawer", mac="B8:27:EB:44:55:66", ip="192.168.50.20",
+                hostname="hallway-bulb", vendor="Philips", device_class=DeviceClass.IOT,
+                first_seen=ctx.clock.now() - 3600, last_seen=ctx.clock.now(),
+            )
+        )
+
+        items = client.get("/api/v1/devices", headers=headers).get_json()
+        assert items, "the mock appliance must announce devices"
+        handle = items[0]["device_id"]
+        assert handle, "Layman device payloads keep their routing handle"
+        # Device-identifying metadata must not leak into the Layman view.
+        for key in ("mac", "ip", "hostname", "vendor", "model", "services"):
+            assert key not in items[0], f"Layman device payload leaked {key!r}"
+
+        detail = client.get(f"/api/v1/devices/{handle}", headers=headers)
+        assert detail.status_code == 200
+        assert detail.get_json()["device_id"] == handle
+
+        queue = client.get("/api/v1/devices/queue", headers=headers)
+        assert queue.status_code == 200
+        for pending in queue.get_json():
+            assert pending.get("device_id"), "the queue's buttons need the handle"
+
+    def test_t_ob_01_monitoring_requires_recorded_consent(self, api):
+        client, _ctx = api
+
+        pre_login = client.get("/api/v1/onboarding/state")
+        assert pre_login.status_code == 200
+        body = pre_login.get_json()
+        assert body["consent"] is False and body["requires_consent"] is True
+        assert "steps" not in body, "pre-login callers get only what the wizard needs"
+
+        headers = full_access(client)
+        refused = client.post(
+            "/api/v1/onboarding/consent", json={"accepted": False}, headers=headers
+        )
+        assert refused.status_code == 403
+        assert refused.get_json()["error"]["code"] == "consent_required"
+
+        accepted = client.post(
+            "/api/v1/onboarding/consent", json={"accepted": True}, headers=headers
+        )
+        assert accepted.status_code == 200
+
+        # Completing without consent is impossible...
+        done = client.post(
+            "/api/v1/onboarding/complete", json={"mode": "pro"}, headers=headers
+        )
+        assert done.status_code == 200 and done.get_json()["mode"] == "pro"
+
+        state = client.get("/api/v1/onboarding/state", headers=headers).get_json()
+        assert state["consent"] is True and state["completed"] is True
+        assert "steps" in state and "consent_text" in state
+
+    def test_mitre_coverage_is_served_in_pro_mode(self, api):
+        import json as _json
+        import re
+
+        client, _ctx = api
+        headers = full_access(client)
+        client.post("/api/v1/settings/mode", json={"mode": "pro"}, headers=headers)
+        resp = client.get("/api/v1/mitre", headers=headers)
+        assert resp.status_code == 200
+        assert re.search(r"T0\d{3}", _json.dumps(resp.get_json())), "no technique ids served"
+
+    def test_events_feed_requires_auth_and_honours_layman_mode(self, api):
+        """The live feed is not a public back door into the technical detail.
+
+        Regression: both /events/recent and /events/stream were unauthenticated and
+        broadcast unfiltered alert payloads (rule id, MITRE, addresses), bypassing
+        the T-UI-02 stripping that the REST layer performs.
+        """
+        client, ctx = api
+
+        assert client.get("/api/v1/events/recent").status_code == 401
+        assert client.get("/api/v1/events/stream").status_code == 401
+
+        ctx.bus.publish("alert.new", Alert(
+            alert_id="al-feed", ts=ctx.clock.now(), severity=Severity.HIGH,
+            title="Unusual upload", source="rules", device_id="dev-feed",
+            device_name="front-door-camera", rule_id="SR-01", mitre=["T1041"],
+            evidence={"src_ip": "192.168.1.9", "observed": 1_000_000},
+        ).to_dict())
+
+        headers = full_access(client)
+        layman = client.get("/api/v1/events/recent", headers=headers)
+        assert layman.status_code == 200
+        payload = _alert_payload(layman.get_json()["events"])
+        for key in ("rule_id", "mitre", "evidence", "device_id", "src_ip", "dedup_key"):
+            assert key not in payload, f"{key} leaked through the live feed"
+        assert payload["alert_id"] == "al-feed"
+
+        client.post("/api/v1/settings/mode", json={"mode": "pro"}, headers=headers)
+        pro = client.get("/api/v1/events/recent", headers=headers).get_json()
+        assert _alert_payload(pro["events"])["rule_id"] == "SR-01"
+
+    def test_query_parameters_are_validated_not_trusted(self, api):
+        """``?limit=abc`` used to be a 500; it is a client error."""
+        client, _ctx = api
+        headers = full_access(client)
+        for path in ("/api/v1/alerts?limit=abc", "/api/v1/remediation/history?limit=abc",
+                     "/api/v1/alerts?limit=0"):
+            resp = client.get(path, headers=headers)
+            assert resp.status_code == 400, f"{path} -> {resp.status_code}"
+            assert resp.get_json()["error"]["code"] == "bad_request"
+
+    def test_socketio_requires_auth_and_filters_like_sse(self, api):
+        """Regression: the Socket.IO transport was an anonymous, unfiltered feed.
+
+        It used to subscribe globally and broadcast every payload, so any client on
+        the LAN could connect without a token and read rule ids, MITRE techniques and
+        addresses that T-UI-02 strips from the REST and SSE views.
+        """
+        client, ctx = api
+        socketio = client.application.extensions["socketio"]
+        assert socketio is not None, "the documented Socket.IO contract must stay wired"
+
+        assert not socketio.test_client(client.application).is_connected()
+        assert not socketio.test_client(
+            client.application, auth={"token": "not.a.jwt"}
+        ).is_connected()
+
+        headers = full_access(client)
+        token = headers["Authorization"].split()[1]
+        listener = socketio.test_client(client.application, auth={"token": token})
+        assert listener.is_connected()
+
+        def publish(alert_id: str) -> None:
+            ctx.bus.publish(
+                "alert.new",
+                Alert(
+                    alert_id=alert_id, ts=ctx.clock.now(), severity=Severity.HIGH,
+                    title="Unusual upload", source="rules", device_id="dev-socket",
+                    device_name="front-door-camera", rule_id="SR-01", mitre=["T1041"],
+                    dedup_key="SR-01|dev-socket",
+                    evidence={"src_ip": "192.168.1.9", "observed": 1_000_000},
+                ).to_dict(),
+            )
+
+        def received() -> dict:
+            events = [
+                {"event": item["name"], "payload": item["args"][0]}
+                for item in listener.get_received()
+            ]
+            return _alert_payload(events)
+
+        publish("al-socket-layman")
+        layman = received()
+        assert layman["alert_id"] == "al-socket-layman"
+        for key in ("rule_id", "mitre", "evidence", "dedup_key", "device_id", "src_ip"):
+            assert key not in layman, f"{key} leaked through the socket feed"
+
+        assert client.post(
+            "/api/v1/settings/mode", json={"mode": "pro"}, headers=headers
+        ).status_code == 200
+        listener.get_received()
+        publish("al-socket-pro")
+        pro = received()
+        assert pro["alert_id"] == "al-socket-pro"
+        assert pro["rule_id"] == "SR-01" and pro["mitre"] == ["T1041"]
+
+        # A revoked session stops receiving: the listener re-authenticates per event
+        # instead of trusting the mode it had at handshake time.
+        assert client.post("/api/v1/auth/logout", json={}, headers=headers).status_code == 200
+        publish("al-socket-revoked")
+        assert listener.get_received() == []
+
+    def test_event_stream_accepts_a_query_token_for_event_source(self, api):
+        """EventSource cannot set headers, so ?token= is the supported transport."""
+        client, _ctx = api
+        headers = full_access(client)
+        token = headers["Authorization"].split()[1]
+        resp = client.get(f"/api/v1/events/stream?token={token}", buffered=False)
+        assert resp.status_code == 200
+        assert resp.headers["Content-Type"].startswith("text/event-stream")
+        resp.close()
+
+
+# ---------------------------------------------------------------------------
+# T-RM-* over HTTP
+# ---------------------------------------------------------------------------
+class TestRemediationFlow:
+    def test_remediation_is_two_phase_and_fully_audited(self, api):
+        client, ctx = api
+        headers = full_access(client)
+
+        requested = client.post(
+            "/api/v1/remediation/request",
+            json={"action": "block_mac", "target": "84:0D:8E:AA:BB:CC"},
+            headers=headers,
+        )
+        assert requested.status_code == 201
+        body = requested.get_json()
+        assert "not applied until it is confirmed" in body["warning"]
+        assert ctx.hal.bridge.blocked_macs == set(), "requesting must not touch the kernel"
+
+        wrong = client.post(
+            "/api/v1/remediation/confirm",
+            json={"action_id": body["action_id"], "confirm_token": "guessing"},
+            headers=headers,
+        )
+        assert wrong.status_code == 409
+        assert ctx.hal.bridge.blocked_macs == set()
+
+        confirmed = client.post(
+            "/api/v1/remediation/confirm",
+            json={"action_id": body["action_id"], "confirm_token": body["confirm_token"]},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200 and confirmed.get_json()["ok"] is True
+        assert "84:0D:8E:AA:BB:CC" in ctx.hal.bridge.blocked_macs
+
+        audit = client.get("/api/v1/remediation/audit-verify", headers=headers).get_json()
+        assert audit["ok"] is True and audit["entries"] >= 2
+
+        rolled = client.post(
+            "/api/v1/remediation/rollback",
+            json={"action_id": body["action_id"]},
+            headers=headers,
+        )
+        assert rolled.status_code == 200
+        assert "84:0D:8E:AA:BB:CC" not in ctx.hal.bridge.blocked_macs
+
+        history = client.get("/api/v1/remediation/history", headers=headers).get_json()
+        statuses = {entry["status"] for entry in history}
+        assert {"requested", "executed", "rolled_back"} <= statuses
+        assert client.get(
+            "/api/v1/remediation/audit-verify", headers=headers
+        ).get_json()["ok"] is True, "the chain must survive a rollback"
+
+    def test_a_malformed_target_is_rejected_by_the_api(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        resp = client.post(
+            "/api/v1/remediation/request",
+            json={"action": "block_mac", "target": "AA:BB:CC:DD:EE:FF; rm -rf /"},
+            headers=headers,
+        )
+        assert resp.status_code == 400
+        assert resp.get_json()["error"]["code"] == "invalid_target"
+
+
+# ---------------------------------------------------------------------------
+# session lifetime, and the boolean fields that are easy to get backwards
+# ---------------------------------------------------------------------------
+class TestSessionLifetime:
+    def test_the_jwt_can_be_rotated_while_the_session_is_alive(self, api):
+        """OQ-05: a 15-minute JWT must not sign an active operator out."""
+        client, _ctx = api
+        headers = full_access(client)
+
+        refreshed = client.post("/api/v1/auth/refresh", json={}, headers=headers)
+        assert refreshed.status_code == 200, refreshed.get_json()
+        token = _session_cookie_from_response(refreshed)
+        assert token, "session cookie not set by refresh"
+        assert token != headers["Authorization"].split()[1]
+        assert client.get("/api/v1/auth/session", headers=_bearer(token)).status_code == 200
+        assert client.get("/api/v1/alerts", headers=_bearer(token)).status_code == 200
+
+    def test_a_signed_out_session_cannot_rotate_its_token(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        assert client.post("/api/v1/auth/logout", json={}, headers=headers).status_code == 200
+        assert client.post("/api/v1/auth/refresh", json={}, headers=headers).status_code == 401
+
+
+class TestBooleanFields:
+    def test_a_json_false_un_verifies_a_device(self, api):
+        """``bool("false")`` is True: the API must not read "false" as trusted."""
+        from sentrypi.core.models import TrustState
+
+        client, ctx = api
+        headers = full_access(client)
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:01")
+
+        resp = client.post(
+            f"/api/v1/devices/{device.device_id}/verify",
+            json={"trusted": False},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.get_json()
+        assert ctx.devices.get(device.device_id).trust is TrustState.IGNORED

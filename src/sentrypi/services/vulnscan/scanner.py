@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import tzinfo
 from typing import Any
 
 import requests
@@ -406,15 +407,18 @@ class VulnerabilityScanner:
 class ScanScheduler:
     """FR-08: run at 02:00 local, non-fragile devices only, and only once per night."""
 
-    def __init__(self, scanner: VulnerabilityScanner, *, hour: int = SCAN_HOUR) -> None:
+    def __init__(
+        self, scanner: VulnerabilityScanner, *, hour: int = SCAN_HOUR, tz: tzinfo | None = None
+    ) -> None:
         self.scanner = scanner
         self.hour = hour
+        self.tz = tz  # None = the host's local time
         self.last_run_day: str | None = None
 
     def due(self, now: float) -> bool:
         from datetime import datetime
 
-        moment = datetime.fromtimestamp(now)
+        moment = datetime.fromtimestamp(now, tz=self.tz)
         day = moment.strftime("%Y-%m-%d")
         if moment.hour != self.hour:
             return False

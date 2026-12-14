@@ -42,17 +42,26 @@ EXPECTED_RULES = {
     "fragile_medical": set(),                     # fragile devices never scanned
 }
 
+# Replays must not depend on the machine's timezone. The time-boxed rules (SR-17,
+# SR-21) read the hour of day, and the expected sets above were validated with the
+# scenarios starting at 03:13:20 local time (epoch 1_700_000_000 in UTC+5). Pinning
+# the rules engine to UTC and starting at the same wall-clock instant in UTC gives
+# every machine, CI included, the timeline the oracle was written against.
+SCENARIO_TZ = "UTC"
+BASE_EPOCH = 1_700_018_000.0  # 2023-11-15 03:13:20 UTC
+
 failures = []
 for name, scenario in sorted(builtin_scenarios().items()):
     with tempfile.TemporaryDirectory() as tmp:
         settings = Settings(
             data_dir=tmp, db_path=os.path.join(tmp, "sentrypi.db"),
             hal="mock", llm_mode="template", cache_backend="memory",
+            timezone=SCENARIO_TZ,
         )
-        clock = FrozenClock(start=1_700_000_000.0 + scenario.clock_offset_s)
+        clock = FrozenClock(start=BASE_EPOCH + scenario.clock_offset_s)
         app = Application(settings, clock=clock, scenario=scenario, notify=False)
         app.start()
-        base = 1_700_000_000.0 + scenario.clock_offset_s
+        base = BASE_EPOCH + scenario.clock_offset_s
         for step in range(0, scenario.duration_s + 1, 60):
             clock._frozen = base + step
             app.tick(clock.now())
