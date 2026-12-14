@@ -52,6 +52,7 @@ from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
+from sentrypi.services.suricata.adapter import SuricataAdapter
 from sentrypi.services.threatintel import ThreatIntelManager
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
 from sentrypi.services.zeek.adapter import ZeekAdapter
@@ -218,6 +219,9 @@ class Application:
         # --- optional Snort IDS -----------------------------------------
         self.snort = SnortAdapter(settings, pipeline=self.pipeline, devices=self.devices)
 
+        # --- optional Suricata IDS (reads eve.json) -----------------------
+        self.suricata = SuricataAdapter(settings, pipeline=self.pipeline)
+
         # --- optional Zeek protocol visibility ---------------------------
         self.zeek = ZeekAdapter(settings, pipeline=self.pipeline, devices=self.devices)
 
@@ -334,6 +338,7 @@ class Application:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
         self.snort.start()
+        self.suricata.start()
         self.zeek.start()
         self.dns_security.start()
         self.monitoring.start()
@@ -376,6 +381,7 @@ class Application:
         self.hal.packet_source.stop()
         self.llm.stop()
         self.snort.stop()
+        self.suricata.stop()
         self.zeek.stop()
         self.dns_security.stop()
         self.monitoring.stop()
@@ -441,6 +447,9 @@ class Application:
         # pipeline as rule and anomaly detections.
         snort_submitted = self.snort.poll(now=now)
         report.detections += snort_submitted
+
+        # 3b'. Suricata IDS (optional) — eve.json alert records, detection-only.
+        report.detections += self.suricata.poll(now=now)
 
         # 3c. Zeek IDS (optional) — protocol-level detection, flows through the same
         # pipeline as rule and anomaly detections.
@@ -619,6 +628,7 @@ class Application:
             "counts": self.db.table_counts(),
             "audit": self.remediation.verify_audit(),
             "snort": self.snort.status(),
+            "suricata": self.suricata.status(),
             "zeek": self.zeek.status(),
             "dns_security": self.dns_security.status(),
             "monitoring": self.monitoring.status(),

@@ -1,259 +1,148 @@
 # SentryPi — Backup and Restore
 
-## Overview
+> **Status: implemented and unit-tested as a Python library
+> (`sentrypi.services.backup`). It is not exposed through the HTTP API, the dashboard,
+> or a CLI yet.** Run it from a Python shell on the appliance, as shown below. It has
+> not been validated on Raspberry Pi hardware.
 
-The SentryPi backup service provides reliable SQLite database snapshots using SQLite's native backup API.
-Backups are consistent snapshots that preserve data integrity, audit-chain continuity, and schema version
-information. The service supports optional AES-256-GCM encryption, configurable retention, and a safe
-restore workflow with pre-restore verification.
+## What a backup is
 
-**Key properties:**
+Each backup is two files in the backup directory (by default `<database dir>/backups`):
 
-- **Consistent snapshots** — uses `connection.backup()` for transaction-consistent copies
-- **WAL-aware** — source connection closed before file operations (avoids Windows locking issues)
-- **Self-contained archives** — the `.db` archive is a complete SQLite database; WAL/SHM are not
-  separately needed
-- **Configurable retention** — automatic cleanup of old backups based on timestamp or count
-- **Optional AES-256-GCM encryption** — key managed externally via `SENTRYPI_BACKUP_KEY` environment variable
-- **Audit-chain preservation** — `verify_audit_chain()` validates the append-only hash chain in
-  `remediation_log`
-- **Safe restore** — staged verification before active database replacement; pre-restore safety backup
+| File | Contents |
+|------|----------|
+| `bk-<UTC timestamp>-<8 hex>.db` | A self-contained SQLite snapshot (rollback-journal mode, no WAL needed) |
+| `bk-<UTC timestamp>-<8 hex>.db.enc` | The same snapshot, encrypted (when a passphrase is configured) |
+| `bk-<UTC timestamp>-<8 hex>.json` | Sidecar metadata: schema version, timestamp, size, **SHA-256 of the archive**, encryption scheme, notes |
 
-## Backup Architecture
+The snapshot is taken with SQLite's online backup API through `Database.backup_to()`.
+That call holds the database write lock, so the snapshot includes every committed row,
+including rows still in the WAL, and no writer can interleave.
 
-### Data Included in Backups
+Everything in the database is included: devices, alerts, metrics, settings, users and
+sessions (password hashes, and TOTP secrets as stored), and the append-only remediation
+audit log. Nothing outside the database is included: threat-feed caches, models, and
+the `.env` file.
 
-- SQLite database file (all tables, all rows)
-- Schema version information (via `migrate()`)
-- Audit events (`remediation_log`, `device_events`, etc.)
-- Configuration data persisted in the database
+## Encryption
 
-### Data Excluded from Backups
+* Set a passphrase with `encryption_key=` or the `SENTRYPI_BACKUP_KEY` environment
+  variable.
+* The archive is encrypted with **AES-256-GCM**, using a key derived from the
+  passphrase with **scrypt** (N=2^14, r=8, p=1) and a random 16-byte salt per archive.
+  The backup ID is bound as associated data, so an archive cannot be swapped under
+  another backup's sidecar.
+* The passphrase is never written anywhere. **If you lose it, the encrypted backups
+  cannot be recovered.** This is by design.
+* `require_encryption=True` makes `create_backup()` fail, writing nothing, if no
+  passphrase is available. With the default (`None`), backups are encrypted exactly when
+  a passphrase is available, and unencrypted backups are labelled
+  "(unencrypted backup)" in their notes.
 
-- WAL and SHM files (not needed; the backup API produces a self-contained snapshot)
-- External threat-intelligence API keys (not persisted in backup)
-- Transient capture state (per-session, not persisted)
-- Temporary or cached data
+## Verification
 
-### Encryption and Key Recovery
+`verify_backup(metadata)` refuses a backup unless all of these hold:
 
-- **Optional AES-256-GCM encryption** of the entire archive
-- **Key source**: `SENTRYPI_BACKUP_KEY` environment variable
-- **Key NOT stored in archive** — operator must keep the key separate (e.g., password manager)
-- **Recovery requirement**: Without the encryption key, encrypted archives cannot be decrypted
-  — this is a documented design choice, not a bug
-- **Production default**: encryption enabled; unencrypted backups require explicit opt-out
+1. The archive exists and its SHA-256 matches the sidecar.
+2. It decrypts with the configured passphrase (encrypted backups).
+3. `PRAGMA integrity_check` returns `ok`.
+4. It has a SentryPi `schema_version`, and the version is not newer than this build supports.
+5. The remediation audit log's hash chain verifies, using the same algorithm
+   `RemediationRepo` writes with (`verify_audit_chain()` delegates to
+   `RemediationRepo.verify_chain()`).
 
-### Retention Policy
-
-- Configurable via `retention_days` parameter on `BackupService`
-- Cutoff = `now - retention_days * 86400` seconds
-- Only `bk-*` files are considered for retention
-- Metadata timestamp checked; mtime fallback if metadata unreadable
-- `retention_days=0` means no old backups are deleted
-- `retention_days=None` means retention enforcement is disabled
-
-### Backup Creation
+## Restore
 
 ```python
-from sentrypi.services.backup import BackupService, build_backup_service
+svc.restore(meta)                                # preview: verifies, changes nothing
+svc.restore(meta, confirm=True, actor="admin")   # performs the restore
+```
+
+With `confirm=True`:
+
+1. The archive is verified (above). If it fails, nothing happens.
+2. A **pre-restore safety backup** of the current database is created. If that fails,
+   nothing happens.
+3. The archive is decrypted into a temporary staged copy, and that staged copy is
+   verified again.
+4. The staged copy is copied **into the live database in place** through
+   `Database.restore_from()` (SQLite backup API, under the write lock). No file is
+   swapped under an open connection.
+5. Older schemas are migrated forward with `Database.migrate()`.
+6. Integrity and the audit chain are re-checked. Any problem is returned in
+   `RestoreResult.warnings`.
+7. A `restore_backup` entry is appended to the remediation audit log, naming the
+   backup, the actor and the safety backup.
+
+If anything fails before step 4, the live database is untouched. If you need to undo a
+completed restore, restore the safety backup named in `RestoreResult.pre_restore_backup`.
+
+Stop the SentryPi service before restoring on a running appliance. The copy itself is
+safe under concurrent readers, but in-memory state (pipeline caches, sessions in use)
+should be reloaded from the restored data.
+
+## Retention
+
+`retention_days=N` deletes backups (archive and sidecar) whose timestamp is older than N
+days. Retention runs after each successful `create_backup()` and never deletes the
+backup just written. `None` (the default) keeps everything.
+
+## Example
+
+```python
+from sentrypi.services.backup import build_backup_service
 from sentrypi.storage.db import Database
 
-db = Database("path/to/database.db")
-bs = BackupService(db, retention_days=30, encryption_key=my_key)
-result = bs.create_backup(notes="Daily snapshot")
-if result.success:
-    meta = result.metadata
-    print(f"Backup: {meta.backup_id}, size={meta.total_size}, encrypted={meta.encrypted}")
+db = Database("/var/lib/sentrypi/sentrypi.db")
+svc = build_backup_service(db, retention_days=30, require_encryption=True)
+# passphrase from SENTRYPI_BACKUP_KEY
+
+result = svc.create_backup(notes="before firmware update")
+assert result.success, result.error
+
+for meta in svc.list_backups():
+    ok, errors = svc.verify_backup(meta)
+    print(meta.backup_id, meta.total_size, "OK" if ok else errors)
+
+preview = svc.restore(result.metadata)          # pending_confirmation=True
+done = svc.restore(result.metadata, confirm=True, actor="admin")
+print(done.success, done.warnings, done.pre_restore_backup.backup_id)
 ```
 
-### Backup Verification
+## Tests
 
-```python
-# Verify a backup archive
-ok, errors = bs.verify_backup(meta)
-if ok:
-    print("Backup integrity verified")
-else:
-    for e in errors:
-        print(f"Verification failure: {e}")
-```
+`tests/unit/test_backup.py` covers:
 
-### Listing Backups
-
-```python
-backups = bs.list_backups()
-for b in backups:
-    print(f"  {b.backup_id}: schema_v={b.schema_version}, encrypted={b.encrypted}, "
-          f"size={b.total_size}, time={b.timestamp}")
-```
-
-## Restore Workflow
-
-The restore operation follows a **safe staged approach** to protect against data loss:
-
-### Step 1: Validate archive
-
-```python
-if not archive_path.exists():
-    # Archive not found error
-```
-
-### Step 2: Pre-restore safety backup
-
-```python
-pre_restore = bs.create_backup(notes="Auto-created before restore attempt")
-if not pre_restore.success:
-    # Handle failure — active database preserved
-```
-
-### Step 3: Operator confirmation
-
-```python
-# confirm=True to proceed; confirm=False returns early with "pending" status
-result = bs.restore(metadata, confirm=True)
-```
-
-### Step 3: Stage archive to temporary path
-
-```python
-# The archive is copied to a .staging path; the active database is NOT touched
-```
-
-### Step 4: Verify staged database
-
-```python
-d_staged = bs.db.__class__(staged_path)
-integrity = d_staged.integrity_check()
-chain_ok, chain_errors = bs.verify_audit_chain(d_staged)
-schema_ok = d_staged.migrate() > 0
-d_staged.close()
-
-if not integrity or not chain_ok or not schema_ok:
-    # Failure — active database preserved, staged file cleaned up
-    # Error details provided
-```
-
-### Step 5: Atomic replacement
-
-```python
-# Only if all verifications pass:
-#   1. Remove WAL/SHM from active database
-#   2. Binary copy staged -> active path
-#   3. Checkpoint WAL into main file
-```
-
-### Step 6: Post-replacement verification
-
-```python
-d = bs.db.__class__(active_path)
-integrity = d.integrity_check()
-chain_ok, chain_errors = bs.verify_audit_chain(d)
-schema_ok = d.migrate() > 0
-d.close()
-```
-
-### Step 7: Record in audit trail
-
-```python
-# "restore-db" event always inserted on success
-# "restore-db-failed" event on any failure
-```
-
-## Recovery Scenarios
-
-| Scenario | Behavior |
-|---|---|
-| Missing database | Backup creation fails gracefully; error recorded |
-| Corrupted backup archive | SQLite integrity check fails; restore rejected |
-| Missing encryption key | Encrypted archive cannot be decrypted; operator notified |
-| Invalid backup metadata | `verify_backup()` returns specific error messages |
-| Incompatible schema version | Restore rejected with schema mismatch error |
-| Interrupted backup creation | Partial archive deleted; no corrupt left behind |
-| Interrupted restore | Pre-restore safety backup enables best-effort rollback |
-| Disk-full condition | SQLite error propagated; operator notified |
-| Invalid audit chain | `verify_audit_chain()` detects and reports; restore rejected |
-| Missing configuration | Operator notified; restore does not proceed with missing config |
-| Application restart after restoration | Audit record logs the restoration event |
-
-## Dashboard Integration
-
-A professional backup and recovery management interface should include:
-
-- **Last successful backup** — timestamp, ID, size, verification status
-- **Backup history** — list of all backup archives with metadata
-- **Backup verification status** — integrity + audit chain check results
-- **Backup size and timestamp** — for each available backup
-- **Retention information** — how long backups are kept, when old ones are deleted
-- **Restore availability** — whether a valid backup exists and can be restored
-- **Clear warnings before destructive operations** — confirmation dialogs before restore
-
-These UI elements would integrate with the existing SentryPi dashboard visual language.
+* creation, listing and sidecars;
+* snapshots of rows still in the WAL;
+* encryption: wrong or missing passphrase, ID binding, required encryption;
+* digest tampering, audit-trail tampering, and non-SQLite archives;
+* restore preview, confirmed restore, the safety backup, and the encrypted round trip;
+* refusal of a newer schema;
+* retention.
 
 ## Limitations
 
-- No physical Raspberry Pi 5 hardware validation — backup/restore verified as software-only
-- Encryption key management is operator-responsibility; key loss = irreversible for encrypted archives
-- Pre-restore rollback is best-effort if the original file was partially overwritten
-- Backup encryption key must be managed via `SENTRYPI_BACKUP_KEY` environment variable
+* **Library only.** There is no API endpoint, dashboard screen or CLI yet. Any future
+  endpoint must keep the two-phase preview/confirm flow and require an authenticated,
+  CSRF-protected session.
+* **No hardware validation** on a Raspberry Pi 5 (SD/NVMe write behaviour, timing).
+* Restoring rolls the remediation audit log back to the backup's state, and then
+  appends the restore entry. Entries made after the backup survive only in the safety
+  backup.
+* Only the database is backed up. Configuration files and `.env` must be backed up
+  separately.
 
-## Integration with Existing Architecture
+## History
 
-The backup service is designed to work within the existing SentryPi local-first architecture:
+The first version of this module (commit `31b3bb8`) was not covered by the test suite
+and could not work:
 
-- No external dependencies beyond standard library + `cryptography` (optional)
-- Works with the existing SQLite database (`sentriapi.storage.db.Database`)
-- Audit chain uses the existing `remediation_log` table
-- No changes to the Flask application or web interface required
-- Can be invoked from the UI tick loop or a dedicated management script
+* archive names did not match the `bk-*` pattern that listing searched for;
+* its metadata was never written;
+* its audit check used a different hash from the log, so it would reject every real log;
+* the restore audit `INSERT` had 14 columns and 13 placeholders.
 
-## Example: Full Backup-Restore Cycle
-
-```python
-import os
-import tempfile
-import shutil
-from sentrypi.storage import db as db_mod
-from sentrypi.services.backup import BackupService, build_backup_service
-
-# Setup
-tmpdir = tempfile.mkdtemp()
-db = db_mod.Database(os.path.join(tmpdir, "database.db"))
-db.migrate()
-
-# Create backup service
-bs = BackupService(db, retention_days=90)
-
-# Create backup
-result = bs.create_backup(notes="Daily snapshot")
-if not result.success:
-    print(f"Backup failed: {result.error}")
-    exit(1)
-
-meta = result.metadata
-print(f"Backup created: {meta.backup_id}")
-
-# Verify backup
-ok, errors = bs.verify_backup(meta)
-if not ok:
-    print(f"Backup verification failed: {errors}")
-    exit(1)
-print("Backup verified")
-
-# List backups
-backups = bs.list_backups()
-print(f"Total backups: {len(backups)}")
-
-# Restore (with operator confirmation)
-# restore_result = bs.restore(metadata, confirm=True)  # UI would present this
-
-# Cleanup
-shutil.rmtree(tmpdir, ignore_errors=True)
-```
-
-## File Locations
-
-- **Service module**: `src/sentrypi/services/backup/__init__.py`
-- **Test file**: `tests/unit/test_backup_service.py`
-- **Documentation**: `docs/BACKUP_AND_RESTORE.md`
-- **Configuration**: `SENTRYPI_BACKUP_KEY` environment variable
+It was rewritten as described above. The public names (`BackupService`,
+`BackupMetadata`, `BackupResult`, `RestoreResult`, `verify_audit_chain`,
+`build_backup_service`) are preserved.

@@ -69,6 +69,7 @@ def test_every_referenced_asset_is_served(client, index_html):
     assert refs, "index.html references no local assets"
     for ref in refs:
         response = client.get(ref)
+        response.close()  # send_file streams the file; close it so no handle leaks
         assert response.status_code == 200, f"{ref} -> {response.status_code}"
         if ref.endswith(".css"):
             assert "text/css" in response.headers["Content-Type"], ref
@@ -238,3 +239,46 @@ def test_no_emoji_glyphs_remain_in_client_or_markup(index_html):
     for glyph in ("ℹ", "▲", "⚠", "⛔", "&#128737;"):
         assert glyph not in client_js, f"emoji glyph {glyph!r} still in app.js"
         assert glyph not in index_html, f"emoji glyph {glyph!r} still in index.html"
+
+
+# --------------------------------------------------------------------------- #
+# Dashboard ↔ API auth contract
+# --------------------------------------------------------------------------- #
+def test_dashboard_follows_the_cookie_session_contract():
+    """Regression: since f0df5aa the login response carries no bearer token (the session
+    is an HttpOnly cookie), but app.js still read ``result.token`` and never sent the
+    CSRF header, so every dashboard POST, including the forced first-login password
+    change, failed with "CSRF token missing or mismatched". The real-browser check is
+    scripts/e2e_dashboard_smoke.py (CI job ``e2e``); this guards the contract cheaply.
+    """
+    from sentrypi.api.routes import CSRF_HEADER_NAME, CSRF_TOKEN_NAME
+
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert CSRF_HEADER_NAME in js and CSRF_TOKEN_NAME in js, "mutations must echo the CSRF cookie"
+    assert "result.token" not in js, "the login response no longer contains a token"
+    assert "localStorage.setItem('sentrypi.token'" not in js, "credentials must not be script-readable"
+    assert "?token=" not in js, "the SSE stream must not carry a credential in its URL"
+    assert "/api/v1/auth/logout" in js, "sign-out must revoke the server-side session"
+
+
+def test_login_response_sets_cookies_and_no_bearer_token(client):
+    resp = client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert "token" not in body and body.get("csrf_token")
+    cookies = resp.headers.getlist("Set-Cookie")
+    assert any(c.startswith("sentrypi_session=") and "HttpOnly" in c for c in cookies)
+    assert any(c.startswith("sentrypi_csrf=") and "HttpOnly" not in c for c in cookies)
+
+
+def test_cookie_session_mutation_succeeds_with_the_csrf_header(client):
+    """What the dashboard now does: cookie session + X-CSRF-Token echo."""
+    login = client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+    csrf = login.get_json()["csrf_token"]
+    without = client.post("/api/v1/auth/change-password",
+                          json={"current": PASSWORD, "new": "Rotated-Password-67890"})
+    assert without.status_code == 403 and without.get_json()["error"]["code"] == "csrf_required"
+    with_header = client.post("/api/v1/auth/change-password",
+                              json={"current": PASSWORD, "new": "Rotated-Password-67890"},
+                              headers={"X-CSRF-Token": csrf})
+    assert with_header.status_code == 200, with_header.get_json()

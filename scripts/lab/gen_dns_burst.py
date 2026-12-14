@@ -19,7 +19,6 @@ import random
 import socket
 import sys
 import time
-from typing import Any
 
 DOMAINS = [
     "example.com",

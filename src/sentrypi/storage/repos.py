@@ -588,11 +588,23 @@ class UserRepo:
     def count(self) -> int:
         return int(self.db.scalar("SELECT COUNT(*) FROM users") or 0)
 
+    # Columns ``update`` may write. Column names are interpolated into SQL, so they
+    # must come from this fixed set, never from a caller-supplied key.
+    UPDATABLE = frozenset({
+        "username", "password_hash", "must_change", "totp_secret", "totp_enabled",
+        "recovery_hash", "recovery_used", "last_login_ts", "failed_attempts", "locked_until",
+    })
+
     def update(self, user_id: str, **fields: Any) -> None:
         if not fields:
             return
+        unknown = set(fields) - self.UPDATABLE
+        if unknown:
+            raise ValueError(f"not an updatable users column: {sorted(unknown)}")
         columns = ", ".join(f"{k}=?" for k in fields)
-        self.db.execute(f"UPDATE users SET {columns} WHERE user_id=?", (*fields.values(), user_id))
+        self.db.execute(  # nosec B608 - column names are checked against UPDATABLE
+            f"UPDATE users SET {columns} WHERE user_id=?", (*fields.values(), user_id)
+        )
 
     def record_login(self, user_id: str, ok: bool) -> None:
         if ok:
