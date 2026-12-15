@@ -17,8 +17,9 @@ name: CI
 
 on:
   push:
-    # The repository's default branch is `development`; `main` is the release line.
-    branches: [main, development]
+    # The repository's default branch is `development`; `main` is the release line;
+    # `muneeb_main` is the active working branch.
+    branches: [main, development, muneeb_main]
   pull_request:          # every base branch, so stacked PRs are checked too
   workflow_dispatch:
   workflow_call:
