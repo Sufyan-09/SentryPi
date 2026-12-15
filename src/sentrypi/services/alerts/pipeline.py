@@ -27,6 +27,7 @@ from sentrypi.core.events import (
     EV_ALERT_TRANSLATED,
     EventBus,
 )
+from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
 from sentrypi.services.alerts.mitre import MitreMapper
 from sentrypi.storage.repos import AlertRepo, DeviceRepo
@@ -133,13 +134,19 @@ class AlertPipeline:
         # flow_id alone is shared by every signature that fires on one flow; using
         # it as the primary key let a second alert overwrite the first.
         signature_id = event.get("alert", {}).get("signature_id")
+        ts = _eve_timestamp(event.get("timestamp"), now)
+        # The ID names one alert *event*. Signature + flow alone is not enough: the same
+        # signature can fire again on a long flow after the cooldown, and alerts are
+        # stored with INSERT OR REPLACE, so the second would overwrite the first (and
+        # its acknowledgement). The event time in microseconds tells them apart, while
+        # an EVE line read twice still maps to the same row.
+        if event.get("flow_id") is not None:
+            alert_id = f"suri-{signature_id}-{event.get('flow_id')}-{round(ts * 1_000_000)}"
+        else:
+            alert_id = new_id("suri-")  # no flow to anchor on; never collide
         alert = Alert(
-            alert_id=(
-                f"suri-{signature_id}-{event.get('flow_id')}"
-                if event.get("flow_id") is not None
-                else f"suri-{int(now)}-{signature_id}"
-            ),
-            ts=_eve_timestamp(event.get("timestamp"), now),
+            alert_id=alert_id,
+            ts=ts,
             severity=severity,
             title=signature,
             description=f"Signature match from the intrusion detection engine ({category or 'uncategorised'}).",

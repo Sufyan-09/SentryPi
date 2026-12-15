@@ -11,7 +11,22 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 
 ## [Unreleased]
 
+### Security
+- **Nmap adapter:** the "LAN only" check used Python's `is_private`, which also accepts
+  255.255.255.255, 240.0.0.0/4, 0.0.0.0/8, documentation ranges and the NAT64 local-use
+  prefix 64:ff9b:1::/48 (which a NAT64 gateway translates to internet hosts). Targets now
+  have to be in an explicit allow-list (RFC 1918, CGNAT, IPv6 ULA). The injected
+  `FragileClassifier` is now consulted, so a scan-sensitive device that was never flagged
+  by hand is refused, and an address that is not a discovered device is refused because its
+  fragility cannot be judged. Expired consent requests are forgotten.
+
 ### Fixed
+- **Backup restore:** the pre-restore safety backup ran retention, which deleted the backup
+  being restored when it was older than `retention_days`; the restore then failed and the
+  backup was gone. Retention now never prunes the backup being restored.
+- **Suricata:** a signature re-firing on the same flow after the cooldown overwrote the
+  first alert (and its acknowledgement), and two alerts without a `flow_id` in the same
+  second collided. Alert IDs now include the event time, or are random without a flow.
 - `python -m sentrypi.sim.runner <scenario>` no longer crashes with "unable to open database
   file" in a fresh checkout; it creates `./data/` as the server does.
 - **Zeek:** no longer crashes the application tick on Zeek's default JSON (epoch-number

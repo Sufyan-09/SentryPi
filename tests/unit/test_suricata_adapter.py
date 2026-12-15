@@ -114,7 +114,7 @@ class TestIngestion:
         assert adapter.poll(now=100.0) == 2
         alerts = repos.alerts.list(limit=10)
         assert {a.source for a in alerts} == {"suricata"}
-        assert {a.alert_id for a in alerts} == {"suri-1-10", "suri-2-10"}
+        assert {a.alert_id.rsplit("-", 1)[0] for a in alerts} == {"suri-1-10", "suri-2-10"}
         assert alerts[0].evidence["dest_port"] == 4444
         status = adapter.status()
         assert (status.received, status.submitted, status.errors) == (2, 2, 0)
@@ -164,6 +164,36 @@ class TestIngestion:
         assert adapter.status().errors == 1 and "boom" in adapter.status().last_error
 
 
+    def test_refire_on_the_same_flow_after_cooldown_does_not_overwrite(
+        self, suricata_settings, eve, pipeline, repos
+    ):
+        """Regression: alert_id was signature + flow only, and alerts are stored with
+        INSERT OR REPLACE, so a re-fire after the cooldown replaced the first alert."""
+        adapter = SuricataAdapter(suricata_settings, pipeline, from_start=True)
+        adapter.start()
+        first = eve_alert(flow=77)
+        later = dict(eve_alert(flow=77), timestamp="2026-12-12T11:00:00.000000+0000")
+        write(eve, [first])
+        assert adapter.poll(now=100.0) == 1
+        stored = repos.alerts.list(limit=10)[0]
+        repos.alerts.acknowledge(stored.alert_id)
+        write(eve, [later])
+        assert adapter.poll(now=4000.0) == 1
+        alerts = repos.alerts.list(limit=10)
+        assert len(alerts) == 2
+        assert len({a.alert_id for a in alerts}) == 2
+        kept = repos.alerts.get(stored.alert_id)
+        assert kept is not None and kept.acknowledged
+
+    def test_alerts_without_a_flow_id_never_collide(self, suricata_settings, eve, pipeline, repos):
+        adapter = SuricataAdapter(suricata_settings, pipeline, from_start=True)
+        adapter.start()
+        records = [dict(eve_alert(src=f"192.168.1.{n}"), flow_id=None) for n in (10, 11)]
+        write(eve, records)
+        assert adapter.poll(now=100.0) == 2
+        assert len(repos.alerts.list(limit=10)) == 2
+
+
 def test_application_polls_suricata_on_tick(suricata_settings, eve, clock):
     """End to end: enabled Suricata alerts reach the alert store through Application.tick."""
     from sentrypi.context import Application
@@ -174,7 +204,7 @@ def test_application_polls_suricata_on_tick(suricata_settings, eve, clock):
     try:
         write(eve, [eve_alert(flow=4242)])
         app.tick(clock.now())
-        assert any(a.alert_id == "suri-2019401-4242" for a in app.alerts.list(limit=50))
+        assert any(a.alert_id.startswith("suri-2019401-4242-") for a in app.alerts.list(limit=50))
         assert app.status()["suricata"].submitted == 1
     finally:
         app.stop()
