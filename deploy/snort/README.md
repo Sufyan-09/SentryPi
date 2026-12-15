@@ -71,8 +71,15 @@ SENTRYPI_SNORT_ALERT_LOG=/var/log/snort/alert_json.txt
 ```
 
 Then `sudo systemctl restart sentrypi`. `/api/v1/status` → `snort` shows whether the file
-is present and how many alerts were read. Lines already in the file when SentryPi starts
-are not replayed.
+is present and how many alerts were read.
+
+Two known gaps, both chosen so a restart never re-notifies old alerts:
+
+* Lines already in the file when SentryPi starts are not replayed, so alerts Snort writes
+  while SentryPi is stopped are not ingested.
+* When the file reaches `alert_json.limit` (16 MB) Snort renames it and starts a new one.
+  SentryPi notices the new file on its next poll, so alerts written to the old file in the
+  last moments before the rename can be missed.
 
 ## Check it end to end
 

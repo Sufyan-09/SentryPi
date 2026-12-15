@@ -121,7 +121,7 @@ python -m sentrypi.sim.runner bulb_exfil
 
 ```bash
 pip install -e ".[dev,ml]"
-pytest                                   # ~590 tests, about a minute
+pytest                                   # ~610 tests, a few minutes
 ruff check . && mypy src                 # both must be clean
 bash scripts/run_all_scenarios.sh        # 8 scenarios vs. exact expected rules
 ```

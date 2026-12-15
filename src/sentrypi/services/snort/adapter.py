@@ -19,7 +19,7 @@ performs automatic blocking based on a Snort alert.
 
 Snort 3's default ``alert_json`` fields (``timestamp pkt_num proto pkt_gen pkt_len
 dir src_ap dst_ap rule action``) carry no message, priority or classification, and
-a timestamp without a year in Snort's local time. ``config/snort/snort.lua.example``
+a timestamp without a year in Snort's local time. ``config/snort/sentrypi.lua``
 therefore selects the fields this adapter needs, including ``seconds`` (epoch time).
 The adapter still accepts the default fields and Snort's two timestamp layouts
 (``MM/DD-HH:MM:SS.uuuuuu`` and, with ``output.show_year``, ``YY/MM/DD-...``).

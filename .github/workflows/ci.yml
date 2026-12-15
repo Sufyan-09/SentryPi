@@ -261,18 +261,18 @@ jobs:
           PYTHON: python
         run: bash scripts/run_all_scenarios.sh
 
-      - name: Hardware-gated tests not run on hosted runners
+      - name: Hardware- and tool-gated tests not run on hosted runners
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.primary }}
         run: |
           set +e
-          out="$(python -m pytest --collect-only -q -o addopts="" -m "lab or pi" 2>&1)"
+          out="$(python -m pytest --collect-only -q -o addopts="" -m "lab or pi or snort" 2>&1)"
           code=$?
           set -e
           echo "$out" | tail -3
-          # 5 = no tests collected, which is the expected state today.
+          # 5 = no tests collected.
           if [ "$code" -ne 0 ] && [ "$code" -ne 5 ]; then exit "$code"; fi
           n="$(echo "$out" | grep -cE '::' || true)"
-          echo "- Tests marked \`lab\`/\`pi\` (deselected here, need netns root or a Pi): **$n**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tests marked \`lab\`/\`pi\`/\`snort\` (deselected here, need netns root, a Pi or Snort 3): **$n**" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test reports
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

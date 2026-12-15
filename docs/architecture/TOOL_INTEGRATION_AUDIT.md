@@ -10,7 +10,9 @@ fixtures written next to it.
 Each log-reading adapter was fed records in the format the real tool writes (field names
 and timestamp formats from the tools' own output), with nothing else changed. The fixtures
 in `tests/unit/` were compared with the same formats. Nothing here was run on a Pi or
-against a running Snort, Suricata, Zeek or Pi-hole.
+against a live Suricata, Zeek or Pi-hole. Snort 3 was later built and run on a generated
+pcap with SentryPi's config and rules (`tests/integration/test_snort_real.py`), but not on
+live traffic.
 
 ## Summary
 
@@ -81,7 +83,11 @@ Original findings: fed a real Snort 3 `alert_json` line (default fields) and the
 
 ### Zeek
 
-Fed 50 `conn.log` records for LAN-to-LAN DNS connections, in default Zeek JSON:
+**Fixed in PR #21:** epoch timestamps, `id.*` keys, only `notice.log` becomes alerts, no
+replay on start. Files are now followed with the shared `LineTailer`, so a line Zeek is
+still writing is no longer lost and hourly rotation is detected by inode.
+
+Original findings: fed 50 `conn.log` records for LAN-to-LAN DNS connections, in default Zeek JSON:
 
 * With Zeek's default epoch `ts` (a JSON number) the adapter raises `AttributeError:
   'float' object has no attribute 'endswith'`. The exception is not caught in `poll()`,
@@ -98,6 +104,12 @@ Fed 50 `conn.log` records for LAN-to-LAN DNS connections, in default Zeek JSON:
   perhaps `weird.log`) should become alerts.
 
 ### Pi-hole / AdGuard Home (DNS security)
+
+**Fixed in PR #21:** blocked lookups alert, including from LAN clients; `gravity`/`regex`/
+`exactly` block lines are parsed; new default path; the log is followed with the shared
+`LineTailer`. The v6 text format is tested against sample lines, not a live Pi-hole v6.
+
+Original findings:
 
 * `_normalize` drops any query whose **client** is a private address. In a home network
   every client is private, so a blocked lookup of a malware domain from `192.168.1.50`
@@ -139,7 +151,7 @@ adapter fixes before any SOC work can rely on it.
 1. **Done** (same PR): Zeek crash, field names and alert flood; DNS security private-client
    filter and blocked-query parsing; Suricata ISO timestamps. Tests now use records in the
    tools' real formats.
-2. After the IDS decision: ship the primary IDS for real (systemd unit, config, rule
-   updates via `suricata-update` or the Snort equivalent) and add a CI check that runs
-   it against a pcap and asserts SentryPi ingests the alerts.
+2. **Done in PR #21** except the CI check: Snort 3 build script, config, rules, systemd
+   unit and a real-Snort test. Still to do (QA step): build Snort in CI (cached) and run
+   `pytest -m snort` there.
 3. Give threat intel, Nmap, vulnerability scans and mDNS/SSDP discovery a runtime caller.

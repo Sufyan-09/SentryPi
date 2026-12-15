@@ -21,6 +21,7 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
+from sentrypi.services.capture.aggregator import LineTailer
 
 log = logging.getLogger(__name__)
 
@@ -67,8 +68,7 @@ class DnsSecurityAdapter:
         self.settings = settings
         self.pipeline = pipeline
         self._running = False
-        self._log_position = 0
-        self._log_inode: int | None = None
+        self._tailer: LineTailer | None = None
         self._last_client: dict[str, str] = {}
         self.stats = DnsSecurityStatus()
 
@@ -97,11 +97,7 @@ class DnsSecurityAdapter:
         self._running = True
         # Start at the end of the existing log: a restart must not replay (and
         # re-notify about) every block already written.
-        try:
-            st = log_path.stat()
-            self._log_position, self._log_inode = st.st_size, st.st_ino
-        except OSError:
-            self._log_position, self._log_inode = 0, None
+        self._tailer = LineTailer(log_path, from_start=False)
         self.stats.enabled = True
         self.stats.running = True
         self.stats.log_path = self.settings.dns_security_log_path
@@ -165,42 +161,33 @@ class DnsSecurityAdapter:
     # log reading
     # ------------------------------------------------------------------
     def _read_log(self) -> list[dict[str, Any]]:
-        log_path = Path(self.settings.dns_security_log_path)
-        if not log_path.exists():
-            return []
+        """Records from new complete lines of the query log.
 
+        Followed with a :class:`LineTailer`: a line still being written is read on the
+        next poll, and rotation (Pi-hole's nightly ``flush``, AdGuard's
+        ``querylog.json.1``) is detected by inode.
+        """
+        if self._tailer is None:  # not started: read the file from the top
+            self._tailer = LineTailer(self.settings.dns_security_log_path)
         try:
-            stat = log_path.stat()
-        except OSError:
-            return []
-
-        if self._log_inode is not None and (
-            stat.st_ino != self._log_inode or stat.st_size < self._log_position
-        ):
-            self._log_position = 0
-        self._log_inode = stat.st_ino
-
-        records: list[dict[str, Any]] = []
-        try:
-            with log_path.open("r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(self._log_position)
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                        if isinstance(obj, dict):
-                            records.append(obj)
-                    except json.JSONDecodeError:
-                        # Not JSON — try Pi-hole/dnsmasq text format
-                        obj = self._parse_text_line(line)
-                        if obj is not None:
-                            records.append(obj)
-                self._log_position = fh.tell()
+            lines = self._tailer.poll_lines()
         except OSError as exc:
             log.warning("cannot read DNS security log: %s", exc)
             self.stats.last_error = str(exc)
+            return []
+
+        records: list[dict[str, Any]] = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            obj: Any
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                obj = self._parse_text_line(line)  # Pi-hole/dnsmasq text format
+            if isinstance(obj, dict):
+                records.append(obj)
         return records
 
     # dnsmasq / Pi-hole text log. The prefix is "Mon DD HH:MM:SS dnsmasq[pid]:" in older

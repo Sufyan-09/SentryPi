@@ -23,6 +23,12 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   Before, every query from a private address was dropped, so it never alerted in a home
   network. Reads Pi-hole v5 and v6 text logs and AdGuard Home's JSON query log. The default
   log path is now `/var/log/pihole/pihole.log`. The log is not replayed on restart.
+- **Zeek and Pi-hole / AdGuard log reading:** a line read while the tool was still writing
+  it was consumed as malformed and its alert lost, and Zeek noticed rotation only when the
+  new file was smaller than the old read position. Both now follow their logs with the
+  shared `LineTailer` (complete lines only, rotation by inode), as Snort and Suricata do.
+  The tailer now counts its position in bytes on a binary handle, so CRLF line endings and
+  invalid UTF-8 no longer shift it, and reads at most 4 MiB per poll.
 - **Suricata:** alerts keep Suricata's event time instead of the time SentryPi read them.
 - **Snort 3:** alerts keep Snort's event time (`seconds`, or either Snort timestamp
   layout), and are named and graded from `msg`/`priority` when Snort writes them. A restart

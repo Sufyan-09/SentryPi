@@ -182,6 +182,37 @@ def test_poll_does_not_replay_existing_log_on_start(settings):
     assert pipeline.submitted == []
 
 
+def test_line_read_while_pihole_is_writing_it_is_not_lost(settings):
+    """Regression: a half-written block line was consumed and the alert lost."""
+    _write_log(settings, "")
+    pipeline = FakePipeline()
+    adapter = DnsSecurityAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write_log(
+        settings,
+        "Dec 15 20:00:01 dnsmasq[1]: query[A] evil.example from 192.168.1.5\n"
+        "Dec 15 20:00:01 dnsmasq[1]: gravity blo",
+        mode="a",
+    )
+    assert adapter.poll(now=1.0) == 0
+    _write_log(settings, "cked evil.example is 0.0.0.0\n", mode="a")
+    assert adapter.poll(now=2.0) == 1
+    assert pipeline.submitted[0].alert.evidence["src_ip"] == "192.168.1.5"
+
+
+def test_poll_follows_a_rotated_log(settings):
+    _write_log(settings, "")
+    pipeline = FakePipeline()
+    adapter = DnsSecurityAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write_log(settings, PIHOLE_LOG, mode="a")
+    assert adapter.poll(now=1.0) == 2
+    path = Path(settings.dns_security_log_path)
+    path.rename(path.with_name("query.log.1"))
+    _write_log(settings, PIHOLE_LOG + PIHOLE_LOG.replace("evil-c2", "other-c2"))
+    assert adapter.poll(now=2.0) == 4
+
+
 def test_poll_adguard_json_querylog(settings):
     _write_log(settings, "")
     pipeline = FakePipeline()

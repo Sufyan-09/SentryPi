@@ -163,6 +163,38 @@ def test_does_not_replay_existing_notices_on_start(settings):
     assert adapter.poll(now=1.0) == 0
 
 
+def test_line_read_while_zeek_is_writing_it_is_not_lost(settings):
+    """Regression: a half-written line was consumed as malformed and the notice lost."""
+    _write(settings, "notice.log", [])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    path = Path(settings.zeek_log_dir) / "notice.log"
+    line = json.dumps(NOTICE_RECORD) + "\n"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line[:40])
+    assert adapter.poll(now=1.0) == 0
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line[40:])
+    assert adapter.poll(now=2.0) == 1
+    assert adapter.status().malformed_lines == 0
+
+
+def test_rotation_is_detected_even_when_the_new_file_is_larger(settings):
+    """Regression: rotation was detected only when the new file was smaller."""
+    _write(settings, "notice.log", [])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write(settings, "notice.log", [NOTICE_RECORD], mode="a")
+    assert adapter.poll(now=1.0) == 1
+    path = Path(settings.zeek_log_dir) / "notice.log"
+    path.rename(path.with_name("notice.2026-12-15-20-00-00.log"))
+    notices = [dict(NOTICE_RECORD, note=f"Test::N{i}") for i in range(6)]
+    _write(settings, "notice.log", notices)
+    assert adapter.poll(now=2.0) == 6
+
+
 def test_bad_record_is_counted_not_raised(settings, monkeypatch):
     _write(settings, "notice.log", [])
     pipeline = FakePipeline()
@@ -176,6 +208,7 @@ def test_bad_record_is_counted_not_raised(settings, monkeypatch):
     _write(settings, "notice.log", [NOTICE_RECORD, "not json"], mode="a")
     assert adapter.poll(now=1.0) == 0
     assert adapter.status().errors == 1
+    assert adapter.status().malformed_lines == 1
     assert "bad record" in (adapter.status().last_error or "")
 
 

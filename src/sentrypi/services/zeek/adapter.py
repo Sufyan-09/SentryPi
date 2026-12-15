@@ -15,7 +15,9 @@ Zeek's JSON uses dotted connection keys (``id.orig_h``, ``id.orig_p``, ``id.resp
 handled; ISO 8601 timestamps (``LogAscii::json_timestamps``) are accepted too.
 
 Disabled by default. When enabled, reading starts at the end of each existing file so
-a restart does not replay old notices.
+a restart does not replay old notices. Files are followed with the shared
+:class:`~sentrypi.services.capture.aggregator.LineTailer`, so a line Zeek is still
+writing is read once it is complete, and hourly rotation is detected by inode.
 
 History: the first version looked for ``src_ip``/``orig_h`` keys that Zeek never
 writes and called ``.endswith`` on numeric timestamps. On real Zeek output it raised
@@ -34,6 +36,7 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
+from sentrypi.services.capture.aggregator import LineTailer
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +67,7 @@ class ZeekStatus:
     submitted: int = 0
     skipped: int = 0
     errors: int = 0
+    malformed_lines: int = 0
     last_error: str | None = ""
 
 
@@ -95,7 +99,7 @@ class ZeekAdapter:
         self.pipeline = pipeline
         self.devices = devices
         self._running = False
-        self._positions: dict[str, int] = {}
+        self._tailers: dict[str, LineTailer] = {}
         self.stats = ZeekStatus()
 
     @property
@@ -129,12 +133,11 @@ class ZeekAdapter:
 
         self._running = True
         # Start at the end of each existing file: a restart must not replay notices.
-        self._positions = {}
-        for name in self.settings.zeek_log_files:
-            try:
-                self._positions[name] = (log_dir / name).stat().st_size
-            except OSError:
-                self._positions[name] = 0
+        # A file that does not exist yet is read from its first line once it appears.
+        self._tailers = {
+            name: LineTailer(log_dir / name, from_start=False)
+            for name in self.settings.zeek_log_files
+        }
         self.stats.enabled = True
         self.stats.running = True
         self.stats.log_dir = str(log_dir)
@@ -181,62 +184,58 @@ class ZeekAdapter:
         self.stats.running = self._running
         self.stats.log_dir = self.settings.zeek_log_dir
         self.stats.files = list(self.settings.zeek_log_files)
+        self.stats.positions = {name: t.position for name, t in self._tailers.items()}
         return self.stats
 
     # ------------------------------------------------------------------
     # log reading
     # ------------------------------------------------------------------
     def _read_log_file(self, log_file: str) -> list[Detection]:
-        """Read new lines from one Zeek JSON log file.
+        """Read new complete lines from one Zeek JSON log file.
 
-        Tracks file position per file so log rotation is handled. Returns a list
-        of Detection objects (malformed lines are skipped).
+        Follows the file with a :class:`LineTailer`: a line Zeek is still writing is left
+        for the next poll, and Zeek's rotation (a new file under the same name) is
+        detected by inode. Lines that are not JSON objects are counted in
+        ``malformed_lines``.
         """
-        path = Path(self.settings.zeek_log_dir) / log_file
-        if not path.exists():
-            return []
-
+        tailer = self._tailers.get(log_file)
+        if tailer is None:  # not started: read the file from the top
+            tailer = self._tailers[log_file] = LineTailer(
+                Path(self.settings.zeek_log_dir) / log_file
+            )
         try:
-            stat = path.stat()
-        except OSError:
+            lines = tailer.poll_lines()
+        except OSError as exc:
+            log.warning("cannot read Zeek log %s: %s", tailer.path, exc)
+            self.stats.last_error = str(exc)
             return []
-
-        # Detect log rotation: new inode or smaller size means restart reading.
-        pos = self._positions.get(log_file, 0)
-        if stat.st_size < pos:
-            pos = 0
-        self._positions[log_file] = pos
 
         detections: list[Detection] = []
-        try:
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(pos)
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue  # truncated line, skip
-                    if not isinstance(obj, dict):
-                        continue
-                    try:
-                        detection = self._normalize(obj, log_file)
-                    except Exception as exc:  # noqa: BLE001 - one bad record must not stop the tick
-                        self.stats.errors += 1
-                        self.stats.last_error = f"cannot normalize {log_file} record: {exc}"
-                        log.warning(self.stats.last_error)
-                        continue
-                    if detection is None:
-                        self.stats.skipped += 1
-                    else:
-                        self.stats.normalized += 1
-                        detections.append(detection)
-                self._positions[log_file] = fh.tell()
-        except OSError as exc:
-            log.warning("cannot read Zeek log %s: %s", path, exc)
-            self.stats.last_error = str(exc)
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue  # blank, or a TSV header (Zeek is not writing JSON)
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                obj = None
+            if not isinstance(obj, dict):
+                self.stats.malformed_lines += 1
+                if self.stats.malformed_lines == 1:
+                    log.warning("%s: line is not JSON; is json-logs.zeek loaded?", log_file)
+                continue
+            try:
+                detection = self._normalize(obj, log_file)
+            except Exception as exc:  # noqa: BLE001 - one bad record must not stop the tick
+                self.stats.errors += 1
+                self.stats.last_error = f"cannot normalize {log_file} record: {exc}"
+                log.warning(self.stats.last_error)
+                continue
+            if detection is None:
+                self.stats.skipped += 1
+            else:
+                self.stats.normalized += 1
+                detections.append(detection)
         return detections
 
     # ------------------------------------------------------------------

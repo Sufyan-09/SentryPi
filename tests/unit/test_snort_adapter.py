@@ -234,7 +234,7 @@ def test_read_alerts_skips_malformed(tmp_path):
 
 
 # Lines exactly as Snort 3 writes them. DEFAULT uses Snort's default alert_json fields;
-# CONFIGURED uses the fields chosen in config/snort/snort.lua.example.
+# CONFIGURED uses the fields chosen in config/snort/sentrypi.lua.
 DEFAULT_LINE = (
     '{ "timestamp" : "12/15-20:00:01.123456", "pkt_num" : 5, "proto" : "TCP", '
     '"pkt_gen" : "raw", "pkt_len" : 60, "dir" : "C2S", "src_ap" : "192.168.1.50:51000", '

@@ -233,57 +233,97 @@ class MetricAggregator:
         self._counts.clear()
 
 
-class JsonLineTailer:
-    """Follows a JSON-lines log file written by another process.
+class LineTailer:
+    """Follows a line-oriented log file written by another process.
 
-    Survives rotation (new inode) and truncation, leaves a partially written last line
-    for the next poll, and counts malformed lines instead of raising. With
-    ``from_start=False`` it begins at the current end of the file, so a restart does
-    not replay what was already read.
+    Only complete (newline-terminated) lines are returned; a partially written last line
+    stays in the file for the next poll. Rotation is detected by a new inode, truncation
+    by the file shrinking; either restarts reading at the top of the current file. The
+    position is counted in bytes on a binary handle, so CRLF endings and invalid UTF-8
+    cannot make it drift. With ``from_start=False`` reading begins at the current end of
+    the file (a missing file counts as empty), so a restart does not replay old lines.
     """
+
+    #: Most bytes read per poll, so a large backlog is consumed over several ticks.
+    max_read = 4 * 1024 * 1024
 
     def __init__(self, path: str | Path, *, from_start: bool = True) -> None:
         self.path = Path(path)
-        self._position = 0 if from_start else self._size()
         self._inode: int | None = None
-        self.malformed = 0
+        self._position = 0
+        if not from_start:
+            try:
+                stat = self.path.stat()
+            except OSError:
+                pass
+            else:
+                self._position, self._inode = stat.st_size, stat.st_ino
 
-    def _size(self) -> int:
+    @property
+    def position(self) -> int:
+        """Byte offset of the next unread line."""
+        return self._position
+
+    def poll_lines(self) -> list[str]:
+        """New complete lines (without their line ending), oldest first."""
         try:
-            return self.path.stat().st_size
-        except OSError:
-            return 0
-
-    def poll(self) -> list[dict[str, Any]]:
-        """Read new complete lines. A partial trailing line is left for next time."""
-        if not self.path.exists():
+            stat = self.path.stat()
+        except FileNotFoundError:
             return []
-        stat = self.path.stat()
         if self._inode is not None and stat.st_ino != self._inode:
             log.info("%s rotated; restarting from the top", self.path)
             self._position = 0
         self._inode = stat.st_ino
         if stat.st_size < self._position:
+            log.info("%s truncated; restarting from the top", self.path)
             self._position = 0
+        if stat.st_size == self._position:
+            return []
 
-        events: list[dict[str, Any]] = []
-        with self.path.open("r", encoding="utf-8", errors="replace") as fh:
+        with self.path.open("rb") as fh:
             fh.seek(self._position)
-            for line in fh:
-                if not line.endswith("\n"):
-                    break  # truncated final line — try again after the next write
-                self._position += len(line.encode("utf-8"))
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    self.malformed += 1
-                    log.debug("skipping malformed line in %s (%d so far)", self.path, self.malformed)
-                    continue
-                if isinstance(record, dict) and self._keep(record):
-                    events.append(record)
+            data = fh.read(self.max_read)
+        end = data.rfind(b"\n")
+        if end < 0:
+            if len(data) >= self.max_read:
+                # One line longer than max_read: no log writes that; skip past it.
+                log.warning("%s: skipping an over-long line at byte %d", self.path, self._position)
+                self._position += len(data)
+            return []  # only a partial line so far
+        self._position += end + 1
+        return [
+            raw.decode("utf-8", errors="replace").rstrip("\r")
+            for raw in data[:end].split(b"\n")
+        ]
+
+
+class JsonLineTailer(LineTailer):
+    """Follows a JSON-lines log file (see :class:`LineTailer`).
+
+    Malformed lines and non-object JSON are counted in ``malformed`` instead of raised.
+    """
+
+    def __init__(self, path: str | Path, *, from_start: bool = True) -> None:
+        super().__init__(path, from_start=from_start)
+        self.malformed = 0
+
+    def poll(self) -> list[dict[str, Any]]:
+        """Parsed records from new complete lines that :meth:`_keep` accepts."""
+        events: list[dict[str, Any]] = []
+        for line in self.poll_lines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                record = None
+            if not isinstance(record, dict):
+                self.malformed += 1
+                log.debug("skipping malformed line in %s (%d so far)", self.path, self.malformed)
+                continue
+            if self._keep(record):
+                events.append(record)
         return events
 
     def _keep(self, record: dict[str, Any]) -> bool:
