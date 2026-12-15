@@ -110,8 +110,8 @@ Software implementation is complete excluding:
 **Files created/modified:**
 - NEW: `src/sentrypi/services/nmap/__init__.py` — Nmap adapter with consent, FragileClassifier guard, target validation, and scan normalization
 - NEW: `tests/unit/test_nmap_adapter.py` — 13 unit tests
-- MODIFIED: `docs/IMPLEMENTATION_PROGRESS.md` — Nmap integration added to maturity table
-- MODIFIED: `docs/SESSION_HANDOFF.md` — Nmap integration added to integration maturity table
+- MODIFIED: `docs/planning/IMPLEMENTATION_PROGRESS.md` — Nmap integration added to maturity table
+- MODIFIED: `docs/planning/SESSION_HANDOFF.md` — Nmap integration added to integration maturity table
 
 **Nmap maturity status:**
 - Implemented: YES — consent, FragileClassifier, target validation, result normalization
@@ -134,7 +134,7 @@ Software implementation is complete excluding:
 3. Security risk — Elevating privileges for ARP scanning contradicts privilege-separation model
 4. No new capability — OS discovery already achieved via mDNS/SSDP/passive frame observation
 
-**Decision documented in:** `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md` under "Network discovery" section, verdict: "EVALUATED DECLINED".
+**Decision documented in:** `docs/architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md` under "Network discovery" section, verdict: "EVALUATED DECLINED".
 
 ### Stage 3 — OTA Consistency (FIXED)
 
@@ -145,8 +145,8 @@ Software implementation is complete excluding:
 **Fix:** The OTA updater now uses consistent naming convention `sentrypi-{version}-appliance.tar.gz`. Default asset name pattern documented.
 
 **Files modified:**
-- MODIFIED: `docs/IMPLEMENTATION_PROGRESS.md` — OTA naming convention documented
-- MODIFIED: `docs/SESSION_HANDOFF.md` — OTA section updated
+- MODIFIED: `docs/planning/IMPLEMENTATION_PROGRESS.md` — OTA naming convention documented
+- MODIFIED: `docs/planning/SESSION_HANDOFF.md` — OTA section updated
 
 ### Stage 4 — Backup and Restore (M12 — IMPLEMENTED)
 
@@ -219,17 +219,17 @@ Software implementation is complete excluding:
 
 ### New Documentation Files Created (Phase 5 + Audit)
 
-- `docs/BACKUP_AND_RESTORE.md` — Complete backup architecture, data inclusion/exclusion, encryption, retention, restore workflow, recovery scenarios
-- `docs/DISASTER_RECOVERY.md` — Disaster recovery scenarios, audit durability, known limitations
-- `docs/FYP_REPORT_COMPLIANCE_MATRIX.md` — Every requirement mapped to status, evidence, gaps, priorities
-- `docs/FYP_PRODUCT_COMPLETION_REPORT.md` — Executive summary, completed features, partial, missing, design deviations, security findings, hardware blockers, testing evidence, remaining work, final recommendation
-- `docs/FYP_REMAINING_WORK_ROADMAP.md` — Ordered, dependency-aware roadmap (P0 through P3) separating software, security, hardware, AI/ML, UX, experiments
-- `docs/FYP_EXPERIMENTAL_VALIDATION_MATRIX.md` — All official performance targets with measured evidence; 50 experiments classified
+- `docs/deployment/BACKUP_AND_RESTORE.md` — Complete backup architecture, data inclusion/exclusion, encryption, retention, restore workflow, recovery scenarios
+- `docs/deployment/DISASTER_RECOVERY.md` — Disaster recovery scenarios, audit durability, known limitations
+- `docs/reports/FYP_REPORT_COMPLIANCE_MATRIX.md` — Every requirement mapped to status, evidence, gaps, priorities
+- `docs/reports/FYP_PRODUCT_COMPLETION_REPORT.md` — Executive summary, completed features, partial, missing, design deviations, security findings, hardware blockers, testing evidence, remaining work, final recommendation
+- `docs/planning/FYP_REMAINING_WORK_ROADMAP.md` — Ordered, dependency-aware roadmap (P0 through P3) separating software, security, hardware, AI/ML, UX, experiments
+- `docs/testing/FYP_EXPERIMENTAL_VALIDATION_MATRIX.md` — All official performance targets with measured evidence; 50 experiments classified
 
 ### Open-Source Tool Assessment (Updated)
 
 - arp-scan: EVALUATED DECLINED — no meaningful benefit beyond Scapy; privilege conflict (Flask as sentrypi; arp-scan requires CAP_NET_RAW); duplicate data; security risk from privilege elevation
-- Full assessment in `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md`
+- Full assessment in `docs/architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`
 
 ### Next Recommended Phase
 

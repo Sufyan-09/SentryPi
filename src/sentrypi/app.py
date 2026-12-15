@@ -192,6 +192,22 @@ def create_app(
     return flask_app
 
 
+def client_rate_limit_key(peer: str, xff: str, trusted_proxies: list[str]) -> str:
+    """Rate-limit key for one request.
+
+    ``X-Forwarded-For`` is client-controlled. It is honoured only when the direct peer
+    is itself a configured trusted proxy; otherwise any LAN client could rotate a fake
+    header to get a fresh login budget on every request (FR-19 bypass). Behind a
+    trusted proxy, the chain is walked from the right to the first untrusted hop.
+    """
+    if not trusted_proxies or peer not in trusted_proxies:
+        return peer
+    for hop in reversed([h.strip() for h in xff.split(",") if h.strip()]):
+        if hop not in trusted_proxies:
+            return hop
+    return peer
+
+
 def _build_limiter(flask_app: Flask, settings: Settings) -> Any:
     """Flask-Limiter, exempting static assets and the long-lived event stream.
 
@@ -209,17 +225,10 @@ def _build_limiter(flask_app: Flask, settings: Settings) -> Any:
     trusted_proxies = list(getattr(settings, "trusted_proxies", []) or [])
 
     def key_func() -> str:
-        """Client IP: direct connection, or first trusted-proxy hop from XFF."""
-        if not trusted_proxies:
-            return get_remote_address()
-        xff = request.headers.get("X-Forwarded-For", "")
-        if xff:
-            hops = [h.strip() for h in xff.split(",")]
-            # Walk from the right (closest to us) to find the first non-trusted hop.
-            for hop in reversed(hops):
-                if hop not in trusted_proxies:
-                    return hop
-        return get_remote_address()
+        """Client IP: direct connection, or first untrusted hop from a trusted proxy."""
+        return client_rate_limit_key(
+            get_remote_address(), request.headers.get("X-Forwarded-For", ""), trusted_proxies
+        )
 
     def exempt() -> bool:
         """Static assets and the SSE stream are not counted against the API budget."""

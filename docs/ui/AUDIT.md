@@ -11,7 +11,7 @@ doc 08, the code wins and the contradiction is called out.
 **Labels:** `[MET]` = the doc's assumption is true in code · `[PARTIAL]` = true with a caveat ·
 `[GAP]` = absent · `[CONTRADICTION]` = the code does the opposite of what the doc/report assumes.
 **Baseline:** Windows, Git Bash, `.venv` Python 3.14.2; `334 passed, 4 skipped`; repo at the single
-`Initial commit` (everything untracked). See [docs/STATUS.md](../STATUS.md).
+`Initial commit` (everything untracked). See [docs/planning/STATUS.md](../planning/STATUS.md).
 
 ---
 
@@ -20,7 +20,7 @@ doc 08, the code wins and the contradiction is called out.
 | Item | State | Evidence |
 |---|---|---|
 | Commit the current state before any UI work | **NOT DONE — blocking prerequisite** | `git log --oneline` = one `Initial commit` (LICENSE). `git status --short` lists every source path untracked. UI changes cannot be reviewed as diffs until this is done |
-| Re-run the suite and record numbers | **Done** | `334 passed, 4 skipped`, 338 collected; scenarios all as expected (`docs/STATUS.md` §1) |
+| Re-run the suite and record numbers | **Done** | `334 passed, 4 skipped`, 338 collected; scenarios all as expected (`docs/planning/STATUS.md` §1) |
 | No demo credentials committed | **Mostly clean** | `README.md` shows a placeholder (`admin` / `Your-First-Password!`), not a real secret. One real demo password was printed *in chat* by an earlier session — not in any file |
 | Screenshot directories | **Absent** | no `docs/ui/` before now |
 
@@ -293,7 +293,7 @@ doc 08 wants.
 
 **Still blocked / needs a decision before the affected prompt:**
 - the **baseline commit** (prerequisite for any UI branch);
-- the **frontend-stack Δ** from `docs/STATUS.md` §6.2 — port to Next.js or formally waive the report's mandate;
+- the **frontend-stack Δ** from `docs/planning/STATUS.md` §6.2 — port to Next.js or formally waive the report's mandate;
 - **`device_id` opacity** and the Layman allow-list (backend change, §3.1);
 - an **alert lifecycle** if Home is to answer "has it been dealt with?";
 - **device rename/override** if Home cards are to be user-named;

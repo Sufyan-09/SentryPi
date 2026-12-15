@@ -11,7 +11,7 @@
 'use strict';
 
 const state = {
-  token: null,
+  authenticated: false, // the credential itself is an HttpOnly cookie
   session: null,
   lastActivity: Date.now(),
   mode: 'layman',
@@ -55,6 +55,9 @@ function el(tag, attrs = {}, ...children) {
   for (const [key, value] of Object.entries(attrs)) {
     if (key === 'class') node.className = value;
     else if (key === 'hidden') node.hidden = Boolean(value);
+    // Styles go through the CSSOM: a style *attribute* is blocked by the CSP
+    // (style-src 'self'), which silently left map markers unpositioned.
+    else if (key === 'style' && typeof value === 'object') Object.assign(node.style, value);
     else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
     else if (value !== undefined && value !== null) node.setAttribute(key, value);
   }
@@ -90,10 +93,28 @@ function toast(message, kind = '') {
 
 /* ── API ────────────────────────────────────────────────────────── */
 
+// The session lives in the HttpOnly `sentrypi_session` cookie set at login, so script
+// never holds the credential. Cookie-authenticated mutations must echo the readable
+// `sentrypi_csrf` cookie in X-CSRF-Token (double-submit). Before this, the dashboard
+// expected a bearer token in the login response that the API no longer returns, so
+// every POST failed with "CSRF token missing or mismatched".
+function cookie(name) {
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(';')) {
+    const item = part.trim();
+    if (item.startsWith(prefix)) return decodeURIComponent(item.slice(prefix.length));
+  }
+  return null;
+}
+
 async function api(path, options = {}) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  const response = await fetch(path, { ...options, headers });
+  const method = (options.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    const csrf = cookie('sentrypi_csrf');
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+  }
+  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
   const text = await response.text();
   let body = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text }; }
@@ -123,10 +144,9 @@ async function doLogin(form) {
   };
   try {
     const result = await api('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) });
-    state.token = result.token;
+    state.authenticated = true;
     state.session = result.session;
     applyMode(result.session.mode || 'layman'); // syncs the toggle, not just the data
-    localStorage.setItem('sentrypi.token', state.token);
     await afterLogin();
   } catch (error) {
     if (error.code === 'totp_required') {
@@ -156,9 +176,7 @@ async function changePassword(form) {
       method: 'POST',
       body: JSON.stringify({ current: data.get('current'), new: data.get('new') }),
     });
-    state.token = result.token;
-    if (result.session) state.session = result.session; // clears must_change
-    localStorage.setItem('sentrypi.token', state.token);
+    if (result.session) state.session = result.session; // clears must_change; cookie rotated server-side
     toast('Password updated.', 'ok');
     await afterLogin();
   } catch (error) {
@@ -189,9 +207,9 @@ let stream = null;
 
 function connectStream() {
   if (stream) stream.close();
-  // EventSource cannot send an Authorization header, so the bearer token travels
-  // as a query parameter. The stream is authenticated and mode-filtered server-side.
-  stream = new EventSource('/api/v1/events/stream?token=' + encodeURIComponent(state.token));
+  // Same-origin EventSource sends the session cookie, so no credential goes in the URL.
+  // The stream is authenticated and mode-filtered server-side.
+  stream = new EventSource('/api/v1/events/stream', { withCredentials: true });
   stream.addEventListener('hello', () => setStreamState('live', 'ok'));
   stream.addEventListener('alert.new', (event) => {
     const alert = JSON.parse(event.data);
@@ -217,12 +235,10 @@ function connectStream() {
 async function refreshToken() {
   // Only rotate while the operator is actually using the appliance. Refreshing an
   // abandoned tab would keep the session alive and defeat the idle timeout.
-  if (!state.token) return;
+  if (!state.authenticated) return;
   if (Date.now() - state.lastActivity > 5 * 60 * 1000) return;
   try {
-    const result = await api('/api/v1/auth/refresh', { method: 'POST', body: '{}' });
-    state.token = result.token;
-    localStorage.setItem('sentrypi.token', state.token);
+    await api('/api/v1/auth/refresh', { method: 'POST', body: '{}' }); // rotates the cookie
   } catch { /* the next authenticated request handles the sign-out */ }
 }
 
@@ -747,7 +763,12 @@ function renderMap(status) {
     const marker = el('div', {
       class: 'marker',
       title: `${label} — ${bytes(value)}`,
-      style: `left:${(8 + rng(index + 1) * 84).toFixed(1)}%;top:${(12 + rng(index + 7) * 72).toFixed(1)}%;width:${size}px;height:${size}px;`,
+      style: {
+        left: `${(8 + rng(index + 1) * 84).toFixed(1)}%`,
+        top: `${(12 + rng(index + 7) * 72).toFixed(1)}%`,
+        width: `${size}px`,
+        height: `${size}px`,
+      },
     }, size > 34 ? label.slice(0, 3) : '');
     map.append(marker);
   });
@@ -757,9 +778,15 @@ function renderMap(status) {
 
 /* ── wiring ─────────────────────────────────────────────────────── */
 
-function signOut() {
-  state.token = null;
-  localStorage.removeItem('sentrypi.token');
+function signOut({ revoke = false } = {}) {
+  // With an HttpOnly cookie, clearing local state alone would not sign out: a reload
+  // would restore the session. A user-initiated sign-out revokes it server-side.
+  if (revoke && state.authenticated) {
+    api('/api/v1/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
+  }
+  state.authenticated = false;
+  state.session = null;
+  localStorage.removeItem('sentrypi.token'); // left over from older builds
   if (stream) stream.close();
   show('login-view');
 }
@@ -787,7 +814,7 @@ function wire() {
     changePassword(event.target);
   });
   $('#recovery-btn').addEventListener('click', useRecoveryKey);
-  $('#signout').addEventListener('click', signOut);
+  $('#signout').addEventListener('click', () => signOut({ revoke: true }));
   $$('.mode-toggle button').forEach((button) => {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   });
@@ -804,8 +831,8 @@ function wire() {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') { closeDrawer(); $('#modal').hidden = true; }
   });
-  setInterval(() => { if (state.token) refreshDevices().catch(() => {}); }, 20000);
-  setInterval(() => { if (state.token) refreshAlerts().catch(() => {}); }, 45000);
+  setInterval(() => { if (state.authenticated) refreshDevices().catch(() => {}); }, 20000);
+  setInterval(() => { if (state.authenticated) refreshAlerts().catch(() => {}); }, 45000);
   setInterval(refreshToken, 60000);
   const markActivity = () => { state.lastActivity = Date.now(); };
   document.addEventListener('pointerdown', markActivity, { passive: true });
@@ -815,11 +842,11 @@ function wire() {
 
 async function boot() {
   wire();
-  const saved = localStorage.getItem('sentrypi.token');
-  if (!saved) { show('login-view'); return; }
-  state.token = saved;
+  localStorage.removeItem('sentrypi.token'); // never store credentials in script-readable storage
   try {
+    // The HttpOnly cookie, if still valid, restores the session after a reload.
     state.session = await api('/api/v1/auth/session');
+    state.authenticated = true;
     applyMode(state.session.mode || 'layman');
     await afterLogin();
   } catch {

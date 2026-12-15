@@ -1,0 +1,43 @@
+name: Bug report
+description: Something does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Security vulnerabilities: do not file them here.** See SECURITY.md."
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: "0.2.0 or a commit SHA"
+    validations:
+      required: true
+  - type: dropdown
+    id: hal
+    attributes:
+      label: HAL mode
+      options: [mock, lab, real]
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: "Raspberry Pi 5 / Pi OS 12, Ubuntu 24.04, Windows 11 ..."
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (remove secrets, MAC and IP addresses)
+      render: text

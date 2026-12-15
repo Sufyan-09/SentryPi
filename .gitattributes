@@ -1,0 +1,21 @@
+# Normalise line endings: the project is developed on Windows and deployed on Linux.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Shell scripts must stay LF or bash on the Pi fails with "$'\r': command not found".
+*.sh text eol=lf
+
+# Binary assets.
+*.png binary
+*.jpg binary
+*.ico binary
+*.gguf binary
+*.db binary
+
+# Keep superseded material out of GitHub language statistics.
+archive/** linguist-vendored
+docs/** linguist-documentation

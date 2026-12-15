@@ -1,22 +1,29 @@
-# This workflow will triage pull requests and apply a label based on the
-# paths that are modified in the pull request.
+# Applies path-based labels to pull requests (.github/labeler.yml).
 #
-# To use this workflow, you will need to set up a .github/labeler.yml
-# file with configuration.  For more information, see:
-# https://github.com/actions/labeler
-
+# pull_request_target runs in the context of the base branch with a write token, so
+# this workflow must never check out or execute pull-request code. actions/labeler
+# only reads the list of changed files through the API.
+#
+# Action pin: actions/labeler v7.0.0  bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13
 name: Labeler
-on: [pull_request_target]
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
 
 jobs:
   label:
-
-    runs-on: ubuntu-latest
+    name: Label by changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: write
-
     steps:
-    - uses: actions/labeler@v7
-      with:
-        repo-token: "${{ secrets.GITHUB_TOKEN }}"
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          sync-labels: false

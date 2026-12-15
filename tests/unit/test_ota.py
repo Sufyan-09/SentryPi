@@ -105,3 +105,34 @@ def test_a_release_whose_digest_does_not_match_is_rejected(repos, tmp_path, mock
 
     assert report.ok is False
     assert "digest mismatch" in report.error
+
+
+def _payload(*names: str) -> dict:
+    return {
+        **RELEASE_PAYLOAD,
+        "assets": [{"name": n, "browser_download_url": f"https://example.test/{n}"} for n in names],
+    }
+
+
+def test_the_appliance_named_asset_is_preferred_with_its_own_sidecars(repos, tmp_path, mock_http):
+    name = "sentrypi-0.2.0-appliance.tar.gz"
+    mock_http.queue(
+        "api.github.com",
+        type(mock_http.default)(200, _payload("sentrypi.tar.gz", name, f"{name}.sha256", f"{name}.sig")),
+    )
+    mock_http.queue(f"{name}.sha256", type(mock_http.default)(200, {}, text=f"{DIGEST}  {name}\n"))
+    release = _updater(repos, tmp_path, mock_http).check()
+    assert release is not None
+    assert release.url.endswith(name)
+    assert release.signature.endswith(f"{name}.sig")
+    assert release.sha256 == DIGEST
+
+
+def test_the_python_sdist_is_never_treated_as_an_appliance_image(repos, tmp_path, mock_http):
+    """Regression: an 'any *.tar.gz' fallback would have picked the sdist."""
+    mock_http.queue(
+        "api.github.com",
+        type(mock_http.default)(200, _payload("sentrypi-0.2.0.tar.gz", "sentrypi-0.2.0-py3-none-any.whl",
+                                              "SHA256SUMS")),
+    )
+    assert _updater(repos, tmp_path, mock_http).check() is None

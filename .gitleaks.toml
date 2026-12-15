@@ -1,0 +1,11 @@
+# Gitleaks configuration: the default ruleset plus one narrowly scoped allowlist.
+# CI pins gitleaks v8.24.3 (checksum-verified); see .github/workflows/ci.yml.
+title = "SentryPi gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fixed JWT signing key used only by the test suite (not a secret)"
+regexTarget = "match"
+regexes = ['''test-secret-key-that-is-long-enough-for-hs256''']
