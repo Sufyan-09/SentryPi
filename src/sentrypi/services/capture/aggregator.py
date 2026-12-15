@@ -242,6 +242,11 @@ class LineTailer:
     position is counted in bytes on a binary handle, so CRLF endings and invalid UTF-8
     cannot make it drift. With ``from_start=False`` reading begins at the current end of
     the file (a missing file counts as empty), so a restart does not replay old lines.
+
+    Known gaps, accepted to keep this simple and portable: lines written while nothing is
+    following the file (SentryPi stopped) are never read, and lines appended to a file
+    after the last poll but before it is rotated away are not read either, because the
+    file is reopened by name on each poll.
     """
 
     #: Most bytes read per poll, so a large backlog is consumed over several ticks.

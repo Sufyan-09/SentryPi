@@ -8,9 +8,14 @@
 # Usage (as root):
 #   sudo bash deploy/snort/build-snort3.sh
 #
+# Each release tag is pinned to the commit it pointed to when it was reviewed, and the
+# script refuses to build if the clone is at any other commit (a moved or replaced tag).
+#
 # Environment overrides:
 #   SNORT_VERSION   Snort 3 release tag            (default below)
+#   SNORT_COMMIT    expected commit of that tag    (required when SNORT_VERSION is changed)
 #   DAQ_VERSION     LibDAQ release tag             (default below)
+#   DAQ_COMMIT      expected commit of that tag    (required when DAQ_VERSION is changed)
 #   PREFIX          install prefix                 (default /usr/local)
 #   MAKE_JOBS       parallel jobs; use 2 on a 4 GB Pi (default: number of CPUs)
 #   BUILD_DIR       scratch directory              (default /tmp/snort3-build)
@@ -20,8 +25,24 @@
 # deploy/snort/README.md for the remaining steps.
 set -euo pipefail
 
-SNORT_VERSION="${SNORT_VERSION:-3.13.3.0}"
-DAQ_VERSION="${DAQ_VERSION:-3.0.29}"
+# Pinned with: git ls-remote https://github.com/snort3/<repo>.git refs/tags/<tag>
+DEFAULT_SNORT_VERSION="3.13.3.0"
+DEFAULT_SNORT_COMMIT="8c5d93cfcd3acf10b6e2e5521cf77ade0d270b16"
+DEFAULT_DAQ_VERSION="3.0.29"
+DEFAULT_DAQ_COMMIT="c8d4083904f7791f596d853178aca4ef1e20f7d3"
+
+SNORT_VERSION="${SNORT_VERSION:-$DEFAULT_SNORT_VERSION}"
+DAQ_VERSION="${DAQ_VERSION:-$DEFAULT_DAQ_VERSION}"
+if [[ "$SNORT_VERSION" == "$DEFAULT_SNORT_VERSION" ]]; then
+    SNORT_COMMIT="${SNORT_COMMIT:-$DEFAULT_SNORT_COMMIT}"
+fi
+if [[ "$DAQ_VERSION" == "$DEFAULT_DAQ_VERSION" ]]; then
+    DAQ_COMMIT="${DAQ_COMMIT:-$DEFAULT_DAQ_COMMIT}"
+fi
+if [[ -z "${SNORT_COMMIT:-}" || -z "${DAQ_COMMIT:-}" ]]; then
+    echo "a changed SNORT_VERSION or DAQ_VERSION needs SNORT_COMMIT / DAQ_COMMIT (see the header)" >&2
+    exit 1
+fi
 PREFIX="${PREFIX:-/usr/local}"
 MAKE_JOBS="${MAKE_JOBS:-$(nproc)}"
 BUILD_DIR="${BUILD_DIR:-/tmp/snort3-build}"
@@ -44,16 +65,23 @@ fi
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
-fetch() {  # fetch <owner/repo> <tag> <dir>: shallow clone of one release tag
+fetch() {  # fetch <owner/repo> <tag> <dir> <commit>: shallow clone of one tag, verified
     if [[ ! -d "$3" ]]; then
         echo "cloning https://github.com/$1 at $2"
         git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$2" \
             "https://github.com/$1.git" "$3"
     fi
+    local actual
+    actual="$(git -C "$3" rev-parse HEAD)"
+    if [[ "$actual" != "$4" ]]; then
+        echo "$1 $2 is at $actual, expected $4: refusing to build (delete $BUILD_DIR/$3 to re-fetch)" >&2
+        exit 1
+    fi
+    echo "verified $1 $2 at $4"
 }
 
 # --- LibDAQ 3 ---------------------------------------------------------------
-fetch snort3/libdaq "v$DAQ_VERSION" "libdaq-$DAQ_VERSION"
+fetch snort3/libdaq "v$DAQ_VERSION" "libdaq-$DAQ_VERSION" "$DAQ_COMMIT"
 (
     cd "libdaq-$DAQ_VERSION"
     ./bootstrap
@@ -64,7 +92,7 @@ fetch snort3/libdaq "v$DAQ_VERSION" "libdaq-$DAQ_VERSION"
 ldconfig
 
 # --- Snort 3 ----------------------------------------------------------------
-fetch snort3/snort3 "$SNORT_VERSION" "snort3-$SNORT_VERSION"
+fetch snort3/snort3 "$SNORT_VERSION" "snort3-$SNORT_VERSION" "$SNORT_COMMIT"
 (
     cd "snort3-$SNORT_VERSION"
     rm -rf build

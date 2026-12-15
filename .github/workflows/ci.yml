@@ -39,7 +39,9 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUNBUFFERED: "1"
   PYTHONIOENCODING: utf-8
-  PRIMARY_PYTHON: "3.11"        # Raspberry Pi OS (Debian 12) ships 3.11
+  # Oldest supported Python: Raspberry Pi OS Legacy (Debian 12) ships 3.11. Current
+  # Raspberry Pi OS (Debian 13) ships 3.13, which the test matrix also covers.
+  PRIMARY_PYTHON: "3.11"
   # Tool versions are pinned so a gate cannot change with an upstream release.
   RUFF_VERSION: "0.17.7"
   MYPY_VERSION: "2.4.1"

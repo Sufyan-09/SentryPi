@@ -45,6 +45,10 @@ How each line was checked is given in brackets. Re-run these after any change.
   installed), but not yet on a Pi or live traffic. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
 * **IDS integrations only read logs.** Snort 3, Suricata and Zeek must be installed and run
   as their own services. SentryPi tails their JSON output (`SENTRYPI_*_ENABLED=1`).
+* **Alerts written while SentryPi is stopped are never ingested.** On start, every log
+  follower (Snort, Suricata, Zeek, Pi-hole) begins at the end of the file so a restart does
+  not re-notify old alerts. Lines written in the moment before a log is rotated can also be
+  missed. Persisting each follower's position would close both gaps.
 
 ## Open decisions
 

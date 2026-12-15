@@ -119,6 +119,15 @@ Original findings:
 * The default path `/var/log/pihole.log` is the old Pi-hole location; current Pi-hole
   writes `/var/log/pihole/pihole.log`.
 
+### Known gap in every log follower
+
+Snort, Suricata, Zeek and Pi-hole logs are all followed with the same `LineTailer`. It starts
+at the end of each file, so a restart never re-notifies old alerts, but alerts written while
+SentryPi is stopped are never ingested. Lines appended in the moment between SentryPi's last
+poll and a rotation (Snort at 16 MB, Zeek hourly, Pi-hole nightly) are missed too. Saving
+each follower's file identity and offset in the database, and resuming from it when the
+file is the same, would close both without replaying anything.
+
 ### Not yet runtime features
 
 Threat intel, Nmap scans, vulnerability scans and active discovery are tested libraries
