@@ -41,8 +41,10 @@ in place with its justification, like the three `# nosec B608` lines.
 
 ### Python versions and runners
 
-`requires-python = ">=3.11"`. The **primary** version is 3.11 because Raspberry Pi OS (Debian 12)
-ships it. Lint, packaging, security and the scenario regression all run there.
+`requires-python = ">=3.11"`. The **primary** version is 3.11, the oldest supported: Raspberry Pi
+OS Legacy (Debian 12 "bookworm") ships it. Current Raspberry Pi OS (Debian 13 "trixie") ships
+3.13, which the matrix also tests. Lint, packaging, security and the scenario regression run on
+3.11.
 
 | OS | Python | Skip budget |
 |---|---|---|

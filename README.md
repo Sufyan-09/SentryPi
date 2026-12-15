@@ -89,7 +89,7 @@ Status legend:
 
 | Platform | Status |
 |---|---|
-| Raspberry Pi 5, Raspberry Pi OS (Debian 12, Python 3.11), `real` HAL | Target platform. **Not yet validated on hardware** |
+| Raspberry Pi 5, Raspberry Pi OS (Debian 13 "trixie", Python 3.13; Debian 12 "bookworm" Legacy, Python 3.11, also supported), `real` HAL | Target platform. **Not yet validated on hardware** |
 | Debian/Ubuntu x86-64, Python 3.11–3.14 | CI-tested (mock HAL; Linux-specific tests unprivileged) |
 | Windows, Python 3.14 | CI-tested for development (4 Linux-only tests skipped) |
 | ARM64 (aarch64) dependency installability | Every locked dependency resolves for aarch64 by resolution; not run in CI |

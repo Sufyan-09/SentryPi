@@ -21,6 +21,11 @@ sudo bash deploy/snort/build-snort3.sh            # MAKE_JOBS=2 on a 4 GB Pi
 snort -V
 ```
 
+The script pins each release tag to a reviewed commit and stops if the clone is at any
+other commit. To build a newer release, look up its commit with
+`git ls-remote https://github.com/snort3/snort3.git refs/tags/<tag>` (and the same for
+`libdaq`), review it, and pass `SNORT_VERSION`/`SNORT_COMMIT` (`DAQ_VERSION`/`DAQ_COMMIT`).
+
 ## 2. Configure
 
 ```bash
@@ -44,11 +49,17 @@ Environment=SENTRYPI_HOME_NET=192.168.1.0/24
 community ruleset; `sentrypi.lua` loads it automatically when it is present:
 
 ```bash
-curl -fsSL https://www.snort.org/downloads/community/snort3-community-rules.tar.gz \
-  | sudo tar -xz -C /usr/local/etc/snort/rules
+curl -fsSL -o /tmp/snort3-community-rules.tar.gz \
+  https://www.snort.org/downloads/community/snort3-community-rules.tar.gz
+tar -tzf /tmp/snort3-community-rules.tar.gz          # look before extracting as root
+sudo tar -xzf /tmp/snort3-community-rules.tar.gz -C /usr/local/etc/snort/rules
 sudo snort -c /usr/local/etc/snort/snort.lua --tweaks sentrypi -T
 sudo systemctl reload snort
 ```
+
+The community ruleset changes often and has no fixed checksum to pin, so the download is
+trusted on HTTPS from snort.org alone. Rules are data that Snort parses, not code it runs,
+and `-T` rejects a ruleset that does not load.
 
 ## 3. Run it
 

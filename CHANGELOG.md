@@ -39,7 +39,8 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - **Snort 3 deployment:** `deploy/snort/build-snort3.sh` builds LibDAQ 3 and Snort 3 from
   source (Snort 3 has no Debian package); `deploy/snort/README.md` gives the setup steps;
   `config/snort/sentrypi.lua` configures Snort 3 for SentryPi; `config/snort/rules/sentrypi.rules`
-  holds starter rules. `tests/integration/test_snort_real.py` runs the real Snort binary.
+  holds starter rules. `tests/integration/test_snort_real.py` runs the real Snort binary. The build script pins each release tag to a reviewed commit and refuses to build from
+  any other commit.
 
 ### Changed
 - **Snort 3 is the primary IDS.** `config/snort/snort.conf.example` and the other Snort 2

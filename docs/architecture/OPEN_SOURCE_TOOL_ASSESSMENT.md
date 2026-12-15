@@ -13,7 +13,7 @@ Snort is a required investigation and integration objective per the master execu
 | Question | Answer |
 |---|---|
 | Appropriate version | Snort 3 (current stable 3.x series). Snort 2.9 is legacy; Snort 3 is the actively maintained branch with better multi-threading and Lua/JIT detection. |
-| Pi 5 / Debian compatibility | Snort 3 builds on Debian/ARM64. Raspberry Pi 5 is ARM64 (aarch64) running Raspberry Pi OS (Debian 12 bookworm). No fundamental blocker, but Snort 3 is not in Debian 12's default repos in a current form; it must be built from source or installed via the Snort team's packages. |
+| Pi 5 / Debian compatibility | Snort 3 builds on Debian/ARM64. Raspberry Pi 5 is ARM64 (aarch64) running Raspberry Pi OS (Debian 13 "trixie"; Debian 12 "bookworm" as Legacy). No fundamental blocker, but Snort 3 is not packaged by Debian (its `snort` is 2.9); it is built from source with `deploy/snort/build-snort3.sh`. |
 | ARM64 availability | Source builds on aarch64. Official binary packages focus on x86_64; ARM64 requires source build or third-party packaging. Build time on Pi 5 is non-trivial (30–90 min depending on cooling). |
 | Dependencies | libpcap, libdnet, libnghttp2, libflatbuffers, OpenSSL, zlib, liblzma, libarchive, PCRE2, hyperscan (optional but recommended), DAQ (Data Acquisition library), CMake, Flex/Bison. Heavy build dependency set. |
 | Rule management | Snort rules (.rules text files). Community rules free; registered/subscriber rules require oinkcode. Rule updates via `snort -T` validation or PulledPork / snort-update tooling. No built-in auto-update daemon. |
