@@ -46,7 +46,7 @@ SQLite + dashboard + notifications
 **New files expected:**
 - `src/sentrypi/services/snort/adapter.py` — Snort JSON ingestion + normalization
 - `src/sentrypi/services/snort/__init__.py`
-- `config/snort/` — example `snort.conf`, rules directory placeholder, threshold conf
+- `config/snort/` — `sentrypi.lua` (Snort 3 Lua tweak) and `rules/sentrypi.rules`; setup in `deploy/snort/README.md` (the original plan said `snort.conf`, which is Snort 2 syntax)
 - `tests/unit/test_snort_adapter.py` — normalization, dedup, malformed JSON handling
 - `tests/integration/test_snort_ingest.py` — adapter → pipeline → storage
 

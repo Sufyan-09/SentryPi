@@ -50,9 +50,9 @@ server.
 | `SENTRYPI_ANOMALY_CONTAMINATION` | `float` | `0.05` |
 | `SENTRYPI_HAL_PROFILE` | `str | None` | *(empty)* |
 | `SENTRYPI_SNORT_ENABLED` | `bool` | `False` |
-| `SENTRYPI_SNORT_BINARY` | `str` | `'snort'` |
-| `SENTRYPI_SNORT_CONFIG` | `str` | `'/etc/snort/snort.conf'` |
-| `SENTRYPI_SNORT_RULES_DIR` | `str` | `'/etc/snort/rules'` |
+| `SENTRYPI_SNORT_BINARY` | `str` | `'/usr/local/bin/snort'` |
+| `SENTRYPI_SNORT_CONFIG` | `str` | `'/usr/local/etc/snort/snort.lua'` |
+| `SENTRYPI_SNORT_RULES_DIR` | `str` | `'/usr/local/etc/snort/rules'` |
 | `SENTRYPI_SNORT_ALERT_LOG` | `str` | `'/var/log/snort/alert_json.txt'` |
 | `SENTRYPI_SNORT_INTERFACE` | `str | None` | *(empty)* |
 | `SENTRYPI_SNORT_DAQ` | `str` | `'afpacket'` |

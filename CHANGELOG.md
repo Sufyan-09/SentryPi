@@ -24,8 +24,23 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   network. Reads Pi-hole v5 and v6 text logs and AdGuard Home's JSON query log. The default
   log path is now `/var/log/pihole/pihole.log`. The log is not replayed on restart.
 - **Suricata:** alerts keep Suricata's event time instead of the time SentryPi read them.
+- **Snort 3:** alerts keep Snort's event time (`seconds`, or either Snort timestamp
+  layout), and are named and graded from `msg`/`priority` when Snort writes them. A restart
+  no longer re-reads the whole alert log, partial lines are no longer lost, and ingestion
+  no longer requires the Snort binary on the SentryPi host.
+
+### Added
+- **Snort 3 deployment:** `deploy/snort/build-snort3.sh` builds LibDAQ 3 and Snort 3 from
+  source (Snort 3 has no Debian package); `deploy/snort/README.md` gives the setup steps;
+  `config/snort/sentrypi.lua` configures Snort 3 for SentryPi; `config/snort/rules/sentrypi.rules`
+  holds starter rules. `tests/integration/test_snort_real.py` runs the real Snort binary.
 
 ### Changed
+- **Snort 3 is the primary IDS.** `config/snort/snort.conf.example` and the other Snort 2
+  syntax examples were removed. `deploy/systemd/snort.service.example` was rewritten: it
+  silently dropped its CPU and memory limits (`${VAR:-default}` is not systemd syntax), ran as root, and blocked LuaJIT with
+  `MemoryDenyWriteExecute`. `SENTRYPI_SNORT_CONFIG` now defaults to
+  `/usr/local/etc/snort/snort.lua`.
 - **Documentation:** one current status page, `docs/STATUS.md`. Superseded roadmaps,
   status reports, audits and session hand-offs moved to `docs/history/`, with an index of
   which claims are out of date.

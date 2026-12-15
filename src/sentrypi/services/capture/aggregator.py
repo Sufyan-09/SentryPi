@@ -233,8 +233,14 @@ class MetricAggregator:
         self._counts.clear()
 
 
-class EveTailer:
-    """Follows Suricata's ``eve.json`` and yields parsed alert records (REL-04)."""
+class JsonLineTailer:
+    """Follows a JSON-lines log file written by another process.
+
+    Survives rotation (new inode) and truncation, leaves a partially written last line
+    for the next poll, and counts malformed lines instead of raising. With
+    ``from_start=False`` it begins at the current end of the file, so a restart does
+    not replay what was already read.
+    """
 
     def __init__(self, path: str | Path, *, from_start: bool = True) -> None:
         self.path = Path(path)
@@ -254,7 +260,7 @@ class EveTailer:
             return []
         stat = self.path.stat()
         if self._inode is not None and stat.st_ino != self._inode:
-            log.info("eve.json rotated; restarting from the top")
+            log.info("%s rotated; restarting from the top", self.path)
             self._position = 0
         self._inode = stat.st_ino
         if stat.st_size < self._position:
@@ -274,13 +280,24 @@ class EveTailer:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     self.malformed += 1
-                    log.debug("skipping malformed eve.json line (%d so far)", self.malformed)
+                    log.debug("skipping malformed line in %s (%d so far)", self.path, self.malformed)
                     continue
-                if record.get("event_type") == "alert":
+                if isinstance(record, dict) and self._keep(record):
                     events.append(record)
         return events
+
+    def _keep(self, record: dict[str, Any]) -> bool:
+        """Whether a parsed record is returned. Subclasses narrow this."""
+        return True
 
     def stream(self, stop: threading.Event, interval: float = 0.5) -> Iterator[dict[str, Any]]:
         while not stop.is_set():
             yield from self.poll()
             time.sleep(interval)
+
+
+class EveTailer(JsonLineTailer):
+    """Follows Suricata's ``eve.json`` and yields parsed alert records (REL-04)."""
+
+    def _keep(self, record: dict[str, Any]) -> bool:
+        return record.get("event_type") == "alert"

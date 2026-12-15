@@ -42,7 +42,16 @@ against a running Snort, Suricata, Zeek or Pi-hole.
 
 ### Snort 3
 
-Fed a real Snort 3 `alert_json` line (default fields) and the same line with `msg`,
+**Fixed in PR #21** (after the IDS decision): every item below. The adapter reads `seconds`
+and both of Snort's timestamp layouts, prefers explicit `msg`/`sid`/`src_addr` fields,
+follows the file with the same tailer as Suricata (no replay on start, partial lines left
+for later), and no longer needs the Snort binary on the SentryPi host.
+`config/snort/sentrypi.lua` is a Snort 3 Lua tweak that selects the alert fields SentryPi
+needs; `deploy/snort/` has a build script and setup steps; the systemd unit was rewritten.
+`tests/integration/test_snort_real.py` runs the real Snort binary on a pcap with this
+config and rules and checks what the adapter makes of the output.
+
+Original findings: fed a real Snort 3 `alert_json` line (default fields) and the same line with `msg`,
 `priority` and `class` added:
 
 | Input | Result |
@@ -64,7 +73,8 @@ Fed a real Snort 3 `alert_json` line (default fields) and the same line with `ms
   alert_json:`, `config ...`). Snort 3 only reads Lua (`snort.lua`), so this file cannot
   be loaded. It also sets `daq_mode: read-file`, which is for pcap files, not live capture.
 * `deploy/systemd/snort.service.example` uses `CPUQuota=${VAR:-50%}`; systemd does not
-  support shell default syntax, so the unit does not parse. `MemoryDenyWriteExecute=yes`
+  support shell default syntax, so it ignores both resource limits (`systemd-analyze
+  verify`: "Invalid CPU quota ..., ignoring"). `MemoryDenyWriteExecute=yes`
   is likely to break LuaJIT inside Snort.
 * Snort 3 is **not packaged in Debian**. Debian only has Snort 2.9, so Snort 3 must be
   built from source (with libdaq) on the Pi.

@@ -38,10 +38,10 @@ How each line was checked is given in brackets. Re-run these after any change.
 * **Libraries with no runtime caller:** threat-intel lookups, backup and restore, Nmap scans,
   OTA updates, and the nightly vulnerability-scan scheduler. Each is constructed or tested,
   but nothing calls it at runtime.
-* **The Snort adapter does not yet work on Snort 3's real output.** It loses titles,
-  severity and event time with Snort's default `alert_json` fields, replays its log on
-  restart, and the example config is Snort 2 syntax. Zeek, Pi-hole/AdGuard and Suricata
-  were fixed against real output in PR #21. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
+* **Tool adapters were checked against real tool output** in PR #21 and fixed where they
+  failed (Snort 3, Zeek, Pi-hole/AdGuard, Suricata). Snort 3 is tested against the real
+  Snort binary (`tests/integration/test_snort_real.py`, skipped where Snort is not
+  installed), but not yet on a Pi or live traffic. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
 * **IDS integrations only read logs.** Snort 3, Suricata and Zeek must be installed and run
   as their own services. SentryPi tails their JSON output (`SENTRYPI_*_ENABLED=1`).
 
