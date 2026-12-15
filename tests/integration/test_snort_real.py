@@ -6,7 +6,8 @@ DNS lookup of a .onion name), writes ``alert_json.txt`` with the fields chosen i
 alert. This is the check that the config, the rules and the parser agree with each other
 and with Snort itself, which fixture-only tests cannot show.
 
-Skipped when ``snort`` (3.x) is not installed (``deploy/snort/build-snort3.sh``).
+Marked ``snort``, so the default run deselects it, like the ``lab`` and ``pi`` tests.
+Run it with ``pytest -m snort`` after ``deploy/snort/build-snort3.sh``.
 """
 
 from __future__ import annotations
@@ -26,7 +27,10 @@ ROOT = Path(__file__).resolve().parents[2]
 SNORT = shutil.which("snort") or ("/usr/local/bin/snort" if Path("/usr/local/bin/snort").exists() else None)
 STOCK_CONFIG_DIRS = [Path("/usr/local/etc/snort"), Path("/etc/snort")]
 
-pytestmark = pytest.mark.skipif(SNORT is None, reason="Snort 3 is not installed")
+pytestmark = [
+    pytest.mark.snort,
+    pytest.mark.skipif(SNORT is None, reason="Snort 3 is not installed"),
+]
 
 PKT_TIME = 1_765_828_801  # 2025-12-15T20:00:01Z
 

@@ -56,9 +56,10 @@ testpaths = ["tests"]
 markers = [
   "lab: needs a Linux network-namespace lab",
   "pi: needs real Raspberry Pi hardware",
+  "snort: needs Snort 3 installed (deploy/snort/build-snort3.sh); run with -m snort",
   "slow: long-running soak or benchmark",
 ]
-addopts = "-m 'not lab and not pi'"
+addopts = "-m 'not lab and not pi and not snort'"
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]
