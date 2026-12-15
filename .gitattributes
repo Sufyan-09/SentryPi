@@ -16,6 +16,5 @@
 *.gguf binary
 *.db binary
 
-# Keep superseded material out of GitHub language statistics.
-archive/** linguist-vendored
+# Keep documentation out of GitHub language statistics.
 docs/** linguist-documentation

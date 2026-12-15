@@ -186,7 +186,7 @@ storage, sim and web. Moving it would have been churn with no architectural bene
 
 ## D. Architecture review
 
-The full write-up is in [`../architecture/ARCHITECTURE.md`](../architecture/ARCHITECTURE.md).
+The full write-up is in [`../architecture/ARCHITECTURE.md`](../../architecture/ARCHITECTURE.md).
 
 * **Backend.** One process. The `Application` composition root wires repositories and
   services from `Settings`. `tick()` runs capture, grace policy, rules, the optional
@@ -200,7 +200,7 @@ The full write-up is in [`../architecture/ARCHITECTURE.md`](../architecture/ARCH
   with double-submit CSRF.
 * **API.** 47 endpoints, private by default (`PUBLIC_ROUTES` lists 4). The rate limits are
   5/min for login and recovery, 10/min for remediation and scans, and 30/min otherwise.
-  The generated reference is in [`../development/API_REFERENCE.md`](../development/API_REFERENCE.md).
+  The generated reference is in [`../development/API_REFERENCE.md`](../../development/API_REFERENCE.md).
 * **Storage.** SQLite in WAL mode with one connection and an RLock; numbered migrations;
   an append-only audit table with triggers and a SHA-256 chain; an online-backup API
   (added).

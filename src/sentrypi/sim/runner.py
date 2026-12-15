@@ -177,6 +177,8 @@ def run_scenario_cli(name: str, *, speed: float = 100_000.0, step_s: int = 60) -
     from sentrypi.settings import Settings
 
     settings = Settings()
+    # A fresh checkout has no ./data; create it as the server does (get_settings).
+    settings.ensure_dirs()
     scenario = load_scenario(name, settings.data_dir / "scenarios")
     clock = FrozenClock(start=time.time())
     app = Application(settings, clock=clock, scenario=scenario, notify=False)

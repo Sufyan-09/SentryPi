@@ -121,7 +121,7 @@ python -m sentrypi.sim.runner bulb_exfil
 
 ```bash
 pip install -e ".[dev,ml]"
-pytest                                   # ~580 tests, about a minute
+pytest                                   # ~590 tests, about a minute
 ruff check . && mypy src                 # both must be clean
 bash scripts/run_all_scenarios.sh        # 8 scenarios vs. exact expected rules
 ```
@@ -186,7 +186,8 @@ maintainer reviews and publishes it. See [`docs/releases/RELEASING.md`](docs/rel
 
 ## Documentation
 
-Start at [`docs/README.md`](docs/README.md).
+Start at [`docs/README.md`](docs/README.md). The current project status, open decisions and
+plan are in [`docs/STATUS.md`](docs/STATUS.md).
 
 ## License
 
