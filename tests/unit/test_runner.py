@@ -59,3 +59,19 @@ def test_status_describes_the_current_scenario():
     assert "bulb_exfil" in status["available"]
     assert status["scenario_progress"] == 0.0
     assert status["steps"] == 0
+
+
+def test_headless_cli_runs_from_a_fresh_checkout_without_a_data_dir(tmp_path, monkeypatch):
+    """``python -m sentrypi.sim.runner`` used to crash with "unable to open database file"
+    when ./data did not exist yet (a fresh clone), because only the server created it."""
+    from sentrypi.sim.runner import run_scenario_cli
+
+    monkeypatch.chdir(tmp_path)
+    for var in ("SENTRYPI_DATA_DIR", "SENTRYPI_DB_PATH"):
+        monkeypatch.delenv(var, raising=False)
+    assert not (tmp_path / "data").exists()
+
+    report = run_scenario_cli("quiet_home")
+
+    assert (tmp_path / "data" / "sentrypi.db").exists()
+    assert isinstance(report, dict)
