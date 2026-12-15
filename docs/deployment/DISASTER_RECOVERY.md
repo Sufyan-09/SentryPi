@@ -179,10 +179,10 @@ Before attempting any recovery:
 
 ## Documentation References
 
-- `docs/BACKUP_AND_RESTORE.md` — Backup architecture, data inclusion/exclusion, encryption
-- `docs/SESSION_HANDOFF.md` — Current state, verified status, next actions
+- `docs/deployment/BACKUP_AND_RESTORE.md` — Backup architecture, data inclusion/exclusion, encryption
+- `docs/planning/SESSION_HANDOFF.md` — Current state, verified status, next actions
 - `src/sentrypi/services/backup/__init__.py` — Full service implementation
-- `tests/unit/test_backup_service.py` — Comprehensive unit tests
+- `tests/unit/test_backup.py` — unit tests (the earlier `test_backup_service.py` named here never existed in `tests/`)
 
 **Never perform recovery operations on the production database without a verified safety backup.**
 Always test recovery procedures on temporary databases first.

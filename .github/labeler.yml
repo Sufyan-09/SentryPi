@@ -1,0 +1,40 @@
+# Path-based PR labels for actions/labeler (v5+ config format).
+"area: backend":
+  - changed-files:
+      - any-glob-to-any-file: ["src/sentrypi/**/*.py", "src/sentrypi/storage/migrations/**"]
+"area: dashboard":
+  - changed-files:
+      - any-glob-to-any-file: ["src/sentrypi/web/**"]
+"area: detection":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/sentrypi/services/rules/**"
+          - "src/sentrypi/services/anomaly/**"
+          - "src/sentrypi/services/snort/**"
+          - "src/sentrypi/services/suricata/**"
+          - "src/sentrypi/services/zeek/**"
+          - "config/static_rules.yaml"
+          - "config/mitre_map.yaml"
+"area: security":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/sentrypi/api/auth.py"
+          - "src/sentrypi/services/remediation/**"
+          - "deploy/nftables/**"
+          - ".gitleaks.toml"
+          - "SECURITY.md"
+"area: deploy":
+  - changed-files:
+      - any-glob-to-any-file: ["deploy/**", "config/hardware.*.yaml"]
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file: [".github/**"]
+"area: tests":
+  - changed-files:
+      - any-glob-to-any-file: ["tests/**", "scripts/run_all_scenarios.sh"]
+"area: docs":
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md"]
+"dependencies":
+  - changed-files:
+      - any-glob-to-any-file: ["pyproject.toml", "requirements.txt", "requirements.lock"]

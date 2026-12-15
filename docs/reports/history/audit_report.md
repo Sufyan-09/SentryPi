@@ -195,7 +195,7 @@
 | **Trusted proxy configuration** | **CODE IMPLEMENTED** — `_build_limiter()` trusts `X-Forwarded-For` from configured proxies | `src/sentrypi/app.py` |
 | **Rate limiting across workers** | **DOCUMENTED LIMITATION** — in-memory limiter only; Redis not integrated; noted in `IMPLEMENTATION_PROGRESS.md` | `src/sentrypi/app.py` — `_build_limiter()` |
 | **Production WSGI deployment** | **CODE IMPLEMENTED** — `if production:` blocks `app.run()`; requires waitress/gunicorn | `src/sentrypi/app.py` |
-| **TLS reverse-proxy configuration** | **DOCUMENTED BUT UNVERIFIED** — `deploy/caddy/Caddyfile.example`, `deploy/nginx/sentrypi.conf.example` exist; no HIL test run | `docs/deploy/CADDY.md` |
+| **TLS reverse-proxy configuration** | **DOCUMENTED BUT UNVERIFIED** — `deploy/caddy/Caddyfile.example`, `deploy/nginx/sentrypi.conf.example` exist; no HIL test run | `docs/deployment/CADDY.md` |
 | **Security headers (HSTS, Permissions-Policy)** | **CODE IMPLEMENTED** — `_security_headers()` adds HSTS in prod + Permissions-Policy | `src/sentrypi/app.py` |
 
 **Separation of concerns:** Code is implemented; deployment validation (TLS certs, Redis, production WSGI server) requires Pi 5 or Linux VM.
@@ -231,7 +231,7 @@
 |---|---|
 | **Source code changes** | `src/sentrypi/context.py` — wired Zeek/threatintel/DNS/monitoring into lifecycle<br>`src/sentrypi/services/zeek/adapter.py` — removed debug prints, added `src_ip`/`dst_ip` to evidence, private-IP filtering<br>`src/sentrypi/services/threatintel/__init__.py` — removed unused imports (json, new_id, Alert, Detection, Severity)<br>`src/sentrypi/services/dns_security/adapter.py` — fixed regex, added `src_ip` alias, `log_path` in status<br>`src/sentrypi/services/monitoring/adapter.py` — new adapter |
 | **Test files** | `tests/unit/test_zeek_adapter.py` — fixed for public IPs, private-IP filtering<br>`tests/unit/test_dns_security.py` — fixed assertions, status, log path<br>`tests/unit/test_threatintel.py` — fixed ruff issues (unused imports)<br>`tests/unit/test_snort_adapter.py` — already correct (committed)<br>`tests/integration/test_snort_ingest.py` — already correct (committed)<br>`tests/integration/test_api.py` — already correct (committed) |
-| **Documentation** | `docs/IMPLEMENTATION_PROGRESS.md` — updated phase statuses, gap docs<br>`docs/SESSION_HANDOFF.md` — updated state, next actions<br>`docs/IMPLEMENTATION_ROADMAP.md` — phase maturity updates<br>`docs/hardware-results.md` — **new**: HIL-01 through HIL-14 checklist (all UNVERIFIED)<br>`docs/OPEN_SOURCE_TOOL_ASSESSMENT.md` — existing, unchanged |
+| **Documentation** | `docs/planning/IMPLEMENTATION_PROGRESS.md` — updated phase statuses, gap docs<br>`docs/planning/SESSION_HANDOFF.md` — updated state, next actions<br>`docs/planning/IMPLEMENTATION_ROADMAP.md` — phase maturity updates<br>`docs/testing/HARDWARE_VALIDATION_PLAN.md` — **new**: HIL-01 through HIL-14 checklist (all UNVERIFIED)<br>`docs/architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md` — existing, unchanged |
 | **Untracked / debug** | `debug_zeek.py` — debug artifact (should not be committed)<br>`src/sentrypi/services/dns_security/` — new directory (committed in `f0df5aa`)<br>`src/sentrypi/services/monitoring/` — new directory (committed in `f0df5aa`) |
 
 ---

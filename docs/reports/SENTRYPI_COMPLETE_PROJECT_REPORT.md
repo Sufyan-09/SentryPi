@@ -1005,7 +1005,7 @@ SentryPi/
 - CI workflows updated and verified
 
 ### B. Comprehensive Markdown Report ✅
-- `docs/SENTRYPI_COMPLETE_PROJECT_REPORT.md` — Complete detailed report
+- `docs/reports/SENTRYPI_COMPLETE_PROJECT_REPORT.md` — Complete detailed report
 
 ### C. Updated README ✅
 - Link to comprehensive report

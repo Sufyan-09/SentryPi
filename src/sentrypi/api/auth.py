@@ -23,11 +23,11 @@ Design notes:
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import hmac
 import logging
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -139,6 +139,13 @@ class AuthService:
         self._totp_encryption_key = totp_encryption_key
         self._sse_ticket_ttl_s = sse_ticket_ttl_s
         self._sse_ticket_max_uses = sse_ticket_max_uses
+        # SSE tickets live in process memory: they are short-lived (minutes), the
+        # appliance is a single process, and a restart invalidating them is the safe
+        # outcome. ``SessionRepo`` has no key/value API, so the previous code, which
+        # wrote them there behind ``hasattr(..., "set")``, silently stored nothing and
+        # every ticket was rejected.
+        self._sse_tickets: dict[str, dict[str, Any]] = {}
+        self._sse_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     def bootstrap(self, *, initial_password: str | None = None) -> str | None:
@@ -311,50 +318,44 @@ class AuthService:
     def create_sse_ticket(self, session_id: str, *, now: float | None = None) -> str:
         """Create a short-lived, single-use SSE ticket bound to a session.
 
-        The ticket is stored in the sessions repo (or an in-memory fallback) and
-        consumed exactly once by the SSE stream. Returns the ticket string.
+        Returns an unguessable 256-bit token. The ticket is consumed by the SSE stream
+        within ``sse_ticket_ttl_s`` seconds, at most ``sse_ticket_max_uses`` times.
         """
         now = now if now is not None else time.time()
-        ticket = new_id("sse-")
-        key = f"{SSE_TICKET_PREFIX}{ticket}"
-        ttl_s = getattr(self, "_sse_ticket_ttl_s", 300)
-        max_uses = getattr(self, "_sse_ticket_max_uses", 1)
-        if self.sessions is not None and hasattr(self.sessions, "set"):
-            self.sessions.set(
-                key,
-                {
-                    "session_id": session_id,
-                    "created_at": now,
-                    "ttl_s": ttl_s,
-                    "uses": 0,
-                    "max_uses": max_uses,
-                },
-            )
+        ticket = new_token(32)
+        with self._sse_lock:
+            self._purge_sse_tickets(now)
+            self._sse_tickets[f"{SSE_TICKET_PREFIX}{ticket}"] = {
+                "session_id": session_id,
+                "created_at": now,
+                "ttl_s": float(self._sse_ticket_ttl_s),
+                "uses": 0,
+                "max_uses": int(self._sse_ticket_max_uses),
+            }
         return ticket
 
     def consume_sse_ticket(self, ticket: str, *, now: float | None = None) -> str | None:
         """Consume an SSE ticket, returning the bound session_id or None if
         invalid/expired/already used."""
         now = now if now is not None else time.time()
-        if self.sessions is None or not hasattr(self.sessions, "get"):
-            return None
         key = f"{SSE_TICKET_PREFIX}{ticket}"
-        record = self.sessions.get(key)
-        if record is None:
-            return None
-        uses = int(record.get("uses", 0))
-        max_uses = int(record.get("max_uses", 1))
-        if uses >= max_uses:
-            return None  # already used
-        created_at = float(record.get("created_at", now))
-        ttl_s = float(record.get("ttl_s", 300))
-        if now - created_at > ttl_s:
-            return None  # expired
-        # Mark used.
-        record["uses"] = uses + 1
-        with contextlib.suppress(Exception):
-            self.sessions.set(key, record)
-        return str(record.get("session_id", ""))
+        with self._sse_lock:
+            record = self._sse_tickets.get(key)
+            if record is None:
+                return None
+            if now - record["created_at"] > record["ttl_s"]:
+                del self._sse_tickets[key]
+                return None  # expired
+            record["uses"] += 1
+            if record["uses"] >= record["max_uses"]:
+                del self._sse_tickets[key]  # used up: it can never be replayed
+            return str(record["session_id"])
+
+    def _purge_sse_tickets(self, now: float) -> None:
+        """Drop expired tickets so abandoned ones cannot accumulate. Caller holds the lock."""
+        stale = [k for k, r in self._sse_tickets.items() if now - r["created_at"] > r["ttl_s"]]
+        for key in stale:
+            del self._sse_tickets[key]
 
     # ------------------------------------------------------------------
     def authenticate(self, token: str | None, *, now: float | None = None) -> Session:

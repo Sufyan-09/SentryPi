@@ -107,3 +107,40 @@ class TestIdentifiers:
         assert redacted[3:] == "*" * 8
         assert redact("ab", keep=3) == "**"
         assert redact(None) == ""
+
+
+# ---------------------------------------------------------------------------
+# Rate-limit client key (FR-19): X-Forwarded-For must not be spoofable
+# ---------------------------------------------------------------------------
+class TestClientRateLimitKey:
+    def test_without_trusted_proxies_the_header_is_ignored(self):
+        from sentrypi.app import client_rate_limit_key
+
+        assert client_rate_limit_key("192.168.1.20", "10.9.9.9", []) == "192.168.1.20"
+
+    def test_untrusted_peer_cannot_spoof_its_identity(self):
+        """Regression: XFF was honoured from any peer once proxies were configured."""
+        from sentrypi.app import client_rate_limit_key
+
+        trusted = ["127.0.0.1"]
+        assert client_rate_limit_key("192.168.1.20", "1.2.3.4", trusted) == "192.168.1.20"
+
+    def test_trusted_proxy_forwards_the_real_client(self):
+        from sentrypi.app import client_rate_limit_key
+
+        trusted = ["127.0.0.1"]
+        assert client_rate_limit_key("127.0.0.1", "192.168.1.20", trusted) == "192.168.1.20"
+
+    def test_chain_is_walked_from_the_right(self):
+        from sentrypi.app import client_rate_limit_key
+
+        trusted = ["127.0.0.1", "10.0.0.2"]
+        # Leftmost entries are client-supplied and must not be trusted.
+        xff = "6.6.6.6, 192.168.1.20, 10.0.0.2"
+        assert client_rate_limit_key("127.0.0.1", xff, trusted) == "192.168.1.20"
+
+    def test_all_hops_trusted_falls_back_to_peer(self):
+        from sentrypi.app import client_rate_limit_key
+
+        assert client_rate_limit_key("127.0.0.1", "127.0.0.1", ["127.0.0.1"]) == "127.0.0.1"
+        assert client_rate_limit_key("127.0.0.1", "", ["127.0.0.1"]) == "127.0.0.1"

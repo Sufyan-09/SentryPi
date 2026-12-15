@@ -1,0 +1,33 @@
+# Optional local hooks: `pip install pre-commit && pre-commit install`.
+# Every hook runs a tool already installed by `pip install -e ".[dev]"`, so the
+# versions match CI and nothing is fetched from the network.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff check
+        entry: ruff check --force-exclude
+        language: system
+        types: [python]
+      - id: mypy
+        name: mypy src
+        entry: mypy src
+        language: system
+        pass_filenames: false
+        types: [python]
+      - id: docs-links
+        name: Markdown links resolve
+        entry: python scripts/check_docs_links.py
+        language: system
+        pass_filenames: false
+        files: \.md$
+      - id: js-syntax
+        name: dashboard JavaScript parses
+        entry: node --check
+        language: system
+        files: ^src/sentrypi/web/static/.*\.js$
+      - id: no-runtime-data
+        name: no databases, keys or .env files
+        entry: Refusing to commit runtime data or secrets
+        language: fail
+        files: (\.(db|db-wal|db-shm|sqlite3?|pem|key|p12)$|(^|/)\.env$)

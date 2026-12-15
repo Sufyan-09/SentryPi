@@ -1,39 +1,65 @@
-# SentryPi dependency lockfile
+# SentryPi dependency lock: full transitive closure of the runtime dependencies plus
+# the extras the appliance installs (deploy/install.sh installs "capture"; "ml"
+# enables Isolation Forest anomaly detection). Universal: resolves for every
+# platform and Python >= 3.11, so it covers the Pi (aarch64), CI (x86_64) and Windows.
 #
-# Generated from the installed environment on 2026-12-04 (CPython 3.14.6, Windows x64).
-# Each runtime dependency is pinned to its exact installed version. Optional extras
-# are included when installed; flask-limiter is listed in requirements.txt but not
-# installed in this environment (it is imported lazily with a fallback).
+# Used by CI's dependency audit (pip-audit) and SBOM. Regenerate after changing
+# dependencies in pyproject.toml:
 #
-# Regenerate with: pip freeze | grep -E "^(Flask|bcrypt|PyJWT|...)="
+#   uv pip compile pyproject.toml --extra capture --extra ml --universal \
+#       --python-version 3.11 --no-header --annotation-style line -o requirements.lock
 #
-# --- Runtime dependencies (requirements.txt) ---
-Flask==3.1.3
-Flask-SocketIO==5.6.1
-bcrypt==4.3.0
-PyJWT==2.15.1
-PyOTP==2.12.4
-PyYAML==6.0.3
-pydantic==2.13.4
-pydantic-settings==2.15.0
-requests==2.34.2
-
-# flask-limiter is required by requirements.txt but not installed locally;
-# it is imported lazily with a graceful fallback in src/sentrypi/app.py.
-# flask-limiter==<version>   # pin when installed
-
-# --- Optional extras ---
-# ml extra: scikit-learn, numpy
-numpy==2.5.5
-scikit-learn==1.9.1
-# redis extra: redis
-redis==8.1.0
-
-# --- Development / CI dependencies ---
-bandit==1.9.4
-coverage==7.15.4
-cyclonedx-python-lib==11.14.0
-mypy==2.4.1
-pytest==9.0.3
-pytest-cov==7.1.0
-ruff==0.16.4
+annotated-types==0.8.0    # via pydantic
+bcrypt==5.1.0             # via sentrypi (pyproject.toml)
+bidict==0.24.1            # via python-socketio
+blinker==1.9.0            # via flask, flask-socketio
+certifi==2026.11.20       # via requests
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'  # via cryptography
+charset-normalizer==3.5.3  # via requests
+click==8.5.1              # via flask, flask-socketio
+cloudpickle==3.1.3        # via joblib
+cryptography==51.0.1      # via sentrypi (pyproject.toml)
+deprecated==1.3.1 ; python_full_version < '3.12'  # via limits
+deprecated==3.0.1 ; python_full_version >= '3.12'  # via limits
+flask==3.1.3              # via flask-limiter, flask-socketio, sentrypi (pyproject.toml)
+flask-limiter==4.1.1      # via sentrypi (pyproject.toml)
+flask-socketio==5.7.2     # via sentrypi (pyproject.toml)
+h11==0.16.0               # via wsproto
+idna==3.22                # via requests
+ifaddr==0.2.0             # via zeroconf
+itsdangerous==2.2.0       # via flask
+jinja2==3.1.6             # via flask, flask-socketio
+joblib==1.6.0             # via scikit-learn
+limits==5.8.0             # via flask-limiter
+markupsafe==3.0.4         # via flask, jinja2, werkzeug
+narwhals==2.31.0          # via scikit-learn
+numpy==2.4.6 ; python_full_version < '3.12'  # via scikit-learn, scipy, sentrypi (pyproject.toml)
+numpy==2.5.5 ; python_full_version >= '3.12'  # via scikit-learn, scipy, sentrypi (pyproject.toml)
+ordered-set==4.1.0        # via flask-limiter
+packaging==26.4           # via limits
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'  # via cffi
+pydantic==2.14.4          # via pydantic-settings, sentrypi (pyproject.toml)
+pydantic-core==2.50.5     # via pydantic
+pydantic-settings==2.16.4  # via sentrypi (pyproject.toml)
+pyjwt==2.15.1             # via sentrypi (pyproject.toml)
+pyotp==2.12.5             # via sentrypi (pyproject.toml)
+python-dotenv==1.2.4      # via pydantic-settings
+python-engineio==4.15.3   # via python-socketio
+python-nmap==0.7.1        # via sentrypi (pyproject.toml)
+python-socketio==5.19.0   # via flask-socketio
+pyyaml==6.0.4             # via sentrypi (pyproject.toml)
+requests==2.34.2          # via sentrypi (pyproject.toml)
+scapy==2.8.0              # via sentrypi (pyproject.toml)
+scikit-learn==1.9.1 ; python_full_version < '3.12'  # via sentrypi (pyproject.toml)
+scikit-learn==1.10.0 ; python_full_version >= '3.12'  # via sentrypi (pyproject.toml)
+scipy==1.17.1 ; python_full_version < '3.12'  # via scikit-learn
+scipy==1.18.1 ; python_full_version >= '3.12'  # via scikit-learn
+simple-websocket==1.1.0   # via python-engineio
+threadpoolctl==3.8.0      # via scikit-learn
+typing-extensions==4.16.0  # via bidict, flask-limiter, limits, pydantic, pydantic-core, pydantic-settings, typing-inspection
+typing-inspection==0.4.5  # via pydantic, pydantic-settings
+urllib3==2.8.0            # via requests
+werkzeug==3.1.9           # via flask, flask-socketio
+wrapt==2.5.2              # via deprecated
+wsproto==1.3.2            # via simple-websocket
+zeroconf==0.154.1         # via sentrypi (pyproject.toml)

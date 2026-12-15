@@ -1,7 +1,7 @@
 # SentryPi — Implementation Roadmap
 
 **Date:** 2026-12-06  
-**Based on:** `docs/REPOSITORY_AUDIT.md`, `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md`, live repository inspection  
+**Based on:** `docs/reports/REPOSITORY_AUDIT.md`, `docs/architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`, live repository inspection  
 **Status:** Phase 0 complete (committed as 745eb68); Phase 1 complete (committed as f0df5aa); Phase 2 complete (committed as f0df5aa); Phase 3 in progress; Phase 4 in progress (Nmap integrated, arp-scan declined); Phases 5–7 not started
 
 ## Priorities
@@ -28,7 +28,7 @@
 8. Add dependency lockfile + pip-audit/SBOM job (`requirements.txt`; `pyproject.toml`; `.github/workflows/ci.yml`).
 9. Regenerate README/STATUS metrics so they match measured output; remove stale claims.
 
-**Existing code affected:** `api/routes.py`, `core/models.py`, `services/discovery/registry.py`, `context.py`, `hal/mock/generator.py`, `sim/scenarios.py`, `scripts/run_all_scenarios.sh`, `tests/unit/test_anomaly.py`, `tests/integration/test_api.py`, `services/notify/ntfy.py`, `core/ids.py`, `README.md`, `docs/STATUS.md`.
+**Existing code affected:** `api/routes.py`, `core/models.py`, `services/discovery/registry.py`, `context.py`, `hal/mock/generator.py`, `sim/scenarios.py`, `scripts/run_all_scenarios.sh`, `tests/unit/test_anomaly.py`, `tests/integration/test_api.py`, `services/notify/ntfy.py`, `core/ids.py`, `README.md`, `docs/planning/STATUS.md`.
 
 **New files:** `requirements.lock`, `tests/unit/test_snort_*` (placeholder for phase 1), none else in phase 0.
 
@@ -122,7 +122,7 @@
 
 **Existing code affected:** `hal/lab/`, `hal/real/drivers.py`, `deploy/sentrypi_helper.py`, `deploy/systemd/`, `deploy/install.sh`, `config/hardware.pi5.yaml`.
 
-**New files:** `scripts/lab/*`, `docs/hardware-results.md`.
+**New files:** `scripts/lab/*`, `docs/testing/HARDWARE_VALIDATION_PLAN.md`.
 
 **Database changes:** None.
 
@@ -146,7 +146,7 @@
 
 **Features:**
 1. **Nmap** (integrated P1) — Active SYN scan with explicit operator consent, FragileClassifier guard, target validation, result normalization. See Stage 1 detailed below.
-2. **arp-scan** (declined P1) — No meaningful benefit beyond existing Scapy discovery; privilege conflict (requires `CAP_NET_RAW`; Flask app runs as unprivileged `sentrypi`). Decision documented in `docs/OPEN_SOURCE_TOOL_ASSESSMENT.md`.
+2. **arp-scan** (declined P1) — No meaningful benefit beyond existing Scapy discovery; privilege conflict (requires `CAP_NET_RAW`; Flask app runs as unprivileged `sentrypi`). Decision documented in `docs/architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`.
 3. Zeek protocol visibility — log tailing → aggregator (already integrated P1).
 4. Threat intelligence enrichment — CrowdSec/OTX/AbuseIPDB (already integrated P1).
 5. Pi-hole / AdGuard Home DNS visibility — already integrated P1.
@@ -154,7 +154,7 @@
 
 **Existing code affected:** `services/capture/aggregator.py`, `services/discovery/registry.py`, `services/feeds/manager.py`, `services/vulnscan/scanner.py`, `services/nmap/`, `config/`, `deploy/`.
 
-**New files:** `services/nmap/` — Nmap adapter; `tests/unit/test_nmap_adapter.py`; `docs/hardware-results.md`.
+**New files:** `services/nmap/` — Nmap adapter; `tests/unit/test_nmap_adapter.py`; `docs/testing/HARDWARE_VALIDATION_PLAN.md`.
 
 **Database changes:** None (reuses existing feeds/alerts tables).
 

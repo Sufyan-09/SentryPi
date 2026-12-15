@@ -246,7 +246,10 @@ class ZeekAdapter:
         proto = raw.get("proto") or raw.get("transport_proto") or ""
 
         # Map Zeek timestamp (ISO 8601 or epoch) to epoch seconds.
-        ts = self._parse_timestamp(raw.get("ts", ""))
+        parsed_ts = self._parse_timestamp(raw.get("ts", ""))
+        # An unparsable timestamp must not produce an alert with ts=None (it breaks
+        # ordering and retention); fall back to ingestion time and say so.
+        ts = parsed_ts if parsed_ts is not None else time.time()
 
         # Build evidence from the raw record, stripping nothing (everything is
         # already network-observable; no private data is added).
@@ -255,6 +258,8 @@ class ZeekAdapter:
             "log_file": log_file,
             "proto": proto,
         }
+        if parsed_ts is None:
+            evidence["ts_source"] = "ingest_time"
         if src_ip:
             evidence["src_ip"] = src_ip
         if dst_ip:
