@@ -51,6 +51,9 @@ env:
   PLAYWRIGHT_VERSION: "1.66.0"
   GITLEAKS_VERSION: "8.24.3"
   GITLEAKS_SHA256: "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
+  ACTIONLINT_VERSION: "1.7.9"
+  ACTIONLINT_SHA256: "233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4"
+  ZIZMOR_VERSION: "1.33.1"
   # Measured: 80 % on Linux, slightly lower on Windows (Linux-only paths skip there).
   # Raised from 75 after the restored API suite and new tests; never lower it to pass.
   COVERAGE_FLOOR: "78"
@@ -107,6 +110,25 @@ jobs:
         run: |
           node --version
           node --check src/sentrypi/web/static/app.js
+
+      # Workflow files are code too: actionlint catches syntax, expression and embedded
+      # shell mistakes (the old "--title: command not found" class of bug); zizmor audits
+      # them for security problems (template injection, over-broad tokens, unpinned actions).
+      - name: Install actionlint ${{ env.ACTIONLINT_VERSION }} (checksum-verified) and zizmor
+        run: |
+          set -euo pipefail
+          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/actionlint.tgz" "$url"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          python3 -m venv "$RUNNER_TEMP/zizmor-venv"
+          "$RUNNER_TEMP/zizmor-venv/bin/python" -m pip install --quiet "zizmor==${ZIZMOR_VERSION}"
+
+      - name: actionlint (workflow syntax and embedded shell)
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
+      - name: zizmor (workflow security audit)
+        run: '"$RUNNER_TEMP/zizmor-venv/bin/zizmor" --offline --min-severity low .github/'
 
   ruleset:
     name: nftables ruleset syntax
@@ -196,14 +218,22 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.lock
 
+      # The primary cell installs the exact versions in requirements.lock, the closure
+      # that pip-audit and the SBOM vouch for. The other cells take the newest versions
+      # pyproject.toml allows, so an upstream release that breaks SentryPi shows up early.
       - name: Install project (editable, as deploy/install.sh does)
         id: install
+        env:
+          CONSTRAINTS: ${{ matrix.primary && '-c requirements.lock' || '' }}
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,ml]"
+          # shellcheck disable=SC2086  # CONSTRAINTS is empty or two words on purpose
+          python -m pip install -e ".[dev,ml]" $CONSTRAINTS
           python -m pip check
           mkdir -p reports
           python -m pip freeze --exclude-editable > reports/pip-freeze.txt
@@ -336,9 +366,11 @@ jobs:
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
       - name: Login, forced password change, live alerts, Layman/Pro, sign-out
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.path }}
         run: >-
           python scripts/e2e_dashboard_smoke.py
-          --chrome "${{ steps.chrome.outputs.path }}"
+          --chrome "$CHROME_PATH"
           --screenshot "$RUNNER_TEMP/dashboard.png"
 
       - name: Upload screenshot

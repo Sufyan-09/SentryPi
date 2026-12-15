@@ -13,7 +13,7 @@ in place with its justification, like the three `# nosec B608` lines.
 | `.github/workflows/ci.yml` | Hygiene, lint/types, tests, packaging, security. Runs on every PR, pushes to `main`/`development`, manual dispatch, and is called by `release.yml`. |
 | `.github/workflows/release.yml` | On a `v*` tag: checks the version, re-runs CI, builds artifacts with checksums and an SBOM, creates a **draft** release. |
 | `.github/workflows/label.yml` | Path-based PR labels (`.github/labeler.yml`). |
-| `.github/dependabot.yml` | Weekly update PRs for pinned GitHub Actions and for Python dependencies. |
+| `.github/dependabot.yml` | Weekly update PRs for pinned GitHub Actions and for Python dependencies, with a 7-day cooldown so a new release ages a week before it is proposed. |
 | `.github/scripts/*.py` | Stdlib-only helpers used by the workflows. Each can also be run locally. |
 
 ## Triggers
@@ -30,10 +30,10 @@ in place with its justification, like the three `# nosec B608` lines.
 
 | Job | Runner | What it checks |
 |---|---|---|
-| `hygiene` | ubuntu-24.04 | No tracked `.env`, keys, SQLite files, `.audit_keys/` or `data/`, and no private-key headers. No tracked file matches `.gitignore`. **`check_deps.py`**: `pyproject.toml`, `requirements.txt` and `requirements.lock` agree. **`check_docs_links.py`**: Markdown links resolve. `bash -n` and `shellcheck --severity=warning` on `deploy/install.sh`, `scripts/*.sh` and `scripts/lab/*.sh`. `node --check` on the dashboard's `app.js`. |
+| `hygiene` | ubuntu-24.04 | No tracked `.env`, keys, SQLite files, `.audit_keys/` or `data/`, and no private-key headers. No tracked file matches `.gitignore`. **`check_deps.py`**: `pyproject.toml`, `requirements.txt` and `requirements.lock` agree. **`check_docs_links.py`**: Markdown links resolve. `bash -n` and `shellcheck --severity=warning` on `deploy/install.sh`, `scripts/*.sh` and `scripts/lab/*.sh`. `node --check` on the dashboard's `app.js`. **actionlint** (pinned, checksum-verified) over every workflow, and **zizmor** (pinned) auditing the workflows and Dependabot config for security problems at low severity and above. |
 | `ruleset` | ubuntu-24.04 | `nft -c -f deploy/nftables/sentrypi.nft`, as root in a throwaway network namespace (`unshare --net`), plus a negative control proving `nft -c` rejects a broken ruleset. |
 | `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` over the whole repository and `mypy src`: **zero findings required**. `archive/` is excluded. |
-| `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
+| `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. The primary cell (Python 3.11) installs with `-c requirements.lock`, so it tests the exact versions pip-audit and the SBOM vouch for; the other cells take the newest versions `pyproject.toml` allows, to catch upstream breakage early. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
 | `package` | ubuntu-24.04, Python 3.11 | `python -m build`, `twine check --strict` and `check_dist.py`. Then it installs the wheel into a **clean venv**, runs `pip check` and the smoke test: `sentrypi --help`, `python -m sentrypi.settings`, scenario `bulb_exfil`, and booting the server to probe `/api/v1/health`, `/` and an authenticated endpoint. |
 | `e2e` | ubuntu-24.04, Python 3.11 | `scripts/e2e_dashboard_smoke.py` drives the real dashboard in headless Chrome (the runner's own; Playwright pinned). It covers login, the forced password change, live alerts, Layman hiding / Pro showing rule IDs, map markers, and sign-out surviving a reload. Any console error, failed request, 5xx or CSP violation fails the job. A screenshot is uploaded. |
 | `security` | ubuntu-24.04, Python 3.11 | **pip-audit** over the full locked dependency closure (any known vulnerability fails). **Bandit** at medium severity and above. **Gitleaks** over the entire git history (pinned v8.24.3, checksum-verified), plus a negative control proving it catches a planted token. **CycloneDX SBOM** from the lock, uploaded as an artifact. |

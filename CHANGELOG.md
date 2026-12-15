@@ -80,6 +80,9 @@ pipeline that tells the truth.
   - CI runs on every pull request and on pushes to `main` and `development`.
 
   (#12)
+- **CI** also runs on pushes to `muneeb_main`; lints every workflow with actionlint and
+  audits it with zizmor; tests the primary Python 3.11 cell against the exact versions in
+  `requirements.lock`; and Dependabot waits 7 days before proposing a new release. (#17)
 - `requirements.lock` is now a universal lock of the full transitive closure (54 pins).
   `requirements.txt` gains `cryptography`, which was imported but undeclared there. (#12)
 - **Repository layout:** root scratch scripts moved to `archive/` and session reports to

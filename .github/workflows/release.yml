@@ -94,7 +94,8 @@ jobs:
   ci:
     name: CI
     needs: verify-tag
-    uses: ./.github/workflows/ci.yml
+    # "./" is the documented form for a reusable workflow in the same repository.
+    uses: ./.github/workflows/ci.yml  # zizmor: ignore[self-repository]
     permissions:
       contents: read
 
