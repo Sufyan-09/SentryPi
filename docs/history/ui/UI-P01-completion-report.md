@@ -79,7 +79,7 @@ the unchanged Windows/platform-gated ones (netns, AF_UNIX, SO_PEERCRED).
 - **Contrast (WCAG 2.x, computed from tokens):** 34 pairs measured; **33 pass**, 1 intentional
   exception — `--border-subtle` on panel (1.35:1), which is used only for decorative dividers,
   never as a control boundary (controls use `--border-control` at 3.74:1/3.38:1). Full table in
-  [contrast-report.md](contrast-report.md); **no text pair is below target.**
+  [contrast-report.md](../../ui/contrast-report.md); **no text pair is below target.**
 - **Icons:** 100/100 rendered severity icons measured with non-zero boxes in the live page.
 - **Density switch:** `body[data-mode="pro"]` → 14 px body, `--target-min: 32px`; Home → 16 px,
   44 px. Toggle state stayed in sync (`active = "Professional"`).
@@ -101,7 +101,7 @@ the unchanged Windows/platform-gated ones (netns, AF_UNIX, SO_PEERCRED).
 - **Font files were not installed.** No network in this environment, and fabricating font files is
   forbidden. Consequently there is **no `@font-face`** — the page uses the system fallback stack
   and makes **zero font requests**. The exact files to place and the `@font-face` block are in
-  [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md). Acceptance criterion 4 is therefore **partly unmet**:
+  [DESIGN_SYSTEM.md](../../ui/DESIGN_SYSTEM.md). Acceptance criterion 4 is therefore **partly unmet**:
   "zero external requests" holds; "at most four self-hosted font files" is pending the files.
 - **Before/after screenshot files were not written to `docs/ui/after/`.** The browser tool captured
   screenshots (login, dashboard, 390 px) but returned no file path, so no PNG could be saved into

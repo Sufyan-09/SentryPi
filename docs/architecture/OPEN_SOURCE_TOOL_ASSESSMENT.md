@@ -132,4 +132,4 @@ SentryPi is MIT (`README.md:118-120`). Directly incorporating GPL/AGPL source in
 
 ## Next step
 
-Complete the reference-report comparison table (blocked on missing report), then create `docs/planning/IMPLEMENTATION_ROADMAP.md` with Snort as a defined phase.
+Complete the reference-report comparison table (blocked on missing report), then create `docs/planning/IMPLEMENTATION_ROADMAP.md` (since done; now in `docs/history/planning/`) with Snort as a defined phase.

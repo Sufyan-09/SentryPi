@@ -3,7 +3,7 @@
 
 Checks relative ``[text](target)`` links in tracked ``*.md`` files (anchors and query
 strings are stripped; external ``http(s)://``, ``mailto:`` and in-page ``#`` links are
-skipped). ``archive/`` is excluded: it holds superseded material kept only for history.
+skipped). Historical documents under ``docs/history/`` are checked too.
 
 Usage:  python scripts/check_docs_links.py            (exit 1 on any broken link)
 """
@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 SKIP_PREFIXES = ("http://", "https://", "mailto:", "#", "data:")
-EXCLUDE_DIRS = ("archive/",)
+EXCLUDE_DIRS: tuple[str, ...] = ()
 
 
 def tracked_markdown() -> list[Path]:
