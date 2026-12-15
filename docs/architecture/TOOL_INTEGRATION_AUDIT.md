@@ -103,9 +103,12 @@ Threat intel, Nmap scans, vulnerability scans and active discovery are tested li
 with no runtime caller. Each needs a caller (tick, API route or UI) before it is a feature.
 That work does not depend on the IDS choice.
 
-## Primary IDS: recommendation
+## Primary IDS: decision
 
-**Suricata as the primary IDS.** Keep the Snort adapter, fixed, as an optional second
+**Decided 2026-12-15: Snort 3 is the primary IDS.** The Suricata adapter stays as an
+optional second sensor. The recommendation below was Suricata; it is kept for the record.
+
+**Recommendation was Suricata as the primary IDS.** Keep the Snort adapter, fixed, as an optional second
 sensor if the FYP specification requires Snort.
 
 | | Suricata | Snort 3 |
@@ -123,9 +126,9 @@ adapter fixes before any SOC work can rely on it.
 
 ## Proposed order of work
 
-1. Fix the defects that do not depend on the IDS choice: Zeek crash and field names,
-   DNS security private-client filter and blocked-query parsing, Suricata ISO timestamps.
-   Replace invented fixtures with records in the tools' real formats.
+1. **Done** (same PR): Zeek crash, field names and alert flood; DNS security private-client
+   filter and blocked-query parsing; Suricata ISO timestamps. Tests now use records in the
+   tools' real formats.
 2. After the IDS decision: ship the primary IDS for real (systemd unit, config, rule
    updates via `suricata-update` or the Snort equivalent) and add a CI check that runs
    it against a pcap and asserts SentryPi ingests the alerts.

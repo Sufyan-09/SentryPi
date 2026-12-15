@@ -114,7 +114,7 @@ class Settings(BaseSettings):
     zeek_enabled: bool = False
     zeek_log_dir: str = "/opt/zeek/logs/current"   # default Zeek install log dir
     zeek_log_files: list[str] = dataclasses.field(
-        default_factory=lambda: ["conn.log", "dns.log", "http.log", "ssl.log", "files.log"]
+        default_factory=lambda: ["notice.log"]   # only notices become alerts
     )
     zeek_poll_interval_s: float = 5.0
 
@@ -138,7 +138,7 @@ class Settings(BaseSettings):
     # Pi-hole or AdGuard Home query log ingestion. Only one should be enabled.
     dns_security_enabled: bool = False
     dns_security_provider: Literal["pihole", "adguard"] | None = None
-    dns_security_log_path: str = "/var/log/pihole.log"   # or AdGuard query log
+    dns_security_log_path: str = "/var/log/pihole/pihole.log"   # or AdGuard query log
 
     # --- Operational monitoring (optional sidecar) ---
     # Netdata or Uptime Kuma for host/service health. These are external services;

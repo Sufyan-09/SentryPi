@@ -79,7 +79,7 @@ server.
 | `SENTRYPI_ABUSEIPDB_API_URL` | `str` | `'https://api.abuseipdb.com/api/v2'` |
 | `SENTRYPI_DNS_SECURITY_ENABLED` | `bool` | `False` |
 | `SENTRYPI_DNS_SECURITY_PROVIDER` | `Literal['pihole', 'adguard'] | None` | *(empty)* |
-| `SENTRYPI_DNS_SECURITY_LOG_PATH` | `str` | `'/var/log/pihole.log'` |
+| `SENTRYPI_DNS_SECURITY_LOG_PATH` | `str` | `'/var/log/pihole/pihole.log'` |
 | `SENTRYPI_MONITORING_ENABLED` | `bool` | `False` |
 | `SENTRYPI_MONITORING_PROVIDER` | `Literal['netdata', 'uptime_kuma'] | None` | *(empty)* |
 | `SENTRYPI_MONITORING_API_URL` | `str` | `'http://localhost:19999'` |

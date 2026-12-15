@@ -14,6 +14,16 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ### Fixed
 - `python -m sentrypi.sim.runner <scenario>` no longer crashes with "unable to open database
   file" in a fresh checkout; it creates `./data/` as the server does.
+- **Zeek:** no longer crashes the application tick on Zeek's default JSON (epoch-number
+  timestamps), and reads Zeek's real `id.orig_h`/`id.resp_h` keys. Only `notice.log` now
+  becomes alerts; `conn`/`dns`/`http`/`ssl`/`files` records used to raise one alert per
+  connection. `SENTRYPI_ZEEK_LOG_FILES` now defaults to `["notice.log"]`. Existing notices
+  are not replayed on restart.
+- **Pi-hole / AdGuard Home:** alerts on **blocked** lookups, including from LAN clients.
+  Before, every query from a private address was dropped, so it never alerted in a home
+  network. Reads Pi-hole v5 and v6 text logs and AdGuard Home's JSON query log. The default
+  log path is now `/var/log/pihole/pihole.log`. The log is not replayed on restart.
+- **Suricata:** alerts keep Suricata's event time instead of the time SentryPi read them.
 
 ### Changed
 - **Documentation:** one current status page, `docs/STATUS.md`. Superseded roadmaps,

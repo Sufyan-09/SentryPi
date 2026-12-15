@@ -19,6 +19,7 @@ Ordering matters and is deliberate:
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from sentrypi.core.events import (
@@ -138,7 +139,7 @@ class AlertPipeline:
                 if event.get("flow_id") is not None
                 else f"suri-{int(now)}-{signature_id}"
             ),
-            ts=float(event.get("timestamp", now)) if isinstance(event.get("timestamp"), (int, float)) else now,
+            ts=_eve_timestamp(event.get("timestamp"), now),
             severity=severity,
             title=signature,
             description=f"Signature match from the intrusion detection engine ({category or 'uncategorised'}).",
@@ -161,3 +162,29 @@ class AlertPipeline:
         if self.mitre is not None:
             alert.mitre = self.mitre.for_suricata_category(category)
         return self.submit(Detection(alert=alert, dedup_key=alert.dedup_key or ""), now=now)
+
+
+def _eve_timestamp(value: Any, fallback: float) -> float:
+    """Event time of an EVE record, or ``fallback`` when it cannot be read.
+
+    Suricata writes ``"2026-12-15T20:00:01.123456+0000"`` (offset without a colon).
+    Numbers are accepted as epoch seconds for hand-written fixtures.
+    """
+    if isinstance(value, bool):
+        return fallback
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str) and value:
+        for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+            try:
+                return datetime.strptime(value, fmt).timestamp()
+            except ValueError:
+                continue
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return fallback
+        if parsed.tzinfo is None:
+            return fallback  # an offset-less time is ambiguous; keep ingest time
+        return parsed.timestamp()
+    return fallback

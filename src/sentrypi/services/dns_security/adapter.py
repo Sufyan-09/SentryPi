@@ -46,26 +46,18 @@ class DnsSecurityStatus:
 class DnsSecurityAdapter:
     """Parse DNS query logs from Pi-hole or AdGuard Home into SentryPi detections.
 
-    Pi-hole writes query logs in a space-separated format:
-        Aug  5 14:22:33 dnsmasq[1234]: query[A] example.com from 192.168.1.50
+    Pi-hole writes a dnsmasq-style text log (``/var/log/pihole/pihole.log``)::
 
-    AdGuard Home writes query logs in a similar format or as structured JSON
-    depending on configuration.
+        Aug  5 14:22:33 dnsmasq[1234]: query[A] evil.example from 192.168.1.50
+        Aug  5 14:22:33 dnsmasq[1234]: gravity blocked evil.example is 0.0.0.0
 
-    Only queries are logged — never responses to arbitrary external hosts. The
+    AdGuard Home writes JSON lines (``querylog.json``) with ``QH`` (domain), ``IP``
+    (client), ``QT`` (type) and ``Result.IsFiltered``.
+
+    Only **blocked** lookups become detections; ordinary queries are traffic. The
     adapter never modifies DNS configuration, never changes router settings, and
     never sends device data anywhere.
     """
-
-    # Pi-hole/dnsmasq query log regex:
-    #   Aug  5 14:22:33 dnsmasq[pid]: query[A] example.com from 192.168.1.50
-    PIHOLE_RE = re.compile(
-        r"\w+\s+\d+\s+\d+:\d+:\d+\s+dnsmasq\[\d+\]:\s+query\[([A-Z]+)\]\s+(\S+)\s+from\s+(\S+)"
-    )
-
-    # AdGuard Home query log (JSON format when enabled):
-    #   {"time":"2024-01-01T12:00:00Z","client":"192.168.1.50","name":"example.com","type":"A","reply_type":"NXDOMAIN","reply_code":2,"elapsed":12}
-    ADGUARD_RE = None  # parsed per-line as JSON
 
     def __init__(
         self,
@@ -77,6 +69,7 @@ class DnsSecurityAdapter:
         self._running = False
         self._log_position = 0
         self._log_inode: int | None = None
+        self._last_client: dict[str, str] = {}
         self.stats = DnsSecurityStatus()
 
     @property
@@ -102,8 +95,13 @@ class DnsSecurityAdapter:
             return False
 
         self._running = True
-        self._log_position = 0
-        self._log_inode = None
+        # Start at the end of the existing log: a restart must not replay (and
+        # re-notify about) every block already written.
+        try:
+            st = log_path.stat()
+            self._log_position, self._log_inode = st.st_size, st.st_ino
+        except OSError:
+            self._log_position, self._log_inode = 0, None
         self.stats.enabled = True
         self.stats.running = True
         self.stats.log_path = self.settings.dns_security_log_path
@@ -205,77 +203,112 @@ class DnsSecurityAdapter:
             self.stats.last_error = str(exc)
         return records
 
-    @staticmethod
-    def _parse_text_line(line: str) -> dict[str, Any] | None:
-        """Parse a Pi-hole/dnsmasq text query log line.
+    # dnsmasq / Pi-hole text log. The prefix is "Mon DD HH:MM:SS dnsmasq[pid]:" in older
+    # Pi-hole releases and "Mon DD HH:MM:SS:" in Pi-hole v6; both are accepted.
+    _TEXT_PREFIX = r"^\w+\s+\d+\s+\d+:\d+:\d+(?::|\s+\S+\[\d+\]:)\s+"
+    _QUERY_RE = re.compile(_TEXT_PREFIX + r"query\[([A-Z0-9]+)\]\s+(\S+)\s+from\s+(\S+)")
+    # A block verdict names the domain but not the client; the client comes from the
+    # query line for the same domain, which dnsmasq writes just before it.
+    _BLOCK_RE = re.compile(
+        _TEXT_PREFIX
+        + r"((?:gravity|regex|exactly|special domain)\s*(?:blocked|blacklisted|denied)?)"
+        + r"\s+(\S+)\s+is\s+"
+    )
+    _MAX_PENDING_QUERIES = 4096
 
-        Format: Aug  5 14:22:33 dnsmasq[pid]: query[A] example.com from 192.168.1.50
+    def _parse_text_line(self, line: str) -> dict[str, Any] | None:
+        """Parse one Pi-hole/dnsmasq text log line.
+
+        Query lines (``query[A] example.com from 192.168.1.50``) are returned with
+        ``blocked=False`` and remembered, so that the block verdict that follows
+        (``gravity blocked example.com is 0.0.0.0``) can be attributed to the client
+        that asked. Block lines are returned with ``blocked=True``. Other lines
+        (forwarded, reply, cached) return ``None``.
         """
-        m = re.match(
-            r"\w+\s+\d+\s+\d+:\d+:\d+\s+dnsmasq\[\d+\]:\s+query\[([A-Z]+)\]\s+(\S+)\s+from\s+(\S+)",
-            line,
-        )
-        if not m:
-            return None
-        return {
-            "query_type": m.group(1),
-            "domain": m.group(2),
-            "client": m.group(3),
-            "provider": "pihole",
-            "timestamp": None,  # text logs don't include a parseable year
-        }
+        m = self._QUERY_RE.match(line)
+        if m:
+            domain = m.group(2).lower()
+            if len(self._last_client) >= self._MAX_PENDING_QUERIES:
+                self._last_client.pop(next(iter(self._last_client)))
+            self._last_client[domain] = m.group(3)
+            return {
+                "query_type": m.group(1),
+                "domain": domain,
+                "client": m.group(3),
+                "provider": "pihole",
+                "blocked": False,
+                "timestamp": None,  # text logs don't include a parseable year
+            }
+        m = self._BLOCK_RE.match(line)
+        if m:
+            domain = m.group(2).lower()
+            return {
+                "domain": domain,
+                "client": self._last_client.get(domain),
+                "provider": "pihole",
+                "blocked": True,
+                "block_reason": m.group(1).strip(),
+                "timestamp": None,
+            }
+        return None
 
     # ------------------------------------------------------------------
     # normalization
     # ------------------------------------------------------------------
-    def _normalize(self, raw: dict[str, Any]) -> Detection | None:
-        """Convert one DNS query log record into a Detection.
+    @staticmethod
+    def _is_blocked(raw: dict[str, Any]) -> bool:
+        """True when the resolver blocked this query.
 
-        Returns None when the record lacks a query/domain.
+        Pi-hole text lines carry ``blocked``. AdGuard Home's JSON query log carries
+        ``Result.IsFiltered``.
         """
-        domain = raw.get("name") or raw.get("query") or raw.get("domain")
-        client_ip = raw.get("client") or raw.get("src") or raw.get("src_ip")
-        query_type = raw.get("query_type") or raw.get("type", "")
-        reply_code = raw.get("reply_code", "")
-        reply_type = raw.get("reply_type", "")
+        if raw.get("blocked") is True:
+            return True
+        result = raw.get("Result")
+        return isinstance(result, dict) and result.get("IsFiltered") is True
 
-        if not domain or not client_ip:
+    def _normalize(self, raw: dict[str, Any]) -> Detection | None:
+        """Turn a **blocked** DNS query into a Detection.
+
+        Ordinary queries are traffic, not detections, and return ``None``. Clients on
+        the LAN are the whole point: a home device looking up a blocked domain is the
+        signal, so private client addresses are kept. Nothing here leaves the LAN.
+        """
+        if not self._is_blocked(raw):
             return None
-
-        # NFR-02: never alert on queries to private/LAN addresses — those are
-        # internal and not a security signal.
-        import ipaddress
-
-        try:
-            addr = ipaddress.ip_address(client_ip)
-            if addr.is_private or addr.is_loopback or addr.is_link_local:
-                return None
-        except ValueError:
+        domain = raw.get("name") or raw.get("query") or raw.get("domain") or raw.get("QH")
+        client_ip = raw.get("client") or raw.get("src") or raw.get("src_ip") or raw.get("IP")
+        if not domain:
             return None
+        query_type = raw.get("query_type") or raw.get("type") or raw.get("QT") or ""
+        raw_result = raw.get("Result")
+        result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+        provider = raw.get("provider") or ("adguard" if "QH" in raw else "unknown")
+        reason = raw.get("block_reason") or result.get("Reason") or ""
 
-        # Build dedup key from domain + client IP.
-        dedup_key = f"dns|{domain}|{client_ip}"
-
+        dedup_key = f"dns|blocked|{domain}|{client_ip or 'unknown'}"
         evidence: dict[str, Any] = {
             "sensor": "dns_security",
-            "provider": raw.get("provider", "unknown"),
+            "provider": provider,
             "query_type": query_type,
-            "reply_code": reply_code,
-            "reply_type": reply_type,
-            "src_ip": client_ip,
-            "client_ip": client_ip,
+            "blocked": True,
+            "block_reason": reason,
             "domain": domain,
         }
+        if client_ip:
+            evidence["src_ip"] = client_ip
+            evidence["client_ip"] = client_ip
+        who = client_ip or "an unknown device"
 
         alert = Alert(
             alert_id=new_id("al-"),
             ts=time.time(),
             severity=DEFAULT_SEVERITY,
-            title=f"DNS query: {domain}",
+            title=f"Blocked DNS lookup: {domain}",
             source="dns_security",
             device_id=None,
             device_name=None,
-            description=f"DNS query for {domain} from {client_ip}",
+            description=f"{provider} blocked a lookup of {domain} from {who}",
             rule_id=None,
             mitre=[],
             evidence=evidence,

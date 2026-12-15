@@ -178,3 +178,20 @@ def test_application_polls_suricata_on_tick(suricata_settings, eve, clock):
         assert app.status()["suricata"].submitted == 1
     finally:
         app.stop()
+
+
+class TestEveTimestamp:
+    """Regression: EVE's ISO timestamp used to be ignored in favour of ingest time."""
+
+    def test_alert_keeps_suricata_event_time(self, pipeline):
+        from datetime import UTC, datetime
+
+        alert = pipeline.handle_suricata(eve_alert(), now=9_999_999_999.0)
+        assert alert is not None
+        assert alert.ts == datetime(2026, 12, 12, 10, 0, tzinfo=UTC).timestamp()
+
+    @pytest.mark.parametrize("value", ["", "garbage", "2026-12-12T10:00:00", None, True])
+    def test_unreadable_time_falls_back_to_ingest_time(self, pipeline, value):
+        alert = pipeline.handle_suricata(dict(eve_alert(), timestamp=value), now=1234.0)
+        assert alert is not None
+        assert alert.ts == 1234.0
