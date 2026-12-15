@@ -136,6 +136,20 @@ def test_normalize_conn_alert(settings):
     assert detection.alert.evidence.get("dst_ip") == "8.8.8.8"
 
 
+def test_unparsable_timestamp_falls_back_to_ingest_time(settings):
+    """Regression (mypy arg-type): ts=None used to reach Alert, breaking ordering."""
+    import time
+
+    adapter = ZeekAdapter(settings)
+    raw = {"ts": "not-a-time", "uid": "u1", "src_ip": "1.1.1.1", "dst_ip": "8.8.8.8",
+           "proto": "tcp", "service": "http", "orig_bytes": 10}
+    before = time.time()
+    detection = adapter._normalize(raw, "conn.log")
+    assert detection is not None
+    assert isinstance(detection.alert.ts, float) and detection.alert.ts >= before
+    assert detection.alert.evidence["ts_source"] == "ingest_time"
+
+
 def test_normalize_returns_none_for_empty(settings):
     adapter = ZeekAdapter(settings)
     assert adapter._normalize({}, "conn.log") is None

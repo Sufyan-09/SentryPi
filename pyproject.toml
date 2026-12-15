@@ -1,7 +1,7 @@
 [project]
 name = "sentrypi"
-version = "0.1.0"
-description = "SentryPi — Home Network Security Operations Center (NOC) appliance"
+dynamic = ["version"]
+description = "SentryPi — self-hosted home network security monitoring appliance (Raspberry Pi 5 / Debian)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -42,6 +42,9 @@ sentrypi = "sentrypi.app:main"
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.dynamic]
+version = { attr = "sentrypi.__version__" }
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -62,6 +65,8 @@ filterwarnings = ["ignore::DeprecationWarning"]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# archive/ holds superseded scratch scripts kept only for history (see archive/README.md).
+extend-exclude = ["archive"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -72,3 +77,8 @@ python_version = "3.11"
 warn_unused_ignores = true
 ignore_missing_imports = true
 exclude = ["frontend/", "\\.venv/"]
+
+[tool.bandit]
+# Bandit runs in CI at medium severity and above (-ll). Low-severity B404/B603/B607
+# findings are the HAL's deliberate, argv-list (never shell) subprocess calls.
+exclude_dirs = ["tests", "archive", ".venv"]

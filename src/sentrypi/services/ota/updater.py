@@ -33,6 +33,7 @@ from typing import Any
 
 import requests
 
+from sentrypi import __version__
 from sentrypi.hal.errors import HalUnavailable
 
 log = logging.getLogger(__name__)
@@ -165,7 +166,7 @@ class OtaUpdater:
         data_dir: str | Path,
         releases_url: str = "https://api.github.com/repos/example/sentrypi/releases/latest",
         public_key_path: str | Path | None = None,
-        current_version: str = "0.1.0",
+        current_version: str = __version__,
         session: requests.Session | None = None,
         timeout_s: float = 30.0,
         enabled: bool = True,
@@ -219,23 +220,17 @@ class OtaUpdater:
         names = self._asset_names(version)
         assets = {a.get("name"): a.get("browser_download_url") for a in payload.get("assets", [])}
 
-        # Prefer the appliance-named asset; fall back to legacy.
-        url_key = None
-        sha_key = None
-        sig_key = None
+        # Only the two documented asset names are ever considered. There is no
+        # "any *.tar.gz" fallback: a release also carries the Python sdist
+        # (sentrypi-<ver>.tar.gz), which is not an installable appliance image, and
+        # the release workflow names its archive deliberately (docs/development/CI_CD.md).
+        url_key: str | None = None
         for key in (names["appliance"], names["legacy"]):
             if key in assets:
                 url_key = key
                 break
         if url_key is None:
-            # Last resort: any asset ending in .tar.gz
-            for key, _url in assets.items():
-                if key.endswith(".tar.gz"):
-                    url_key = key
-                    break
-
-        if url_key is None:
-            log.info("OTA no tar.gz asset found in release %s", version)
+            log.info("OTA: release %s has no %s or %s asset", version, names["appliance"], names["legacy"])
             return None
 
         # Determine sha256 and signature keys based on which URL pattern was chosen

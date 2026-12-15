@@ -1,40 +1,65 @@
-# Python
+# --- Python -----------------------------------------------------------------
 __pycache__/
 *.py[cod]
 *.egg-info/
 .eggs/
 build/
 dist/
+*.whl
 .venv/
 venv/
+env/
+.python-version
+
+# --- Test / lint / type-check caches and reports --------------------------
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
+/reports/
+junit*.xml
+.tox/
+.nox/
 
-# Node / frontend
+# --- Node / frontend --------------------------------------------------------
 node_modules/
 frontend/out/
 frontend/.next/
 npm-debug.log*
 
-# Runtime data (never commit)
-data/*.db
-data/*.db-*
-data/models/
-data/pcaps/
+# --- Runtime data (never commit) -------------------------------------------
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+.sentrypi-backups/
+/backups/
 logs/
 *.log
 .audit_keys/
 
-# Secrets
+# --- Secrets and machine-specific configuration ---------------------------
 .env
-.env.local
-/etc/sentrypi
+.env.*
+!.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+*.gpg
+/etc/sentrypi
 
-# OS
+# --- Editors and OS ---------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
 .DS_Store
 Thumbs.db
+desktop.ini

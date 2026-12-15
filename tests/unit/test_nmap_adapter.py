@@ -6,22 +6,15 @@ network frames are sent. The FragileClassifier guard is also tested.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import time
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
+from sentrypi.core.models import Device, DeviceClass, TrustState
 from sentrypi.services.nmap import (
     NmapAdapter,
     NmapConsentRequest,
     NmapConsentStatus,
     NmapScanResult,
 )
-from sentrypi.services.discovery.registry import FragileClassifier
-from sentrypi.core.models import Device, DeviceClass, TrustState
 
 
 class FakeDeviceRepo:
@@ -82,22 +75,21 @@ class TestNmapConsent:
 class TestNmapAdapterValidation:
     """Test target and port validation."""
 
-    def test_validate_target_routable(self) -> None:
-        """Public IP should be valid."""
-        from ipaddress import ip_address
-        # 1.2.3.4 is public
-        assert ip_address("1.2.3.4").is_private is False
-
-    def test_validate_target_private_rejected(self) -> None:
-        """Private IPs should be rejected by the adapter."""
+    def test_private_lan_targets_are_accepted(self) -> None:
         adapter = NmapAdapter(FakeDeviceRepo())
-        # Private IP should fail validation
-        result = adapter._validate_target("192.168.1.1")
-        assert result is False
-        result = adapter._validate_target("10.0.0.1")
-        assert result is False
-        result = adapter._validate_target("172.16.0.1")
-        assert result is False
+        for ip in ("192.168.1.1", "10.0.0.1", "172.16.0.1", "100.64.0.9", "fd00::1"):
+            assert adapter._validate_target(ip) is True, ip
+
+    def test_public_and_special_targets_are_refused(self) -> None:
+        """Safety: the appliance must never be pointed at hosts on the internet.
+
+        The original implementation had this inverted (public allowed, LAN refused).
+        """
+        adapter = NmapAdapter(FakeDeviceRepo())
+        for ip in ("1.2.3.4", "8.8.8.8", "2001:4860:4860::8888", "127.0.0.1", "::1",
+                   "169.254.1.1", "fe80::1", "224.0.0.1", "0.0.0.0", "203.0.113.5",
+                   "not-an-ip", ""):
+            assert adapter._validate_target(ip) is False, ip
 
     def test_validate_ports(self) -> None:
         adapter = NmapAdapter(FakeDeviceRepo())
@@ -229,3 +221,204 @@ class TestNmapConsentRequest:
         assert req.purpose == "Network assessment"
         assert req.requested_at == 1000.0
 
+
+
+# ---------------------------------------------------------------------------
+# Consent is a real two-step gate; scan() never approves its own request.
+# ---------------------------------------------------------------------------
+LAN_IP = "192.168.1.40"
+
+
+def _laptop(ip: str = LAN_IP, **overrides) -> Device:
+    fields = dict(
+        device_id="dev-lap", mac="AA:BB:CC:DD:EE:40", ip=ip, hostname="study-laptop",
+        vendor="Dell", device_class=DeviceClass.COMPUTER, trust=TrustState.VERIFIED,
+        first_seen=1000.0, last_seen=1000.0, services=[],
+    )
+    fields.update(overrides)
+    return Device(**fields)
+
+
+class RecordingScanner:
+    def __init__(self, result=None):
+        self.calls: list[tuple[str, list[int]]] = []
+        self.result = result if result is not None else {
+            "state": "up",
+            "ports": [{"port": 22, "proto": "tcp", "service": "ssh"},
+                      {"port": 80, "proto": "tcp", "service": "http"}],
+        }
+
+    def __call__(self, ip, ports):
+        self.calls.append((ip, list(ports)))
+        return self.result
+
+
+class RecordingPipeline:
+    def __init__(self):
+        self.submitted = []
+
+    def submit(self, detection, *, now):
+        self.submitted.append(detection)
+        return detection.alert
+
+
+class TestConsentGate:
+    def test_scan_without_a_token_never_touches_the_network(self):
+        scanner = RecordingScanner()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), scanner=scanner)
+        assert adapter.scan(LAN_IP, [22, 80]) is None
+        assert scanner.calls == []
+
+    def test_requested_but_unapproved_token_is_not_enough(self):
+        """Regression: scan() used to request and consume consent by itself."""
+        scanner = RecordingScanner()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), scanner=scanner)
+        req = adapter.scan_request(LAN_IP, [22, 80])
+        assert req is not None and req.status is NmapConsentStatus.PENDING
+        assert adapter.scan(LAN_IP, [22, 80], consent_token=req.consent_token) is None
+        assert scanner.calls == []
+
+    def test_approved_token_runs_exactly_one_scan(self):
+        scanner = RecordingScanner()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), scanner=scanner)
+        req = adapter.scan_request(LAN_IP, [80, 22])
+        assert adapter.grant_consent(req.consent_token) is NmapConsentStatus.GRANTED
+        result = adapter.scan(LAN_IP, [22, 80], consent_token=req.consent_token)
+        assert result is not None and result.state == "up" and len(result.ports) == 2
+        assert result.consent_timestamp is not None
+        assert scanner.calls == [(LAN_IP, [22, 80])]
+        # single use
+        assert adapter.scan(LAN_IP, [22, 80], consent_token=req.consent_token) is None
+        assert len(scanner.calls) == 1
+        assert adapter.grant_consent(req.consent_token) is NmapConsentStatus.USED
+
+    def test_consent_is_bound_to_target_and_ports(self):
+        scanner = RecordingScanner()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop(), _laptop("192.168.1.41", device_id="d2")]),
+                              scanner=scanner)
+        req = adapter.scan_request(LAN_IP, [22])
+        adapter.grant_consent(req.consent_token)
+        assert adapter.scan("192.168.1.41", [22], consent_token=req.consent_token) is None
+        assert adapter.scan(LAN_IP, [22, 3389], consent_token=req.consent_token) is None
+        assert scanner.calls == []
+        assert adapter.scan(LAN_IP, [22], consent_token=req.consent_token) is not None
+
+    def test_denied_and_expired_consent(self):
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), scanner=RecordingScanner(), consent_ttl_s=60)
+        denied = adapter.scan_request(LAN_IP, [22])
+        assert adapter.deny_consent(denied.consent_token) is NmapConsentStatus.DENIED
+        assert adapter.grant_consent(denied.consent_token) is NmapConsentStatus.DENIED
+        assert adapter.scan(LAN_IP, [22], consent_token=denied.consent_token) is None
+
+        late = adapter.scan_request(LAN_IP, [22])
+        late.requested_at = time.time() - 120
+        assert adapter.grant_consent(late.consent_token) is NmapConsentStatus.EXPIRED
+
+    def test_approval_that_expires_before_the_scan_is_refused(self):
+        scanner = RecordingScanner()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), scanner=scanner, consent_ttl_s=60)
+        req = adapter.scan_request(LAN_IP, [22])
+        adapter.grant_consent(req.consent_token)
+        req.requested_at = time.time() - 120
+        assert adapter.scan(LAN_IP, [22], consent_token=req.consent_token) is None
+        assert scanner.calls == []
+
+    def test_tokens_are_unguessable(self):
+        adapter = NmapAdapter(FakeDeviceRepo())
+        a = adapter.request_consent(LAN_IP, "22", "x").consent_token
+        b = adapter.request_consent(LAN_IP, "22", "x").consent_token
+        assert a != b and len(a) >= 24
+        assert adapter.grant_consent("nmap-consent-0") is NmapConsentStatus.DENIED
+
+
+class TestScanGuards:
+    def test_public_target_is_refused_before_consent_is_even_recorded(self):
+        adapter = NmapAdapter(FakeDeviceRepo(), scanner=RecordingScanner())
+        assert adapter.scan_request("8.8.8.8", [53]) is None
+
+    def test_public_target_is_refused_even_with_an_approved_token(self):
+        scanner = RecordingScanner()
+        adapter = NmapAdapter(FakeDeviceRepo(), scanner=scanner)
+        req = adapter.request_consent("8.8.8.8", "53", "forged")
+        adapter.grant_consent(req.consent_token)
+        assert adapter.scan("8.8.8.8", [53], consent_token=req.consent_token) is None
+        assert scanner.calls == []
+
+    def test_fragile_flag_or_trust_blocks_scans_even_with_consent(self):
+        scanner = RecordingScanner()
+        for device in (_laptop(fragile=True), _laptop(trust=TrustState.FRAGILE)):
+            adapter = NmapAdapter(FakeDeviceRepo([device]), scanner=scanner)
+            assert adapter.scan_request(LAN_IP, [22]) is None
+            req = adapter.request_consent(LAN_IP, "22", "forced")
+            adapter.grant_consent(req.consent_token)
+            assert adapter.scan(LAN_IP, [22], consent_token=req.consent_token) is None
+        assert scanner.calls == []
+
+    def test_fragile_guard_works_with_a_repo_without_get_by_ip(self):
+        """The real DeviceRepo has no get_by_ip; the guard must still find the device."""
+
+        class ListOnlyRepo:
+            def __init__(self, devices):
+                self._devices = devices
+
+            def list(self, limit=2000):
+                return self._devices[:limit]
+
+        adapter = NmapAdapter(ListOnlyRepo([_laptop(fragile=True)]), scanner=RecordingScanner())
+        assert adapter.scan_request(LAN_IP, [22]) is None
+
+    def test_invalid_port_lists(self):
+        adapter = NmapAdapter(FakeDeviceRepo())
+        assert adapter._validate_ports([]) is False
+        assert adapter._validate_ports(list(range(1, 2000))) is False
+        assert adapter.scan_request(LAN_IP, [0]) is None
+
+    def test_scanner_failure_or_empty_result_is_contained(self):
+        def boom(ip, ports):
+            raise RuntimeError("nmap crashed")
+
+        for scanner in (boom, lambda ip, ports: None):
+            adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), scanner=scanner)
+            req = adapter.scan_request(LAN_IP, [22])
+            adapter.grant_consent(req.consent_token)
+            assert adapter.scan(LAN_IP, [22], consent_token=req.consent_token) is None
+
+
+class TestEmission:
+    def test_open_ports_become_a_scan_detection_for_the_device(self):
+        pipeline = RecordingPipeline()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), pipeline=pipeline, scanner=RecordingScanner())
+        req = adapter.scan_request(LAN_IP, [22, 80])
+        adapter.grant_consent(req.consent_token)
+        adapter.scan(LAN_IP, [22, 80], consent_token=req.consent_token)
+        assert len(pipeline.submitted) == 1
+        alert = pipeline.submitted[0].alert
+        assert alert.source == "scan" and alert.device_id == "dev-lap"
+        assert alert.severity.value == "low"  # 2 open ports
+        assert alert.evidence["sensor"] == "nmap" and len(alert.evidence["ports"]) == 2
+        assert pipeline.submitted[0].dedup_key == f"nmap|{LAN_IP}|22,80"
+
+    def test_no_open_ports_means_no_alert(self):
+        pipeline = RecordingPipeline()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), pipeline=pipeline,
+                              scanner=RecordingScanner({"state": "up", "ports": []}))
+        req = adapter.scan_request(LAN_IP, [22])
+        adapter.grant_consent(req.consent_token)
+        assert adapter.scan(LAN_IP, [22], consent_token=req.consent_token) is not None
+        assert pipeline.submitted == []
+
+    def test_severity_scales_with_open_ports(self):
+        sev = NmapAdapter._severity_for
+        assert [sev(n).value for n in (1, 2, 5, 10)] == ["info", "low", "medium", "high"]
+
+    def test_detection_is_accepted_by_the_real_pipeline(self, repos):
+        from sentrypi.core.events import EventBus
+        from sentrypi.services.alerts.pipeline import AlertPipeline
+
+        pipeline = AlertPipeline(alerts=repos.alerts, devices=repos.devices, bus=EventBus())
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), pipeline=pipeline, scanner=RecordingScanner())
+        req = adapter.scan_request(LAN_IP, [22, 80])
+        adapter.grant_consent(req.consent_token)
+        adapter.scan(LAN_IP, [22, 80], consent_token=req.consent_token)
+        stored = repos.alerts.list(limit=5)
+        assert len(stored) == 1 and stored[0].source == "scan"

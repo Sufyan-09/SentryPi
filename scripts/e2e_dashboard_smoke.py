@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Real-browser smoke test of the dashboard (headless Chrome via Playwright).
+
+Starts a mock appliance replaying ``bulb_exfil`` on a free port, then drives the actual
+UI as a user would:
+
+1. the login screen renders, and the seeded password is accepted;
+2. the forced first-login password change appears (T-AU-01) and works;
+3. the main view loads and live alerts arrive in the feed;
+4. Home (Layman) mode shows no rule IDs; Professional mode shows them (T-UI-02);
+5. no JavaScript error, failed request, or CSP violation occurs throughout.
+
+Usage:  python scripts/e2e_dashboard_smoke.py [--chrome /usr/bin/google-chrome] [--screenshot out.png]
+
+Needs ``pip install playwright`` and a Chrome or Chromium binary. Playwright's bundled
+browser is not required when ``--chrome`` (or a system Chrome) is available.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SEED = "Seed-Password-12345"
+NEW = "Rotated-Password-67890"
+RULE_ID = re.compile(r"\bSR-\d{2}\b")
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def wait_healthy(url: str, timeout: float = 60) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as resp:  # noqa: S310 - loopback only
+                if resp.status == 200:
+                    return
+        except OSError:
+            time.sleep(0.5)
+    raise SystemExit(f"appliance did not become healthy at {url}")
+
+
+def find_chrome(explicit: str | None) -> str | None:
+    for candidate in (explicit, "google-chrome", "chromium", "chromium-browser"):
+        if candidate and (path := shutil.which(candidate) or (candidate if Path(candidate).exists() else None)):
+            return path
+    return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--chrome")
+    parser.add_argument("--screenshot", type=Path)
+    args = parser.parse_args()
+
+    from playwright.sync_api import expect, sync_playwright
+
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    tmp = tempfile.mkdtemp(prefix="sentrypi-e2e-")
+    env = {**os.environ, "SENTRYPI_DATA_DIR": tmp, "SENTRYPI_DB_PATH": str(Path(tmp) / "e2e.db"),
+           "SENTRYPI_HAL": "mock", "SENTRYPI_CACHE_BACKEND": "memory", "SENTRYPI_LLM_MODE": "template",
+           "SENTRYPI_CONFIG_DIR": str(ROOT / "config"), "PYTHONPATH": str(ROOT / "src")}
+    server = subprocess.Popen(
+        [sys.executable, "-m", "sentrypi.app", "--scenario", "bulb_exfil", "--password", SEED,
+         "--port", str(port), "--host", "127.0.0.1", "--speed", "600"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    problems: list[str] = []
+    try:
+        wait_healthy(f"{base}/api/v1/health")
+        chrome = find_chrome(args.chrome)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome, headless=True) if chrome else pw.chromium.launch()
+            page = browser.new_page(viewport={"width": 1366, "height": 900})
+            # The first page load probes GET /api/v1/auth/session without a cookie; that
+            # 401 is the expected "not signed in" answer, so only it is tolerated.
+            expected_401 = {f"{base}/api/v1/auth/session"}
+            seen_401: set[str] = set()
+
+            def on_response(r) -> None:
+                if r.status == 401:
+                    seen_401.add(r.url)
+                if r.status >= 500:
+                    problems.append(f"HTTP {r.status}: {r.url}")
+
+            def on_console(m) -> None:
+                if m.type != "error":
+                    return
+                if "status of 401" in m.text and seen_401 <= expected_401:
+                    return
+                problems.append(f"console: {m.text}")
+
+            page.on("console", on_console)
+            page.on("pageerror", lambda e: problems.append(f"page error: {e}"))
+            def on_failed(r) -> None:
+                # Closing the EventSource (sign-out, reload) aborts the stream request.
+                if r.url.endswith("/api/v1/events/stream") and "ERR_ABORTED" in (r.failure or ""):
+                    return
+                problems.append(f"request failed: {r.url} {r.failure}")
+
+            page.on("requestfailed", on_failed)
+            page.on("response", on_response)
+
+            print("==> login screen")
+            page.goto(base + "/")
+            expect(page.locator("#login-view")).to_be_visible()
+            expect(page.locator("#app")).to_be_hidden()
+            page.fill("#login-form input[name=password]", SEED)
+            page.click("#login-form button[type=submit]")
+
+            print("==> forced password change (T-AU-01)")
+            expect(page.locator("#password-view")).to_be_visible(timeout=10_000)
+            page.fill("#password-form input[name=current]", SEED)
+            page.fill("#password-form input[name=new]", NEW)
+            page.click("#password-form button[type=submit]")
+
+            print("==> dashboard and live alerts")
+            expect(page.locator("#app")).to_be_visible(timeout=10_000)
+            expect(page.locator("#alert-feed > *").first).to_be_visible(timeout=60_000)
+
+            print("==> Home (Layman) mode hides rule IDs (T-UI-02)")
+            page.click(".mode-toggle button[data-mode=layman]")
+            page.wait_for_timeout(1500)
+            layman_text = page.locator("#alert-feed").inner_text()
+            if RULE_ID.search(layman_text):
+                problems.append(f"rule ID visible in Layman mode: {RULE_ID.search(layman_text)[0]}")
+
+            print("==> Professional mode shows rule IDs")
+            page.click(".mode-toggle button[data-mode=pro]")
+            page.wait_for_function(
+                "() => /\\bSR-\\d{2}\\b/.test(document.querySelector('#alert-feed').innerText)",
+                timeout=15_000,
+            )
+
+            print("==> traffic map markers are positioned (no CSP-blocked inline style)")
+            page.click(".tab[data-tab=overview]") if page.locator(".tab[data-tab=overview]").count() else None
+            markers = page.locator("#map .marker")
+            if markers.count() and not (markers.first.evaluate("e => e.style.left") or "").endswith("%"):
+                problems.append("traffic map marker has no position")
+
+            if args.screenshot:
+                page.screenshot(path=str(args.screenshot), full_page=False)
+                print(f"==> screenshot: {args.screenshot}")
+
+            print("==> sign-out revokes the session (reload stays signed out)")
+            page.click("#signout")
+            expect(page.locator("#login-view")).to_be_visible(timeout=10_000)
+            page.wait_for_timeout(500)
+            page.reload()
+            expect(page.locator("#login-view")).to_be_visible(timeout=10_000)
+            expect(page.locator("#app")).to_be_hidden()
+            seen_401.discard(f"{base}/api/v1/auth/session")
+
+            browser.close()
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    for problem in problems:
+        print(f"FAIL {problem}")
+    if problems:
+        return 1
+    print("==> dashboard browser smoke test passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,5 @@
-# Runtime dependencies. Lock with: pip-compile pyproject.toml -o requirements.lock
+# Runtime dependencies (mirror of [project.dependencies] in pyproject.toml).
+# Full pinned closure: requirements.lock (regeneration command inside it).
 # Verified installable on CPython 3.14 (Windows x64) and CPython 3.11 (Debian 12 / Pi OS).
 flask>=3.0
 flask-socketio>=5.3
@@ -10,6 +11,7 @@ bcrypt>=4.1
 PyJWT>=2.8
 pyotp>=2.9
 requests>=2.31
+cryptography>=42.0.0
 
 # Optional, enabled per HAL mode / feature flag:
 #   ml      -> scikit-learn, numpy            (Isolation Forest backend)
