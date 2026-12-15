@@ -38,6 +38,10 @@ How each line was checked is given in brackets. Re-run these after any change.
 * **Libraries with no runtime caller:** threat-intel lookups, backup and restore, Nmap scans,
   OTA updates, and the nightly vulnerability-scan scheduler. Each is constructed or tested,
   but nothing calls it at runtime.
+* **Several tool adapters do not work on the tools' real output.** Zeek crashes the tick on
+  default Zeek JSON, DNS security never alerts for LAN clients, and Snort loses titles,
+  severity and event time with Snort's default output and replays its log on restart.
+  Suricata works. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
 * **IDS integrations only read logs.** Snort 3, Suricata and Zeek must be installed and run
   as their own services. SentryPi tails their JSON output (`SENTRYPI_*_ENABLED=1`).
 
@@ -47,7 +51,7 @@ These need the project supervisor. They block the work listed next to them.
 
 | Decision | Options | Blocks |
 |---|---|---|
-| Primary IDS | Snort 3 or Suricata. Both adapters exist and are tested with fixtures | SOC alert pipeline, rule management, dashboards |
+| Primary IDS | Snort 3 or Suricata. Recommendation: Suricata, see the [audit](architecture/TOOL_INTEGRATION_AUDIT.md#primary-ids-recommendation) | SOC alert pipeline, rule management, dashboards |
 | Frontend stack | Keep the vanilla JS dashboard, or port to Next.js as the FYP report specifies | Any large UI work |
 
 ## Plan
