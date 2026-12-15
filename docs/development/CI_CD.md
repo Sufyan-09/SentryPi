@@ -32,7 +32,7 @@ in place with its justification, like the three `# nosec B608` lines.
 |---|---|---|
 | `hygiene` | ubuntu-24.04 | No tracked `.env`, keys, SQLite files, `.audit_keys/` or `data/`, and no private-key headers. No tracked file matches `.gitignore`. **`check_deps.py`**: `pyproject.toml`, `requirements.txt` and `requirements.lock` agree. **`check_docs_links.py`**: Markdown links resolve. `bash -n` and `shellcheck --severity=warning` on `deploy/install.sh`, `scripts/*.sh` and `scripts/lab/*.sh`. `node --check` on the dashboard's `app.js`. **actionlint** (pinned, checksum-verified) over every workflow, and **zizmor** (pinned) auditing the workflows and Dependabot config for security problems at low severity and above. |
 | `ruleset` | ubuntu-24.04 | `nft -c -f deploy/nftables/sentrypi.nft`, as root in a throwaway network namespace (`unshare --net`), plus a negative control proving `nft -c` rejects a broken ruleset. |
-| `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` over the whole repository and `mypy src`: **zero findings required**. `archive/` is excluded. |
+| `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` over the whole repository and `mypy src`: **zero findings required**. |
 | `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. The primary cell (Python 3.11) installs with `-c requirements.lock`, so it tests the exact versions pip-audit and the SBOM vouch for; the other cells take the newest versions `pyproject.toml` allows, to catch upstream breakage early. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
 | `package` | ubuntu-24.04, Python 3.11 | `python -m build`, `twine check --strict` and `check_dist.py`. Then it installs the wheel into a **clean venv**, runs `pip check` and the smoke test: `sentrypi --help`, `python -m sentrypi.settings`, scenario `bulb_exfil`, and booting the server to probe `/api/v1/health`, `/` and an authenticated endpoint. |
 | `e2e` | ubuntu-24.04, Python 3.11 | `scripts/e2e_dashboard_smoke.py` drives the real dashboard in headless Chrome (the runner's own; Playwright pinned). It covers login, the forced password change, live alerts, Layman hiding / Pro showing rule IDs, map markers, and sign-out surviving a reload. Any console error, failed request, 5xx or CSP violation fails the job. A screenshot is uploaded. |
@@ -69,8 +69,8 @@ anything. See `docs/testing/HARDWARE_VALIDATION_PLAN.md`.
 
 ruff (`RUFF_VERSION`) and mypy (`MYPY_VERSION`) are pinned in `ci.yml`, and both must report
 **zero** findings. The earlier "ratchet" tolerated a fixed count, and that count was silently
-exceeded on `main` (132 ruff, 13 mypy) before this was fixed. The ratchet script is kept in
-`archive/ci-superseded/`. `UP042` (`class X(str, Enum)` → `StrEnum`) is ignored in
+exceeded on `main` (132 ruff, 13 mypy) before this was fixed. The ratchet script was
+removed; it remains in git history. `UP042` (`class X(str, Enum)` → `StrEnum`) is ignored in
 `pyproject.toml` on purpose: `StrEnum` changes `str()`/`format()` output, so it is a
 behaviour change, not a lint fix.
 

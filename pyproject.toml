@@ -65,8 +65,6 @@ filterwarnings = ["ignore::DeprecationWarning"]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
-# archive/ holds superseded scratch scripts kept only for history (see archive/README.md).
-extend-exclude = ["archive"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -81,4 +79,4 @@ exclude = ["frontend/", "\\.venv/"]
 [tool.bandit]
 # Bandit runs in CI at medium severity and above (-ll). Low-severity B404/B603/B607
 # findings are the HAL's deliberate, argv-list (never shell) subprocess calls.
-exclude_dirs = ["tests", "archive", ".venv"]
+exclude_dirs = ["tests", ".venv"]

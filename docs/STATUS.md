@@ -1,0 +1,71 @@
+# SentryPi: current status
+
+This is the **one** status document for the repository. Per-feature status lives in the
+feature table in [`../README.md`](../README.md#features-and-their-status); this page adds
+what the table does not say, the open decisions, and the plan. Older status reports,
+roadmaps and session hand-offs are in [`history/`](history/README.md) and are **not**
+current.
+
+Last checked: **2026-12-15**, branch `muneeb_main`, version `0.2.0` (untagged).
+
+## Verified now
+
+How each line was checked is given in brackets. Re-run these after any change.
+
+* **587 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI)
+  [`pytest`].
+* **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
+* **A clean install works**: `cryptography` is declared in `pyproject.toml` and pinned in
+  `requirements.lock` [`pip install -r requirements.lock`, then `pytest`].
+* **CI runs on every push to `main`, `development` and `muneeb_main`** and on every pull
+  request. Every gate is strict: no `|| true`, no `continue-on-error`. The gates are listed in
+  [`development/CI_CD.md`](development/CI_CD.md).
+* **All 8 simulated attack scenarios** produce exactly their expected rules
+  [`bash scripts/run_all_scenarios.sh`].
+* **The headless scenario runner works from a fresh clone.** It used to crash with
+  `unable to open database file` when `./data/` did not exist; it now creates it
+  [`python -m sentrypi.sim.runner bulb_exfil` in an empty directory;
+  `tests/unit/test_runner.py`].
+
+## Gaps the feature table does not spell out
+
+* **Nothing has ever run on a Raspberry Pi.** Every hardware claim is a plan, not a result
+  ([`testing/HARDWARE_VALIDATION_PLAN.md`](testing/HARDWARE_VALIDATION_PLAN.md)).
+* **The `real` HAL has no active discovery.** It has a bridge, nftables via the root helper,
+  a Scapy packet source and Pi health readings. There is no mDNS or SSDP listener: devices
+  are learned only from captured traffic. The `capture` extra installs `zeroconf`, but no code
+  uses it yet.
+* **Libraries with no runtime caller:** threat-intel lookups, backup and restore, Nmap scans,
+  OTA updates, and the nightly vulnerability-scan scheduler. Each is constructed or tested,
+  but nothing calls it at runtime.
+* **IDS integrations only read logs.** Snort 3, Suricata and Zeek must be installed and run
+  as their own services. SentryPi tails their JSON output (`SENTRYPI_*_ENABLED=1`).
+
+## Open decisions
+
+These need the project supervisor. They block the work listed next to them.
+
+| Decision | Options | Blocks |
+|---|---|---|
+| Primary IDS | Snort 3 or Suricata. Both adapters exist and are tested with fixtures | SOC alert pipeline, rule management, dashboards |
+| Frontend stack | Keep the vanilla JS dashboard, or port to Next.js as the FYP report specifies | Any large UI work |
+
+## Plan
+
+1. **CI green.** Done (PR #17).
+2. **Repository structure.** This page, `docs/history/`, removal of `archive/`.
+3. **Tools integration.** Pick the primary IDS, then run it for real alongside SentryPi.
+4. **QA automation.** Lint and the simulated attack scenarios as end-to-end CI checks,
+   and a broader browser test than the current smoke flow.
+5. **SOC features.** Deferred until 1 to 4 are done.
+
+## Where things are
+
+| Path | What it holds |
+|---|---|
+| `src/sentrypi/` | The application: `app.py` (entry point), `context.py` (wires every service and the tick loop), `api/`, `core/`, `hal/` (`mock`, `lab`, `real`), `services/` (one package per capability), `sim/`, `storage/`, `web/static/` (dashboard) |
+| `tests/unit/`, `tests/integration/` | pytest suites |
+| `config/` | Hardware profiles, static rules, MITRE map, Snort examples |
+| `deploy/` | Installer, systemd units, nftables ruleset, root helper |
+| `scripts/` | Scenario runner, docs link check, reference-doc generator, browser smoke test, netns lab |
+| `docs/` | Current documentation ([index](README.md)); `docs/history/` for superseded reports |

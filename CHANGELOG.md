@@ -9,6 +9,19 @@ Every entry can be traced to a commit or pull request in this repository. No rel
 been tagged yet: `0.1.0` was the version string in the metadata of untagged builds from
 `main`, and `0.2.0` is the first version intended to be tagged.
 
+## [Unreleased]
+
+### Fixed
+- `python -m sentrypi.sim.runner <scenario>` no longer crashes with "unable to open database
+  file" in a fresh checkout; it creates `./data/` as the server does.
+
+### Changed
+- **Documentation:** one current status page, `docs/STATUS.md`. Superseded roadmaps,
+  status reports, audits and session hand-offs moved to `docs/history/`, with an index of
+  which claims are out of date.
+- **Repository layout:** `archive/` removed (42 throwaway session scripts and two replaced CI
+  helpers, none referenced anywhere). They remain in git history.
+
 ## [0.2.0] - Unreleased
 
 The first version prepared for tagging. It follows a full repository audit (PRs #9–#13).

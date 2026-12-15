@@ -3,6 +3,7 @@
 | Area | Document |
 |---|---|
 | **Start here** | [`../README.md`](../README.md): what SentryPi is, the feature status table, quick start |
+| **Current status** | [`STATUS.md`](STATUS.md): what is verified now, gaps, open decisions, the plan, and where things are in the repository |
 | Architecture | [`architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md): process model, modules, tick, security boundaries, HAL |
 | | [`architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`](architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md): why each external tool was chosen |
 | Development | [`development/TESTING.md`](development/TESTING.md): running and writing tests, scenario regression |
@@ -17,9 +18,7 @@
 | | [`testing/FYP_EXPERIMENTAL_VALIDATION_MATRIX.md`](testing/FYP_EXPERIMENTAL_VALIDATION_MATRIX.md) |
 | Releases | [`releases/RELEASING.md`](releases/RELEASING.md): versioning, cutting a release, validating, rolling back. See also [`../CHANGELOG.md`](../CHANGELOG.md) |
 | UI design | [`ui/DESIGN_SYSTEM.md`](ui/DESIGN_SYSTEM.md), [`ui/contrast-report.md`](ui/contrast-report.md), [`ui/AUDIT.md`](ui/AUDIT.md) |
-| Reports | [`reports/SENTRYPI_COMPLETE_REPOSITORY_AUDIT_AND_IMPLEMENTATION_REPORT.md`](reports/SENTRYPI_COMPLETE_REPOSITORY_AUDIT_AND_IMPLEMENTATION_REPORT.md): **current, verified state** |
-| | [`reports/SENTRYPI_COMPLETE_PROJECT_REPORT.md`](reports/SENTRYPI_COMPLETE_PROJECT_REPORT.md), FYP reports, [`reports/history/`](reports/history/README.md): earlier reports (some claims superseded) |
-| Planning (historical) | [`planning/`](planning/): roadmap, progress, status, session hand-offs |
+| History | [`history/`](history/README.md): earlier reports, roadmaps and session hand-offs. **Superseded**; the index lists which claims are out of date |
 
 ## Troubleshooting
 
