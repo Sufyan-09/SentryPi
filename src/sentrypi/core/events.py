@@ -64,6 +64,7 @@ class EventBus:
 # Socket.IO / SSE event names — the wire contract the frontend codes against.
 EV_ALERT_NEW = "alert.new"
 EV_ALERT_TRANSLATED = "alert.translated"
+EV_ALERT_UPDATED = "alert.updated"
 EV_METRICS_TICK = "metrics.tick"
 EV_DEVICE_UPDATED = "device.updated"
 EV_SYSTEM = "system.status"

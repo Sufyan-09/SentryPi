@@ -30,6 +30,9 @@ from sentrypi.api.auth import (
     AuthService,
     bearer_token,
 )
+from sentrypi.core.events import EV_ALERT_UPDATED
+from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES, OWNER_ALERT_STATUSES
+from sentrypi.services.geomap import build_map
 from sentrypi.services.remediation.service import (
     ConfirmationRequired,
     InvalidTarget,
@@ -186,6 +189,45 @@ def _filter_for_mode(payload: Any, mode: str, keep: frozenset[str] = frozenset()
 
 
 _DEVICE_KEYS = frozenset({"device_id"})
+
+
+ALERT_NOTE_MAX = 200
+ALERT_MUTE_HOURS_MAX = 24 * 30
+
+
+def _status_filter(value: str) -> tuple[str, ...] | None:
+    """``status`` query value: all (default), open, closed, or one status."""
+    if value in ("", "all"):
+        return None
+    if value == "open":
+        return OPEN_ALERT_STATUSES
+    if value == "closed":
+        return tuple(s for s in ALERT_STATUSES if s not in OPEN_ALERT_STATUSES)
+    if value in ALERT_STATUSES:
+        return (value,)
+    raise ValueError(f"status must be all, open, closed or one of {', '.join(ALERT_STATUSES)}")
+
+
+def _parse_alert_status(body: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(body) - {"status", "note", "mute_hours"}
+    if unknown:
+        raise ValueError(f"unknown field(s): {', '.join(sorted(unknown))}")
+    status = body.get("status")
+    if status not in OWNER_ALERT_STATUSES:
+        raise ValueError(f"status must be one of {', '.join(OWNER_ALERT_STATUSES)}")
+    note = body.get("note")
+    if note is not None:
+        note = _clean_text(note, "note", ALERT_NOTE_MAX) or None
+    mute_hours = body.get("mute_hours", 0)
+    if mute_hours is None:
+        mute_hours = 0
+    if isinstance(mute_hours, bool) or not isinstance(mute_hours, int):
+        raise ValueError("mute_hours must be a whole number of hours")
+    if not 0 <= mute_hours <= ALERT_MUTE_HOURS_MAX:
+        raise ValueError(f"mute_hours must be between 0 and {ALERT_MUTE_HOURS_MAX}")
+    if mute_hours and status != "dismissed":
+        raise ValueError("only a dismissed alert can mute similar alerts")
+    return {"status": status, "note": note, "mute_hours": mute_hours}
 
 
 DEVICE_NAME_MAX = 64
@@ -634,7 +676,15 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         except (TypeError, ValueError) as exc:
             return _bad_request(str(exc))
         severity = request.args.get("severity")
-        payload = [a.to_dict() for a in ctx.alerts.list(limit=limit, severity=severity)]
+        try:
+            statuses = _status_filter(request.args.get("status", "all"))
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        payload = [
+            # can_mute lets Home mode offer a mute without seeing the rule id.
+            {**a.to_dict(), "can_mute": bool(a.rule_id)}
+            for a in ctx.alerts.list(limit=limit, severity=severity, statuses=statuses)
+        ]
         return _ok(_filter_for_mode(payload, g.mode))
 
     @post("/api/v1/alerts/<alert_id>/acknowledge")
@@ -642,9 +692,71 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         if ctx.alerts.get(alert_id) is None:
             return _error("not_found", "No such alert", 404)
         ctx.alerts.acknowledge(
-            alert_id, _as_bool((request.get_json(silent=True) or {}).get("value"), True)
+            alert_id, _as_bool((request.get_json(silent=True) or {}).get("value"), True),
+            actor=g.session.username, ts=ctx.clock.now(),
         )
+        _publish_alert(alert_id)
         return _ok({"ok": True})
+
+    @post("/api/v1/alerts/<alert_id>/status")
+    def alert_status(alert_id: str):
+        """Acknowledge, resolve, dismiss or reopen an alert; optionally mute its kind."""
+        alert = ctx.alerts.get(alert_id)
+        if alert is None:
+            return _error("not_found", "No such alert", 404)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return _bad_request("Send a JSON object")
+        try:
+            change = _parse_alert_status(body)
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        now = ctx.clock.now()
+        actor = g.session.username
+        mute = None
+        if change["mute_hours"]:
+            if not alert.rule_id:
+                return _bad_request("This alert has no rule to mute")
+            mute = ctx.alert_mutes.add(
+                source=alert.source, rule_id=alert.rule_id, device_id=alert.device_id,
+                created_ts=now, expires_ts=now + change["mute_hours"] * 3600,
+                created_by=actor, reason=change["note"] or "", from_alert_id=alert_id,
+                title=alert.title, device_name=alert.device_name,
+            )
+        detail = f"muted for {change['mute_hours']} h" if mute else ""
+        ctx.alerts.set_status(
+            alert_id, change["status"], actor=actor, note=change["note"], ts=now, detail=detail
+        )
+        updated = _publish_alert(alert_id)
+        return _ok(
+            {
+                "ok": True,
+                "alert": _filter_for_mode(updated.to_dict() if updated else {}, g.mode),
+                "mute": _filter_for_mode(mute, g.mode, _DEVICE_KEYS) if mute else None,
+            }
+        )
+
+    @get("/api/v1/alerts/<alert_id>/history")
+    def alert_history(alert_id: str):
+        if ctx.alerts.get(alert_id) is None:
+            return _error("not_found", "No such alert", 404)
+        return _ok(ctx.alerts.history(alert_id))
+
+    @get("/api/v1/alerts/mutes")
+    def alert_mutes():
+        return _ok(_filter_for_mode(ctx.alert_mutes.active(ctx.clock.now()), g.mode, _DEVICE_KEYS))
+
+    @_route("/api/v1/alerts/mutes/<mute_id>", "DELETE")
+    def lift_alert_mute(mute_id: str):
+        if not ctx.alert_mutes.lift(mute_id, actor=g.session.username, ts=ctx.clock.now()):
+            return _error("not_found", "No such active mute", 404)
+        return _ok({"ok": True})
+
+    def _publish_alert(alert_id: str):
+        updated = ctx.alerts.get(alert_id)
+        if updated is not None:
+            ctx.bus.publish(EV_ALERT_UPDATED, updated.to_dict())
+        return updated
 
     @get("/api/v1/alerts/summary")
     def alert_summary():
@@ -842,6 +954,16 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 }
             )
         return _ok({"reports": reports, "cve": ctx.scanner.cve.stats()})
+
+    @get("/api/v1/map")
+    def network_map():
+        """Outbound destinations by country, from local GeoIP data only (12.1/12.2)."""
+        names = {d.device_id: d.display_name for d in ctx.devices.list(limit=5000)}
+        payload = build_map(
+            ctx.destinations.snapshot(), ctx.geoip.country_local, mode=g.mode,
+            source=ctx.geoip.local_source(), device_names=names,
+        )
+        return _ok(payload)
 
     @get("/api/v1/geoip/<ip>")
     def geoip(ip: str):

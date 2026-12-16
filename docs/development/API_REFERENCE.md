@@ -24,8 +24,12 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 
 | Method | Path | Auth | Rate limit | Description |
 |---|---|---|---|---|
-| `GET` | `/alerts` | session | default | Recent alerts (`limit`, `severity` query parameters) |
+| `GET` | `/alerts` | session | default | Recent alerts (`limit`, `severity`, and `status`: all (default), open, closed, or one status) |
 | `POST` | `/alerts/<alert_id>/acknowledge` | session | default | Acknowledge (or un-acknowledge) an alert |
+| `GET` | `/alerts/<alert_id>/history` | session | default | Who changed an alert's status, when, and why |
+| `POST` | `/alerts/<alert_id>/status` | session | default | Acknowledge, resolve, dismiss or reopen an alert; optionally mute its kind |
+| `GET` | `/alerts/mutes` | session | default | Active alert mutes |
+| `DELETE` | `/alerts/mutes/<mute_id>` | session | default | Lift a mute early (recorded) |
 | `GET` | `/alerts/summary` | session | default | Alert counts by severity for 24 h and 7 days |
 | `POST` | `/auth/change-password` | session | default | Rotate the password; revokes all other sessions |
 | `GET` | `/auth/csrf` | session | default | Return a CSRF token for cookie-authenticated state-changing requests |
@@ -52,8 +56,9 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/events/stream` | session | exempt | Server-Sent Events. The browser reconnects automatically on drop |
 | `GET` | `/feeds` | session | default | Threat-feed (blocklist) status |
 | `POST` | `/feeds/refresh` | session | default | Refresh due blocklists now (ignores the hourly retry back-off) and load them into the rules engine. With `SENTRYPI_FEEDS_AUTO_REFRESH` (default on in prod) this also happens daily on its own |
-| `GET` | `/geoip/<ip>` | session | default | Local (offline) GeoIP lookup |
+| `GET` | `/geoip/<ip>` | session | default | Country of one address from the local GeoLite2 file only (never looked up online) |
 | `GET` | `/health` | public | default | Liveness and whether the seeded password still must be changed |
+| `GET` | `/map` | session | default | Outbound destinations by country, from local GeoIP data only (12.1/12.2) |
 | `GET` | `/mitre` | session | default | MITRE ATT&CK coverage of the loaded rules |
 | `POST` | `/onboarding/complete` | session | default | Finish onboarding and choose the default mode |
 | `POST` | `/onboarding/consent` | session | default | Record network-ownership consent; monitoring never starts without it (T-OB-01) |
@@ -73,4 +78,4 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/snort/status` | session | default | Snort adapter status |
 | `GET` | `/status` | session | default | Appliance status: HAL, bridge, counts, health, feeds, audit, IDS adapters |
 
-48 endpoints.
+53 endpoints.

@@ -42,9 +42,11 @@ from sentrypi.services.alerts.pipeline import AlertPipeline
 from sentrypi.services.anomaly.service import AnomalyService
 from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
+from sentrypi.services.capture.destinations import DestinationTracker
 from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, OuiDb
 from sentrypi.services.dns_security.adapter import DnsSecurityAdapter
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
+from sentrypi.services.geomap import simulated_country
 from sentrypi.services.health.monitor import HealthMonitor
 from sentrypi.services.jobs import BackgroundJob
 from sentrypi.services.llm.worker import LlmWorker, build_backend
@@ -61,6 +63,7 @@ from sentrypi.settings import Settings
 from sentrypi.storage.cache import build_cache
 from sentrypi.storage.db import Database
 from sentrypi.storage.repos import (
+    AlertMuteRepo,
     AlertRepo,
     CveRepo,
     DeviceRepo,
@@ -135,6 +138,7 @@ class Application:
         self.devices = DeviceRepo(self.db)
         self.metrics = MetricRepo(self.db)
         self.alerts = AlertRepo(self.db)
+        self.alert_mutes = AlertMuteRepo(self.db)
         self.pending = PendingActionRepo(self.db)
         self.audit = RemediationRepo(self.db)
         self.sessions = SessionRepo(self.db)
@@ -217,6 +221,7 @@ class Application:
             anomaly=self.anomaly,
             translator=self.llm,
             notifier=self.notifier,
+            mutes=self.alert_mutes,
         )
 
         # --- optional Snort IDS -----------------------------------------
@@ -255,6 +260,10 @@ class Application:
         self.geoip = GeoIpResolver(
             mmdb_path=settings.data_dir / "GeoLite2-Country.mmdb", cache=self.cache
         )
+        if self.hal.mode == "mock" and self.geoip.reader is None:
+            # Simulated traffic goes to simulated places; the map labels it as such.
+            self.geoip.simulated_country = simulated_country
+        self.destinations = DestinationTracker()
         self.health = HealthMonitor(
             self.hal.health, disk_warn_pct=settings.disk_warn_pct, disk_prune_pct=settings.disk_prune_pct
         )
@@ -440,6 +449,7 @@ class Application:
                     )
             device_id = self._device_id_for_mac(meta.src_mac) or self._device_id_for_mac(meta.dst_mac)
             observations.extend(self.aggregator.ingest(meta, device_id=device_id, now=meta.ts))
+            self.destinations.observe(meta, device_id)
 
         # 2. policy events become observations too. The 24/48/72 h state machine is
         # measured in hours: running it on every one-second tick meant a full
@@ -503,6 +513,7 @@ class Application:
 
         if now - self._last_retention > 3600:
             self._last_retention = now
+            self.destinations.prune(now)
             self.retention.run(now, disk_used_pct=self.health.reading_disk())
 
         if now - self._last_train > 900:

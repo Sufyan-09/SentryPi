@@ -127,7 +127,8 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
         inbox: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=MAX_QUEUE)
         unsubscribe = [
             ctx.bus.subscribe(event, _make_sink(inbox, event))
-            for event in ("alert.new", "alert.translated", "device.updated", "metrics.tick",
+            for event in ("alert.new", "alert.translated", "alert.updated", "device.updated",
+                          "metrics.tick",
                           "system.status", "bridge.active", "bridge.rolled_back", "remediation.updated")
         ]
 
@@ -204,6 +205,7 @@ def _client_alive() -> bool:
 SOCKET_EVENTS = (
     "alert.new",
     "alert.translated",
+    "alert.updated",
     "device.updated",
     "metrics.tick",
     "system.status",

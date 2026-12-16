@@ -49,6 +49,7 @@ class AlertPipeline:
         anomaly: Any = None,
         translator: Any = None,
         notifier: Any = None,
+        mutes: Any = None,
     ) -> None:
         self.alerts = alerts
         self.devices = devices
@@ -57,7 +58,10 @@ class AlertPipeline:
         self.anomaly = anomaly
         self.translator = translator
         self.notifier = notifier
-        self.stats: dict[str, int] = {"received": 0, "stored": 0, "deduplicated": 0, "notified": 0}
+        self.mutes = mutes
+        self.stats: dict[str, int] = {
+            "received": 0, "stored": 0, "deduplicated": 0, "notified": 0, "suppressed": 0,
+        }
 
     # ------------------------------------------------------------------
     def submit(self, detection: Detection, *, now: float, cooldown_s: int = 900) -> Alert | None:
@@ -81,18 +85,38 @@ class AlertPipeline:
                 # system alerts are resolved by category.
                 alert.mitre = self._resolve_mitre(alert)
 
+        # 2b. owner mutes (blueprint 8.3): a muted alert is still stored as evidence,
+        # but arrives closed and nobody's phone buzzes for it.
+        mute = None
+        if self.mutes is not None:
+            mute = self.mutes.match(
+                source=alert.source, rule_id=alert.rule_id, device_id=alert.device_id, now=now
+            )
+        if mute is not None:
+            alert.status = "suppressed"
+            alert.acknowledged = True
+            alert.status_ts = now
+            alert.status_by = mute["created_by"]
+            alert.status_note = "muted by the owner"
+
         # 3. persistence
         stored = self.alerts.insert(alert, cooldown_s=cooldown_s)
         if not stored:
             self.stats["deduplicated"] += 1
             return None
         self.stats["stored"] += 1
+        if mute is not None:
+            self.stats["suppressed"] += 1
+            self.alerts.add_history(
+                alert.alert_id, action="suppressed", actor="mute", ts=now,
+                detail=f"matched mute {mute['mute_id']} set by {mute['created_by']}",
+            )
 
         # 4. fan-out
         self.bus.publish(EV_ALERT_NEW, alert.to_dict())
         if alert.translation_status == "pending" and self.translator is not None:
             self.translator.enqueue(alert)
-        if self.notifier is not None and alert.severity >= NOTIFY_THRESHOLD:
+        if self.notifier is not None and mute is None and alert.severity >= NOTIFY_THRESHOLD:
             try:
                 sent = self.notifier.send_alert(alert)
                 if sent:
