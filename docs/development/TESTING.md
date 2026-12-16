@@ -45,6 +45,10 @@ rules, to make a run pass.** Find out why the engine's behaviour changed.
 * **Markers:** `lab` needs root and network namespaces; `pi` needs Raspberry Pi hardware.
   Both are deselected by default, and **no test carries them yet**. Hardware validation is
   a manual plan: [`../testing/HARDWARE_VALIDATION_PLAN.md`](../testing/HARDWARE_VALIDATION_PLAN.md).
+* **`snort`** marks `tests/integration/test_snort_real.py`, which runs the real Snort 3 binary
+  on a generated pcap with `config/snort/sentrypi.lua` and the SentryPi rules. Deselected
+  by default because CI has no Snort. Run it after `deploy/snort/build-snort3.sh` with
+  `pytest -m snort`.
 * **The dashboard** is checked by:
   * the static-asset and auth-contract tests;
   * `node --check app.js`;

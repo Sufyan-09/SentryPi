@@ -12,8 +12,9 @@ Last checked: **2026-12-15**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **587 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI)
-  [`pytest`].
+* **610 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. Two
+  more, marked `snort`, run the real Snort 3 binary and are deselected by default
+  [`pytest -m snort`, after `deploy/snort/build-snort3.sh`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
 * **A clean install works**: `cryptography` is declared in `pyproject.toml` and pinned in
   `requirements.lock` [`pip install -r requirements.lock`, then `pytest`].
@@ -38,8 +39,16 @@ How each line was checked is given in brackets. Re-run these after any change.
 * **Libraries with no runtime caller:** threat-intel lookups, backup and restore, Nmap scans,
   OTA updates, and the nightly vulnerability-scan scheduler. Each is constructed or tested,
   but nothing calls it at runtime.
+* **Tool adapters were checked against real tool output** in PR #21 and fixed where they
+  failed (Snort 3, Zeek, Pi-hole/AdGuard, Suricata). Snort 3 is tested against the real
+  Snort binary (`tests/integration/test_snort_real.py`, skipped where Snort is not
+  installed), but not yet on a Pi or live traffic. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
 * **IDS integrations only read logs.** Snort 3, Suricata and Zeek must be installed and run
   as their own services. SentryPi tails their JSON output (`SENTRYPI_*_ENABLED=1`).
+* **Alerts written while SentryPi is stopped are never ingested.** On start, every log
+  follower (Snort, Suricata, Zeek, Pi-hole) begins at the end of the file so a restart does
+  not re-notify old alerts. Lines written in the moment before a log is rotated can also be
+  missed. Persisting each follower's position would close both gaps.
 
 ## Open decisions
 
@@ -47,16 +56,18 @@ These need the project supervisor. They block the work listed next to them.
 
 | Decision | Options | Blocks |
 |---|---|---|
-| Primary IDS | Snort 3 or Suricata. Both adapters exist and are tested with fixtures | SOC alert pipeline, rule management, dashboards |
+| Primary IDS | **Decided 2026-12-15: Snort 3.** Suricata stays optional. See the [audit](architecture/TOOL_INTEGRATION_AUDIT.md#primary-ids-decision) | SOC alert pipeline, rule management, dashboards |
 | Frontend stack | Keep the vanilla JS dashboard, or port to Next.js as the FYP report specifies | Any large UI work |
 
 ## Plan
 
 1. **CI green.** Done (PR #17).
-2. **Repository structure.** This page, `docs/history/`, removal of `archive/`.
-3. **Tools integration.** Pick the primary IDS, then run it for real alongside SentryPi.
-4. **QA automation.** Lint and the simulated attack scenarios as end-to-end CI checks,
-   and a broader browser test than the current smoke flow.
+2. **Repository structure.** Done (PR #19): this page, `docs/history/`, removal of `archive/`.
+3. **Tools integration.** In progress (PR #21): Snort 3 chosen and set up, adapters fixed
+   against real tool output. Still to do: run Snort 3 on the Pi alongside SentryPi.
+4. **QA automation.** CI already runs ruff, mypy, the 8 scenarios and a browser smoke test.
+   Still to add: the real-Snort tests in CI (Snort built and cached), and a broader browser
+   test than the current smoke flow.
 5. **SOC features.** Deferred until 1 to 4 are done.
 
 ## Where things are

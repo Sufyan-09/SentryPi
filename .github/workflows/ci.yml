@@ -39,7 +39,9 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUNBUFFERED: "1"
   PYTHONIOENCODING: utf-8
-  PRIMARY_PYTHON: "3.11"        # Raspberry Pi OS (Debian 12) ships 3.11
+  # Oldest supported Python: Raspberry Pi OS Legacy (Debian 12) ships 3.11. Current
+  # Raspberry Pi OS (Debian 13) ships 3.13, which the test matrix also covers.
+  PRIMARY_PYTHON: "3.11"
   # Tool versions are pinned so a gate cannot change with an upstream release.
   RUFF_VERSION: "0.17.7"
   MYPY_VERSION: "2.4.1"
@@ -102,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           shellcheck --version | head -2
-          files=(deploy/install.sh scripts/*.sh scripts/lab/*.sh)
+          files=(deploy/install.sh deploy/snort/*.sh scripts/*.sh scripts/lab/*.sh)
           for f in "${files[@]}"; do bash -n "$f"; done
           shellcheck --severity=warning "${files[@]}"
 
@@ -261,18 +263,18 @@ jobs:
           PYTHON: python
         run: bash scripts/run_all_scenarios.sh
 
-      - name: Hardware-gated tests not run on hosted runners
+      - name: Hardware- and tool-gated tests not run on hosted runners
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.primary }}
         run: |
           set +e
-          out="$(python -m pytest --collect-only -q -o addopts="" -m "lab or pi" 2>&1)"
+          out="$(python -m pytest --collect-only -q -o addopts="" -m "lab or pi or snort" 2>&1)"
           code=$?
           set -e
           echo "$out" | tail -3
-          # 5 = no tests collected, which is the expected state today.
+          # 5 = no tests collected.
           if [ "$code" -ne 0 ] && [ "$code" -ne 5 ]; then exit "$code"; fi
           n="$(echo "$out" | grep -cE '::' || true)"
-          echo "- Tests marked \`lab\`/\`pi\` (deselected here, need netns root or a Pi): **$n**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tests marked \`lab\`/\`pi\`/\`snort\` (deselected here, need netns root, a Pi or Snort 3): **$n**" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test reports
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

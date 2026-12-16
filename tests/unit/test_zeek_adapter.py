@@ -6,6 +6,7 @@ No Ze binary required — uses fixture data.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -26,7 +27,7 @@ class FakeSettings:
     def __init__(self, tmp_path, enabled=True):
         self.zeek_enabled = enabled
         self.zeek_log_dir = str(tmp_path / "zeek" / "logs" / "current")
-        self.zeek_log_files = ["conn.log", "dns.log", "http.log", "ssl.log", "files.log"]
+        self.zeek_log_files = ["notice.log", "conn.log"]
         self.zeek_poll_interval_s = 5.0
 
 
@@ -71,69 +72,144 @@ def test_adapter_disabled_when_log_dir_missing(settings, tmp_path):
     assert adapter.start() is False
 
 
-# --------------------------------------------------------------------------- log reading
+# --------------------------------------------------------------------------- real Zeek output
+# Records below use the field names and timestamp format Zeek's JSON writer produces
+# by default (``@load policy/tuning/json-logs.zeek``): dotted ``id.*`` keys and epoch
+# seconds as JSON numbers.
+
+CONN_RECORD = {
+    "ts": 1765828801.123456, "uid": "CHhAvVGS1DHFjwGM9", "id.orig_h": "192.168.1.50",
+    "id.orig_p": 51234, "id.resp_h": "93.184.216.34", "id.resp_p": 443, "proto": "tcp",
+    "service": "ssl", "duration": 1.5, "orig_bytes": 1000, "resp_bytes": 2000,
+    "conn_state": "SF", "missed_bytes": 0, "history": "ShADadFf",
+}
+
+NOTICE_RECORD = {
+    "ts": 1765828802.5, "note": "Scan::Port_Scan",
+    "msg": "192.168.1.66 scanned at least 15 unique ports of host 192.168.1.10 in 0m2s",
+    "sub": "local", "src": "192.168.1.66", "dst": "192.168.1.10",
+    "actions": ["Notice::ACTION_LOG"], "suppress_for": 3600.0,
+}
+
+CERT_NOTICE = {
+    "ts": 1765828803.0, "uid": "C4J4Th3PJpwUYZZ6gc", "id.orig_h": "192.168.1.50",
+    "id.orig_p": 51000, "id.resp_h": "203.0.113.9", "id.resp_p": 443, "proto": "tcp",
+    "note": "SSL::Invalid_Server_Cert",
+    "msg": "SSL certificate validation failed with (self signed certificate)",
+    "sub": "CN=evil.example", "src": "192.168.1.50", "dst": "203.0.113.9", "p": 443,
+}
 
 
-def test_read_conn_log(tmp_path):
-    settings = FakeSettings(tmp_path, enabled=True)
-    adapter = ZeekAdapter(settings)
-    log_path = Path(settings.zeek_log_dir) / "conn.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(
-        '{"ts":"2024-01-15T10:30:45.123456Z","uid":"abc123","src_ip":"1.1.1.1","dst_ip":"8.8.8.8","orig_p":12345,"resp_p":443,"proto":"tcp","service":"http","duration":1.5,"orig_bytes":1000,"resp_bytes":2000,"orig_pkts":10,"resp_pkts":8}\n'
-        '{"ts":"2024-01-15T10:30:46.123456Z","uid":"def456","src_ip":"1.0.0.1","dst_ip":"8.8.4.4","orig_p":54321,"resp_p":22,"proto":"tcp","service":"ssh","duration":0.5,"orig_bytes":500,"resp_bytes":300,"orig_pkts":5,"resp_pkts":4}\n'
-    )
-    detections = adapter._read_log_file("conn.log")
-    assert len(detections) == 2
-    assert detections[0].alert.evidence["src_ip"] == "1.1.1.1"
-    assert detections[1].alert.evidence["src_ip"] == "1.0.0.1"
+def _write(settings, name, records, mode="w"):
+    path = Path(settings.zeek_log_dir) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open(mode, encoding="utf-8") as fh:
+        for record in records:
+            fh.write((record if isinstance(record, str) else json.dumps(record)) + "\n")
 
 
-def test_read_log_skips_malformed(tmp_path):
-    settings = FakeSettings(tmp_path, enabled=True)
-    adapter = ZeekAdapter(settings)
-    log_path = Path(settings.zeek_log_dir) / "conn.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(
-        '{"ts":"2024-01-15T10:30:45.123456Z","uid":"abc123","src_ip":"1.1.1.1","dst_ip":"8.8.8.8","proto":"tcp"}\n'
-        "not json\n"
-        '{"ts":"2024-01-15T10:30:46.123456Z","uid":"def456","src_ip":"1.0.0.1","dst_ip":"8.8.4.4","proto":"udp"}\n'
-    )
-    detections = adapter._read_log_file("conn.log")
-    assert len(detections) == 2
+def test_conn_records_never_become_alerts(settings):
+    """Regression: every connection used to become a MEDIUM alert (or crash the tick)."""
+    _write(settings, "conn.log", [])
+    _write(settings, "notice.log", [])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    assert adapter.start() is True
+    _write(settings, "conn.log", [dict(CONN_RECORD, uid=f"C{i}") for i in range(50)], mode="a")
+    assert adapter.poll(now=1.0) == 0
+    assert pipeline.submitted == []
+    assert adapter.status().skipped == 50
+    assert adapter.status().errors == 0
 
 
-# --------------------------------------------------------------------------- normalization
+def test_notice_becomes_alert_with_real_fields(settings):
+    _write(settings, "notice.log", [])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write(settings, "notice.log", [NOTICE_RECORD, CERT_NOTICE], mode="a")
+    assert adapter.poll(now=1.0) == 2
+    scan, cert = (d.alert for d in pipeline.submitted)
+    assert scan.title == "Zeek notice: Scan::Port_Scan"
+    assert scan.ts == pytest.approx(1765828802.5)
+    assert scan.evidence["src_ip"] == "192.168.1.66"
+    assert scan.evidence["dst_ip"] == "192.168.1.10"
+    assert scan.severity == Severity.MEDIUM
+    assert cert.evidence["src_ip"] == "192.168.1.50"
+    assert cert.evidence["dst_ip"] == "203.0.113.9"
+    assert cert.evidence["dst_port"] == 443
+    assert cert.description.endswith("(CN=evil.example)")
+    assert pipeline.submitted[1].dedup_key == "zeek|SSL::Invalid_Server_Cert|192.168.1.50|203.0.113.9"
 
 
-def test_normalize_conn_alert(settings):
+def test_iso_and_nested_id_records_are_accepted(settings):
     adapter = ZeekAdapter(settings)
     raw = {
-        "ts": "2024-01-15T10:30:45.123456Z",
-        "uid": "abc123",
-        "src_ip": "1.1.1.1",
-        "src_port": 12345,
-        "dst_ip": "8.8.8.8",
-        "dst_port": 80,
-        "proto": "tcp",
-        "service": "http",
-        "duration": 1.5,
-        "orig_bytes": 1000,
-        "resp_bytes": 2000,
-        "orig_pkts": 10,
-        "resp_pkts": 8,
+        "ts": "2026-12-15T20:00:02.500000Z", "note": "Scan::Address_Scan", "msg": "m",
+        "id": {"orig_h": "192.168.1.66", "orig_p": 1, "resp_h": "192.168.1.10", "resp_p": 22},
     }
-    detection = adapter._normalize(raw, "conn.log")
+    detection = adapter._normalize(raw, "notice.log")
     assert detection is not None
-    assert detection.alert.source == "zeek"
-    assert detection.alert.severity == Severity.MEDIUM
-    assert detection.alert.rule_id is None
-    assert detection.alert.device_id is None
-    assert detection.alert.evidence["sensor"] == "zeek"
-    assert detection.alert.evidence["log_file"] == "conn.log"
-    assert detection.alert.evidence["proto"] == "tcp"
-    assert detection.alert.evidence.get("src_ip") == "1.1.1.1"
-    assert detection.alert.evidence.get("dst_ip") == "8.8.8.8"
+    assert detection.alert.evidence["src_ip"] == "192.168.1.66"
+    assert detection.alert.evidence["dst_port"] == 22
+    assert "ts_source" not in detection.alert.evidence
+
+
+def test_does_not_replay_existing_notices_on_start(settings):
+    _write(settings, "notice.log", [NOTICE_RECORD])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    assert adapter.poll(now=1.0) == 0
+
+
+def test_line_read_while_zeek_is_writing_it_is_not_lost(settings):
+    """Regression: a half-written line was consumed as malformed and the notice lost."""
+    _write(settings, "notice.log", [])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    path = Path(settings.zeek_log_dir) / "notice.log"
+    line = json.dumps(NOTICE_RECORD) + "\n"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line[:40])
+    assert adapter.poll(now=1.0) == 0
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line[40:])
+    assert adapter.poll(now=2.0) == 1
+    assert adapter.status().malformed_lines == 0
+
+
+def test_rotation_is_detected_even_when_the_new_file_is_larger(settings):
+    """Regression: rotation was detected only when the new file was smaller."""
+    _write(settings, "notice.log", [])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write(settings, "notice.log", [NOTICE_RECORD], mode="a")
+    assert adapter.poll(now=1.0) == 1
+    path = Path(settings.zeek_log_dir) / "notice.log"
+    path.rename(path.with_name("notice.2026-12-15-20-00-00.log"))
+    notices = [dict(NOTICE_RECORD, note=f"Test::N{i}") for i in range(6)]
+    _write(settings, "notice.log", notices)
+    assert adapter.poll(now=2.0) == 6
+
+
+def test_bad_record_is_counted_not_raised(settings, monkeypatch):
+    _write(settings, "notice.log", [])
+    pipeline = FakePipeline()
+    adapter = ZeekAdapter(settings, pipeline=pipeline)
+    adapter.start()
+
+    def boom(*_args):
+        raise RuntimeError("bad record")
+
+    monkeypatch.setattr(adapter, "_endpoints", boom)
+    _write(settings, "notice.log", [NOTICE_RECORD, "not json"], mode="a")
+    assert adapter.poll(now=1.0) == 0
+    assert adapter.status().errors == 1
+    assert adapter.status().malformed_lines == 1
+    assert "bad record" in (adapter.status().last_error or "")
 
 
 def test_unparsable_timestamp_falls_back_to_ingest_time(settings):
@@ -141,10 +217,8 @@ def test_unparsable_timestamp_falls_back_to_ingest_time(settings):
     import time
 
     adapter = ZeekAdapter(settings)
-    raw = {"ts": "not-a-time", "uid": "u1", "src_ip": "1.1.1.1", "dst_ip": "8.8.8.8",
-           "proto": "tcp", "service": "http", "orig_bytes": 10}
     before = time.time()
-    detection = adapter._normalize(raw, "conn.log")
+    detection = adapter._normalize(dict(NOTICE_RECORD, ts="not-a-time"), "notice.log")
     assert detection is not None
     assert isinstance(detection.alert.ts, float) and detection.alert.ts >= before
     assert detection.alert.evidence["ts_source"] == "ingest_time"
@@ -152,22 +226,8 @@ def test_unparsable_timestamp_falls_back_to_ingest_time(settings):
 
 def test_normalize_returns_none_for_empty(settings):
     adapter = ZeekAdapter(settings)
-    assert adapter._normalize({}, "conn.log") is None
-
-
-def test_normalize_returns_none_for_private_ip(settings):
-    adapter = ZeekAdapter(settings)
-    raw = {
-        "ts": "2024-01-15T10:30:45.123456Z",
-        "uid": "abc123",
-        "orig_h": "192.168.1.50",
-        "orig_p": 12345,
-        "resp_h": "192.168.1.1",
-        "resp_p": 53,
-        "proto": "udp",
-    }
-    detection = adapter._normalize(raw, "dns.log")
-    assert detection is None
+    assert adapter._normalize({}, "notice.log") is None
+    assert adapter._normalize(CONN_RECORD, "conn.log") is None
 
 
 # --------------------------------------------------------------------------- status

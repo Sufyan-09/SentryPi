@@ -16,20 +16,32 @@ enabled and its alert log is present. SentryPi functions normally without Snort.
 Snort alerts are detection-only: they flow through the existing
 REQUEST → CONFIRM → EXECUTE → AUDIT remediation workflow. SentryPi never
 performs automatic blocking based on a Snort alert.
+
+Snort 3's default ``alert_json`` fields (``timestamp pkt_num proto pkt_gen pkt_len
+dir src_ap dst_ap rule action``) carry no message, priority or classification, and
+a timestamp without a year in Snort's local time. ``config/snort/sentrypi.lua``
+therefore selects the fields this adapter needs, including ``seconds`` (epoch time).
+The adapter still accepts the default fields and Snort's two timestamp layouts
+(``MM/DD-HH:MM:SS.uuuuuu`` and, with ``output.show_year``, ``YY/MM/DD-...``).
+
+History: the first version expected ``MM-DD-...`` timestamps (so every alert got the
+ingest time), re-read the whole log from the top on every start (so a restart
+re-alerted everything), and stayed disabled unless the Snort binary existed on the
+SentryPi host, although SentryPi only reads the log.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
+from sentrypi.services.capture.aggregator import JsonLineTailer
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +88,9 @@ class SnortStatus:
     submitted: int = 0
     skipped: int = 0
     errors: int = 0
+    malformed_lines: int = 0
+    alert_log_present: bool = False
+    last_alert_ts: float | None = None
     last_error: str | None = None
 
 
@@ -107,79 +122,51 @@ class SnortAdapter:
         self.pipeline = pipeline
         self.devices = devices
         self._running = False
-        self._log_position = 0
-        self._log_inode: int | None = None
+        self._tailer: JsonLineTailer | None = None
         self.stats = SnortStatus()
 
     # ------------------------------------------------------------------ lifecycle
     @property
     def enabled(self) -> bool:
-        """True when Snort ingestion is configured and the binary exists."""
-        return bool(
-            getattr(self.settings, "snort_enabled", False)
-            and Path(getattr(self.settings, "snort_binary", "snort")).exists()
-        )
+        """True when Snort ingestion is switched on (``SENTRYPI_SNORT_ENABLED=1``).
 
-    def build_argv(self) -> list[str]:
-        """Build the Snort command-line argument list (documentation only).
-
-        SentryPi does not launch Snort; this is the argv an operator would use
-        in the systemd unit (``deploy/systemd/snort.service.example``).
+        Snort may run in its own namespace or container, so its binary need not be
+        visible from SentryPi; only the alert log matters.
         """
-        argv: list[str] = [
-            self.settings.snort_binary,
-            "-c",
-            self.settings.snort_config,
-            "-A",
-            "alert_json",
-        ]
-        if self.settings.snort_interface:
-            argv.extend(["-i", self.settings.snort_interface])
-        if self.settings.snort_daq:
-            argv.extend(["--daq", self.settings.snort_daq])
-        if self.settings.snort_daq_dir:
-            argv.extend(["--daq-dir", self.settings.snort_daq_dir])
-        argv.extend(["-l", str(Path(self.settings.snort_alert_log).parent)])
-        return argv
+        return bool(getattr(self.settings, "snort_enabled", False))
+
+    @property
+    def alert_log(self) -> Path:
+        return Path(getattr(self.settings, "snort_alert_log", "/var/log/snort/alert_json.txt"))
 
     def start(self) -> bool:
-        """Mark the adapter as ready to ingest.
+        """Begin following Snort's ``alert_json`` file. Does not launch Snort.
 
-        Does not launch Snort (Snort is operator-managed). Validates that the
-        alert log directory exists so polling can read it.
+        Reading starts at the current end of the file, so a restart does not replay
+        (and re-notify about) alerts that were already ingested. A missing file is
+        not an error: Snort may start after SentryPi, and the file is picked up when
+        it appears.
         """
         if not self.enabled:
-            log.info(
-                "Snort adapter disabled (snort_enabled=False or binary missing at %s)",
-                getattr(self.settings, "snort_binary", "snort"),
-            )
+            log.info("Snort ingestion disabled (SENTRYPI_SNORT_ENABLED is off)")
             return False
         if self._running:
             return True
-
-        alert_log = Path(self.settings.snort_alert_log)
-        try:
-            alert_log.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            log.warning("cannot create Snort alert log directory: %s", exc)
-            self.stats.last_error = str(exc)
-            return False
-
+        self._tailer = JsonLineTailer(self.alert_log, from_start=False)
         self._running = True
-        self._log_position = 0
-        self._log_inode = None
         self.stats.enabled = True
         self.stats.running = True
-        self.stats.binary = self.settings.snort_binary
-        self.stats.config = self.settings.snort_config
-        self.stats.interface = self.settings.snort_interface
-        self.stats.alert_log = self.settings.snort_alert_log
-        log.info("Snort adapter ready (alert log=%s)", self.settings.snort_alert_log)
+        self.stats.alert_log = str(self.alert_log)
+        if self.alert_log.exists():
+            log.info("Snort ingestion following %s", self.alert_log)
+        else:
+            log.warning("Snort enabled but %s does not exist yet; waiting for it", self.alert_log)
         return True
 
     def stop(self) -> None:
         """Stop ingesting. Does not stop an externally-managed Snort process."""
         self._running = False
+        self._tailer = None
         self.stats.running = False
         self.stats.pid = None
         log.info("Snort adapter stopped ingesting")
@@ -217,6 +204,7 @@ class SnortAdapter:
                     continue
                 if stored is not None:
                     self.stats.submitted += 1
+                    self.stats.last_alert_ts = detection.alert.ts
                     submitted += 1
                 else:
                     self.stats.skipped += 1  # deduplicated
@@ -231,53 +219,23 @@ class SnortAdapter:
         self.stats.binary = self.settings.snort_binary
         self.stats.config = self.settings.snort_config
         self.stats.interface = self.settings.snort_interface
-        self.stats.alert_log = self.settings.snort_alert_log
+        self.stats.alert_log = str(self.alert_log)
+        self.stats.alert_log_present = self.alert_log.exists()
+        self.stats.malformed_lines = self._tailer.malformed if self._tailer else 0
         return self.stats
 
     # ------------------------------------------------------------------ alert reading
     def _read_alerts(self) -> list[dict[str, Any]]:
-        """Read new complete JSON lines from Snort's alert log file.
-
-        Tracks file position and inode so log rotation is handled. Returns a
-        list of parsed JSON objects (malformed lines are skipped).
-        """
-        alert_log = self.settings.snort_alert_log
-        path = Path(alert_log)
-        if not path.exists():
+        """New complete JSON lines from Snort's alert log (see :class:`JsonLineTailer`)."""
+        if self._tailer is None:
             return []
-
         try:
-            stat = path.stat()
-        except OSError:
-            return []
-
-        # Detect log rotation: new inode or smaller size means restart reading.
-        if self._log_inode is not None and (
-            stat.st_ino != self._log_inode or stat.st_size < self._log_position
-        ):
-            self._log_position = 0
-        self._log_inode = stat.st_ino
-
-        alerts: list[dict[str, Any]] = []
-        try:
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(self._log_position)
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        # Truncated or malformed line: skip, don't crash.
-                        continue
-                    if isinstance(obj, dict):
-                        alerts.append(obj)
-                self._log_position = fh.tell()
+            return self._tailer.poll()
         except OSError as exc:
-            log.warning("cannot read Snort alert log: %s", exc)
-            self.stats.last_error = str(exc)
-        return alerts
+            self.stats.errors += 1
+            self.stats.last_error = f"cannot read {self.alert_log}: {exc}"
+            log.warning(self.stats.last_error)
+            return []
 
     # ------------------------------------------------------------------ normalization
     def _normalize(self, raw: dict[str, Any]) -> Detection | None:
@@ -287,17 +245,21 @@ class SnortAdapter:
         meaningful (no rule/SID and no message).
         """
         rule = raw.get("rule", "")
-        msg = raw.get("msg", "")
+        msg = str(raw.get("msg") or "")
 
-        # Parse the composite rule field "gid:sid:rev" when present.
+        # Parse the composite rule field "gid:sid:rev"; explicit gid/sid/rev fields win.
         gid, sid, rev = self._parse_rule(rule)
+        gid = self._as_int(raw.get("gid"), gid)
+        sid = self._as_int(raw.get("sid"), sid)
+        rev = self._as_int(raw.get("rev"), rev)
         if sid is None and gid is None and not msg:
             return None  # not a meaningful alert
 
         rule_id = f"{gid}:{sid}" if gid is not None else str(sid) if sid is not None else None
 
-        # Timestamp: Snort alert_json uses "MM-DD-HH:MM:SS.mmmmmm" (no year).
-        ts = self._parse_timestamp(raw.get("timestamp", ""))
+        # Event time: the epoch "seconds" field when configured, else Snort's
+        # "timestamp" string; ingest time only as a last resort.
+        ts = self._event_time(raw)
         if ts is None:
             ts = time.time()
 
@@ -311,6 +273,10 @@ class SnortAdapter:
         dst_ap = raw.get("dst_ap", "") or ""
         src_ip, src_port = self._split_ap(src_ap)
         dst_ip, dst_port = self._split_ap(dst_ap)
+        src_ip = raw.get("src_addr") or src_ip
+        dst_ip = raw.get("dst_addr") or dst_ip
+        src_port = self._as_int(raw.get("src_port"), src_port)
+        dst_port = self._as_int(raw.get("dst_port"), dst_port)
 
         # Map IPs to known devices.
         device_id = self._device_id_for_ip(src_ip) or self._device_id_for_ip(dst_ip)
@@ -340,6 +306,7 @@ class SnortAdapter:
                 if k
                 in {
                     "timestamp",
+                    "seconds",
                     "pkt_num",
                     "proto",
                     "pkt_gen",
@@ -369,6 +336,8 @@ class SnortAdapter:
                     "icmp_code",
                     "icmp_id",
                     "icmp_seq",
+                    "service",
+                    "iface",
                 }
                 and v is not None
             },
@@ -429,26 +398,61 @@ class SnortAdapter:
         return gid, sid, rev
 
     @staticmethod
-    def _parse_timestamp(value: str) -> float | None:
-        """Parse Snort's ``MM-DD-HH:MM:SS.mmmmmm`` timestamp into epoch seconds.
-
-        Snort omits the year, so we assume the current year and adjust if the
-        result is in the future (assume it happened last year).
-        """
-        if not value:
-            return None
+    def _as_int(value: Any, default: int | None) -> int | None:
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, int):
+            return value
         try:
-            dt = datetime.strptime(value, "%m-%d-%H:%M:%S.%f")
+            return int(str(value)) if value not in (None, "") else default
         except ValueError:
+            return default
+
+    @classmethod
+    def _event_time(cls, raw: dict[str, Any]) -> float | None:
+        """Epoch seconds of the alert, from ``seconds`` or ``timestamp``."""
+        seconds = raw.get("seconds")
+        if isinstance(seconds, int | float) and not isinstance(seconds, bool):
+            # "seconds" is whole seconds; take the microseconds from "timestamp".
+            stamp = str(raw.get("timestamp") or "")
+            micros = stamp.rpartition(".")[2] if "." in stamp else ""
+            fraction = int(micros) / 1_000_000 if micros.isdigit() else 0.0
+            return float(int(seconds)) + fraction
+        return cls._parse_timestamp(raw.get("timestamp", ""))
+
+    @staticmethod
+    def _parse_timestamp(value: Any, *, now: datetime | None = None) -> float | None:
+        """Parse Snort's timestamp string into epoch seconds.
+
+        Snort writes ``MM/DD-HH:MM:SS.uuuuuu``, or ``YY/MM/DD-HH:MM:SS.uuuuuu`` with
+        ``output.show_year``, in the Snort host's local time unless Snort runs with
+        ``-U``. SentryPi reads the log on the same host, so local time is assumed.
+        Without a year, the current year is assumed, or the previous one when that
+        would put the alert more than a day in the future (a log read across New Year).
+        """
+        if not value or not isinstance(value, str):
+            return None
+        for fmt in ("%y/%m/%d-%H:%M:%S.%f", "%y/%m/%d-%H:%M:%S"):
             try:
-                dt = datetime.strptime(value, "%m-%d-%H:%M:%S")
+                return datetime.strptime(value, fmt).timestamp()
             except ValueError:
-                return None
-        now = datetime.now(UTC)
-        dt = dt.replace(year=now.year, tzinfo=UTC)
-        if dt > now:
-            dt = dt.replace(year=now.year - 1)
-        return dt.timestamp()
+                continue
+        now = now or datetime.now()
+        for fmt in ("%m/%d-%H:%M:%S.%f", "%m/%d-%H:%M:%S"):
+            try:
+                # Parse with an explicit leap year so "02/29" is accepted.
+                parsed = datetime.strptime(f"2000/{value}", f"%Y/{fmt}")
+            except ValueError:
+                continue
+            for year in (now.year, now.year - 1):
+                try:
+                    dt = parsed.replace(year=year)
+                except ValueError:  # 29 February in a non-leap year
+                    continue
+                if (dt - now).total_seconds() <= 86_400:
+                    return dt.timestamp()
+            return None
+        return None
 
     @staticmethod
     def _severity_from_snort(

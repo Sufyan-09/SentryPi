@@ -11,6 +11,7 @@ deploy/
 │   ├── sentrypi-helper.service # runs the helper as root, heavily sandboxed
 │   └── sentrypi.service        # runs the app as the unprivileged sentrypi user
 ├── nftables/sentrypi.nft       # the ruleset the helper loads (reviewable as a unit)
+├── snort/                      # Snort 3 build script and setup steps (README.md)
 └── install.sh                  # end-to-end installer (user, venv, units, secrets)
 ```
 

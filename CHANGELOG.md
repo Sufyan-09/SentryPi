@@ -14,8 +14,40 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ### Fixed
 - `python -m sentrypi.sim.runner <scenario>` no longer crashes with "unable to open database
   file" in a fresh checkout; it creates `./data/` as the server does.
+- **Zeek:** no longer crashes the application tick on Zeek's default JSON (epoch-number
+  timestamps), and reads Zeek's real `id.orig_h`/`id.resp_h` keys. Only `notice.log` now
+  becomes alerts; `conn`/`dns`/`http`/`ssl`/`files` records used to raise one alert per
+  connection. `SENTRYPI_ZEEK_LOG_FILES` now defaults to `["notice.log"]`. Existing notices
+  are not replayed on restart.
+- **Pi-hole / AdGuard Home:** alerts on **blocked** lookups, including from LAN clients.
+  Before, every query from a private address was dropped, so it never alerted in a home
+  network. Reads Pi-hole v5 and v6 text logs and AdGuard Home's JSON query log. The default
+  log path is now `/var/log/pihole/pihole.log`. The log is not replayed on restart.
+- **Zeek and Pi-hole / AdGuard log reading:** a line read while the tool was still writing
+  it was consumed as malformed and its alert lost, and Zeek noticed rotation only when the
+  new file was smaller than the old read position. Both now follow their logs with the
+  shared `LineTailer` (complete lines only, rotation by inode), as Snort and Suricata do.
+  The tailer now counts its position in bytes on a binary handle, so CRLF line endings and
+  invalid UTF-8 no longer shift it, and reads at most 4 MiB per poll.
+- **Suricata:** alerts keep Suricata's event time instead of the time SentryPi read them.
+- **Snort 3:** alerts keep Snort's event time (`seconds`, or either Snort timestamp
+  layout), and are named and graded from `msg`/`priority` when Snort writes them. A restart
+  no longer re-reads the whole alert log, partial lines are no longer lost, and ingestion
+  no longer requires the Snort binary on the SentryPi host.
+
+### Added
+- **Snort 3 deployment:** `deploy/snort/build-snort3.sh` builds LibDAQ 3 and Snort 3 from
+  source (Snort 3 has no Debian package); `deploy/snort/README.md` gives the setup steps;
+  `config/snort/sentrypi.lua` configures Snort 3 for SentryPi; `config/snort/rules/sentrypi.rules`
+  holds starter rules. `tests/integration/test_snort_real.py` runs the real Snort binary. The build script pins each release tag to a reviewed commit and refuses to build from
+  any other commit.
 
 ### Changed
+- **Snort 3 is the primary IDS.** `config/snort/snort.conf.example` and the other Snort 2
+  syntax examples were removed. `deploy/systemd/snort.service.example` was rewritten: it
+  silently dropped its CPU and memory limits (`${VAR:-default}` is not systemd syntax), ran as root, and blocked LuaJIT with
+  `MemoryDenyWriteExecute`. `SENTRYPI_SNORT_CONFIG` now defaults to
+  `/usr/local/etc/snort/snort.lua`.
 - **Documentation:** one current status page, `docs/STATUS.md`. Superseded roadmaps,
   status reports, audits and session hand-offs moved to `docs/history/`, with an index of
   which claims are out of date.

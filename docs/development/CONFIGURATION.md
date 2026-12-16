@@ -50,9 +50,9 @@ server.
 | `SENTRYPI_ANOMALY_CONTAMINATION` | `float` | `0.05` |
 | `SENTRYPI_HAL_PROFILE` | `str | None` | *(empty)* |
 | `SENTRYPI_SNORT_ENABLED` | `bool` | `False` |
-| `SENTRYPI_SNORT_BINARY` | `str` | `'snort'` |
-| `SENTRYPI_SNORT_CONFIG` | `str` | `'/etc/snort/snort.conf'` |
-| `SENTRYPI_SNORT_RULES_DIR` | `str` | `'/etc/snort/rules'` |
+| `SENTRYPI_SNORT_BINARY` | `str` | `'/usr/local/bin/snort'` |
+| `SENTRYPI_SNORT_CONFIG` | `str` | `'/usr/local/etc/snort/snort.lua'` |
+| `SENTRYPI_SNORT_RULES_DIR` | `str` | `'/usr/local/etc/snort/rules'` |
 | `SENTRYPI_SNORT_ALERT_LOG` | `str` | `'/var/log/snort/alert_json.txt'` |
 | `SENTRYPI_SNORT_INTERFACE` | `str | None` | *(empty)* |
 | `SENTRYPI_SNORT_DAQ` | `str` | `'afpacket'` |
@@ -79,7 +79,7 @@ server.
 | `SENTRYPI_ABUSEIPDB_API_URL` | `str` | `'https://api.abuseipdb.com/api/v2'` |
 | `SENTRYPI_DNS_SECURITY_ENABLED` | `bool` | `False` |
 | `SENTRYPI_DNS_SECURITY_PROVIDER` | `Literal['pihole', 'adguard'] | None` | *(empty)* |
-| `SENTRYPI_DNS_SECURITY_LOG_PATH` | `str` | `'/var/log/pihole.log'` |
+| `SENTRYPI_DNS_SECURITY_LOG_PATH` | `str` | `'/var/log/pihole/pihole.log'` |
 | `SENTRYPI_MONITORING_ENABLED` | `bool` | `False` |
 | `SENTRYPI_MONITORING_PROVIDER` | `Literal['netdata', 'uptime_kuma'] | None` | *(empty)* |
 | `SENTRYPI_MONITORING_API_URL` | `str` | `'http://localhost:19999'` |
