@@ -281,3 +281,18 @@ class TestRetention:
         svc.create_backup()
         svc.create_backup()
         assert len(svc.list_backups()) == 2
+
+    def test_restoring_a_backup_older_than_retention_keeps_it(self, live, tmp_path):
+        """Regression: the pre-restore safety backup ran retention, which deleted the
+        backup being restored, so the restore failed and the backup was lost."""
+        svc = _service(live, tmp_path, retention_days=7)
+        old = svc.create_backup().metadata
+        sidecar = tmp_path / "backups" / f"{old.backup_id}.json"
+        data = json.loads(sidecar.read_text())
+        data["timestamp"] = time.time() - 30 * 86400
+        sidecar.write_text(json.dumps(data))
+        meta = svc.get(old.backup_id)
+        assert meta is not None
+        result = svc.restore(meta, confirm=True)
+        assert result.success, result.error
+        assert Path(meta.archive_path).exists() and sidecar.exists()

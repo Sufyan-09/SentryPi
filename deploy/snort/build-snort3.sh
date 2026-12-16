@@ -20,6 +20,7 @@
 #   MAKE_JOBS       parallel jobs; use 2 on a 4 GB Pi (default: number of CPUs)
 #   BUILD_DIR       scratch directory              (default /tmp/snort3-build)
 #   SKIP_APT=1      do not install build dependencies (they are already present)
+#   DEPS_ONLY=1     only install the dependencies (CI uses this when the build is cached)
 #
 # This script only builds and installs. It does not enable or start Snort; see
 # deploy/snort/README.md for the remaining steps.
@@ -60,6 +61,9 @@ if [[ "${SKIP_APT:-0}" != "1" ]]; then
         build-essential cmake pkg-config autoconf automake libtool flex libfl-dev bison git ca-certificates \
         libdumbnet-dev libhwloc-dev libluajit-5.1-dev libssl-dev libpcap-dev libpcre2-dev \
         zlib1g-dev liblzma-dev libunwind-dev uuid-dev libmnl-dev
+fi
+if [[ "${DEPS_ONLY:-0}" == "1" ]]; then
+    exit 0
 fi
 
 mkdir -p "$BUILD_DIR"
@@ -105,6 +109,8 @@ fetch snort3/snort3 "$SNORT_VERSION" "snort3-$SNORT_VERSION" "$SNORT_COMMIT"
 )
 ldconfig
 
-"$PREFIX/bin/snort" -V
+# A PREFIX outside the linker's search path (CI builds into the home directory) needs
+# LibDAQ on LD_LIBRARY_PATH to run.
+LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$PREFIX/bin/snort" -V
 echo
 echo "Snort $SNORT_VERSION installed under $PREFIX. Next: deploy/snort/README.md"

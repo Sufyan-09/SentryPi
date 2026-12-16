@@ -12,7 +12,7 @@ Last checked: **2026-12-15**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **610 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. Two
+* **623 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. Two
   more, marked `snort`, run the real Snort 3 binary and are deselected by default
   [`pytest -m snort`, after `deploy/snort/build-snort3.sh`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
@@ -41,14 +41,16 @@ How each line was checked is given in brackets. Re-run these after any change.
   but nothing calls it at runtime.
 * **Tool adapters were checked against real tool output** in PR #21 and fixed where they
   failed (Snort 3, Zeek, Pi-hole/AdGuard, Suricata). Snort 3 is tested against the real
-  Snort binary (`tests/integration/test_snort_real.py`, skipped where Snort is not
-  installed), but not yet on a Pi or live traffic. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
+  Snort binary on every pull request (CI job `snort`, `tests/integration/test_snort_real.py`),
+  but not yet on a Pi or live traffic. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
 * **IDS integrations only read logs.** Snort 3, Suricata and Zeek must be installed and run
   as their own services. SentryPi tails their JSON output (`SENTRYPI_*_ENABLED=1`).
-* **Alerts written while SentryPi is stopped are never ingested.** On start, every log
-  follower (Snort, Suricata, Zeek, Pi-hole) begins at the end of the file so a restart does
-  not re-notify old alerts. Lines written in the moment before a log is rotated can also be
-  missed. Persisting each follower's position would close both gaps.
+* **Log followers resume where they stopped.** Snort, Suricata, Zeek and Pi-hole followers
+  save their place in the database, so alerts written while SentryPi was stopped are read
+  once, and the last lines of a log renamed by rotation are read before the new file. Two
+  limits remain: after more than 24 hours down they start at the end (no flood of stale
+  alerts), and a rotation that moves the file to another directory (Zeek's archive) or
+  truncates it in place (`copytruncate`) can still lose lines written after the last poll.
 
 ## Open decisions
 
@@ -65,9 +67,10 @@ These need the project supervisor. They block the work listed next to them.
 2. **Repository structure.** Done (PR #19): this page, `docs/history/`, removal of `archive/`.
 3. **Tools integration.** In progress (PR #21): Snort 3 chosen and set up, adapters fixed
    against real tool output. Still to do: run Snort 3 on the Pi alongside SentryPi.
-4. **QA automation.** CI already runs ruff, mypy, the 8 scenarios and a browser smoke test.
-   Still to add: the real-Snort tests in CI (Snort built and cached), and a broader browser
-   test than the current smoke flow.
+4. **QA automation.** Mostly done: CI runs ruff, mypy, the 8 scenarios, the real Snort 3
+   tests (Snort built from pinned sources, cached), and a browser test that covers login,
+   alerts, acknowledging, the device drawer, a two-step block and the audit log. Still to
+   add: Suricata and Zeek run for real in CI.
 5. **SOC features.** Deferred until 1 to 4 are done.
 
 ## Where things are

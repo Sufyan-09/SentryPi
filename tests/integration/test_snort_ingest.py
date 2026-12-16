@@ -250,3 +250,47 @@ def test_snort_without_binary_or_log_is_harmless(tmp_path, monkeypatch):
     assert app.snort.status().alert_log_present is False
 
     app.stop()
+
+
+def test_alerts_written_while_sentrypi_is_stopped_are_ingested_once(tmp_path):
+    """A restart resumes Snort's log where it stopped: no gap, no replay."""
+    settings = Settings(
+        data_dir=tmp_path,
+        db_path=tmp_path / "sentrypi.db",
+        env="dev",
+        hal="mock",
+        cache_backend="memory",
+        llm_mode="template",
+        config_dir=ROOT / "config",
+        secret_key="test-secret-key-that-is-long-enough-for-hs256",
+        snort_enabled=True,
+        snort_alert_log=str(tmp_path / "snort" / "alert_json.txt"),
+    )
+    log_path = Path(settings.snort_alert_log)
+    _write_alerts(log_path, [])
+
+    def run_once(alerts):
+        app = Application(settings, clock=FrozenClock(start=NOW), notify=False)
+        app.start()
+        try:
+            if alerts:
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(_make_alert_json(alerts))
+            app.snort.poll(now=NOW)
+            return {a.rule_id for a in app.alerts.list(limit=50) if a.source == "snort"}
+        finally:
+            app.stop()
+
+    first, second = SAMPLE_ALERTS[0], SAMPLE_ALERTS[1]
+    assert run_once([first]) == {"1:1000001"}
+    # Snort writes an alert while SentryPi is stopped.
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(_make_alert_json([second]))
+    stored = run_once([])
+    assert stored == {"1:1000001", f"{second['gid']}:{second['sid']}"}
+    app = Application(settings, clock=FrozenClock(start=NOW), notify=False)
+    app.start()
+    try:
+        assert app.snort.poll(now=NOW) == 0  # nothing replayed on the next restart
+    finally:
+        app.stop()

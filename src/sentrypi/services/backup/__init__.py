@@ -255,8 +255,11 @@ class BackupService:
                     os.unlink(tmp + suffix)
 
     # ------------------------------------------------------------------ create
-    def create_backup(self, *, notes: str = "") -> BackupResult:
-        """Snapshot the live database into a new archive plus sidecar."""
+    def create_backup(self, *, notes: str = "", protect: frozenset[str] = frozenset()) -> BackupResult:
+        """Snapshot the live database into a new archive plus sidecar.
+
+        Retention then prunes old backups, except the new one and any in ``protect``.
+        """
         if self.require_encryption and not self.encryption_key:
             return BackupResult(
                 success=False,
@@ -306,18 +309,18 @@ class BackupService:
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(snap)
-        self._enforce_retention(keep=backup_id, now=now)
+        self._enforce_retention(keep=protect | {backup_id}, now=now)
         log.info("backup %s written (%d bytes, encrypted=%s)", backup_id, metadata.total_size, encrypted)
         return BackupResult(success=True, metadata=metadata)
 
-    def _enforce_retention(self, *, keep: str, now: float) -> list[str]:
-        """Delete backups older than ``retention_days``; never the one just written."""
+    def _enforce_retention(self, *, keep: frozenset[str], now: float) -> list[str]:
+        """Delete backups older than ``retention_days``, except those in ``keep``."""
         if self.retention_days is None:
             return []
         cutoff = now - self.retention_days * 86400
         removed = []
         for meta in self.list_backups():
-            if meta.backup_id == keep or meta.timestamp >= cutoff:
+            if meta.backup_id in keep or meta.timestamp >= cutoff:
                 continue
             for path in (Path(meta.archive_path), self._sidecar(meta.backup_id)):
                 with contextlib.suppress(FileNotFoundError):
@@ -414,7 +417,12 @@ class BackupService:
                 pending_confirmation=True,
             )
 
-        safety = self.create_backup(notes=f"automatic safety backup before restoring {metadata.backup_id}")
+        # The safety backup runs retention; it must not prune the backup being restored
+        # (an old one would otherwise be deleted and the restore would fail).
+        safety = self.create_backup(
+            notes=f"automatic safety backup before restoring {metadata.backup_id}",
+            protect=frozenset({metadata.backup_id}),
+        )
         if not safety.success:
             return RestoreResult(
                 success=False,

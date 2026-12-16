@@ -117,8 +117,11 @@ class SnortAdapter:
         settings: Any,
         pipeline: Any = None,
         devices: Any = None,
+        *,
+        checkpoints: Any = None,
     ) -> None:
         self.settings = settings
+        self.checkpoints = checkpoints
         self.pipeline = pipeline
         self.devices = devices
         self._running = False
@@ -152,7 +155,12 @@ class SnortAdapter:
             return False
         if self._running:
             return True
-        self._tailer = JsonLineTailer(self.alert_log, from_start=False)
+        self._tailer = JsonLineTailer(
+            self.alert_log,
+            from_start=False,
+            checkpoints=self.checkpoints,
+            checkpoint_key=f"tailer:snort:{self.alert_log}",
+        )
         self._running = True
         self.stats.enabled = True
         self.stats.running = True

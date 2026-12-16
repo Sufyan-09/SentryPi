@@ -64,8 +64,12 @@ class DnsSecurityAdapter:
         self,
         settings: Any,
         pipeline: Any = None,
+        *,
+        checkpoints: Any = None,
     ) -> None:
         self.settings = settings
+        # Where the tailer saves its place (SettingsRepo), so a restart resumes there.
+        self.checkpoints = checkpoints
         self.pipeline = pipeline
         self._running = False
         self._tailer: LineTailer | None = None
@@ -97,7 +101,12 @@ class DnsSecurityAdapter:
         self._running = True
         # Start at the end of the existing log: a restart must not replay (and
         # re-notify about) every block already written.
-        self._tailer = LineTailer(log_path, from_start=False)
+        self._tailer = LineTailer(
+            log_path,
+            from_start=False,
+            checkpoints=self.checkpoints,
+            checkpoint_key=f"tailer:dns_security:{log_path}",
+        )
         self.stats.enabled = True
         self.stats.running = True
         self.stats.log_path = self.settings.dns_security_log_path

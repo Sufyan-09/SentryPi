@@ -3,16 +3,20 @@
 This adapter wraps an Nmap-style scanner callable with the guardrails a home network
 appliance needs:
 
-* **LAN only.** Targets must be private addresses: RFC 1918, RFC 6598 CGNAT, or IPv6
-  ULA. Public, loopback, link-local, multicast and unspecified addresses are refused,
-  so the appliance can never be pointed at hosts on the internet.
+* **LAN only.** Targets must be unicast addresses in an explicit allow-list: RFC 1918,
+  RFC 6598 CGNAT, or IPv6 ULA. Everything else (public, loopback, link-local, multicast,
+  broadcast, reserved, documentation, and NAT64 prefixes that translate to the internet)
+  is refused, so the appliance can never be pointed at hosts on the internet.
 * **Real operator consent.** :meth:`NmapAdapter.request_consent` records a request and
   returns an unguessable token. Only an operator approving it
   (:meth:`grant_consent`, alias :meth:`consume_consent`) makes it usable, and
   :meth:`scan` runs only with an approved, unexpired, single-use token issued for
   that exact target and port list. Nothing in this module approves its own requests.
-* **Fragile devices are never scanned.** A device flagged ``fragile`` or with
-  ``TrustState.FRAGILE`` is refused even with consent (FR-08 hard guard).
+* **Fragile devices are never scanned.** A device flagged ``fragile``, with
+  ``TrustState.FRAGILE``, or that :class:`FragileClassifier` judges scan-sensitive from
+  its vendor, hostname, model, class or services is refused even with consent (FR-08
+  hard guard). An address the appliance has not discovered as a device is refused too,
+  because its fragility cannot be judged.
 * **No platform imports.** The scanner callable is injected by the caller (D-02), so
   this module never imports ``nmap`` or ``subprocess``.
 
@@ -46,7 +50,17 @@ log = logging.getLogger(__name__)
 
 DEFAULT_PORTS: tuple[int, ...] = (21, 22, 23, 25, 53, 80, 161, 389, 443, 8080)
 MAX_PORTS = 1024
-CGNAT = ipaddress.ip_network("100.64.0.0/10")
+# Unicast ranges a home LAN uses. An allow-list, not ``is_private``: Python also calls
+# broadcast, 240.0.0.0/4, 0.0.0.0/8, 192.0.0.0/24, documentation and NAT64 local-use
+# (64:ff9b:1::/48, which a NAT64 gateway translates to internet hosts) "private".
+LAN_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # RFC 6598 CGNAT
+    ipaddress.ip_network("fc00::/7"),       # IPv6 unique local addresses
+)
+CGNAT = LAN_NETWORKS[3]
 
 Scanner = Callable[[str, list[int]], "dict[str, Any] | None"]
 
@@ -94,23 +108,14 @@ def _port_key(ports: list[int]) -> str:
 
 
 def is_lan_address(ip: str) -> bool:
-    """True for private LAN addresses this appliance may scan."""
+    """True for private LAN unicast addresses this appliance may scan."""
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
-        return False
-    if addr.version == 4 and addr in CGNAT:
-        return True
-    # is_private covers RFC 1918 and IPv6 ULA (fc00::/7); exclude documentation and
-    # benchmarking ranges that Python also marks private but are never real LAN hosts.
-    if addr.version == 4 and any(
-        addr in ipaddress.ip_network(net)
-        for net in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15")
-    ):
-        return False
-    return addr.is_private
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped  # ::ffff:a.b.c.d is judged as a.b.c.d
+    return any(addr in net for net in LAN_NETWORKS if net.version == addr.version)
 
 
 class NmapAdapter:
@@ -158,9 +163,16 @@ class NmapAdapter:
             consent_token=secrets.token_urlsafe(24),
         )
         with self._lock:
+            self._purge(request.requested_at)
             self._requests[request.consent_token or ""] = request
         log.info("nmap consent requested for %s ports %s (%s)", target_ip, port_range, purpose)
         return request
+
+    def _purge(self, now: float) -> None:
+        """Forget requests whose consent window closed. Caller holds the lock."""
+        stale = [t for t, r in self._requests.items() if self._expired(r, now)]
+        for token in stale:
+            del self._requests[token]
 
     def _expired(self, request: NmapConsentRequest, now: float) -> bool:
         return now - request.requested_at > request.consent_expires_s
@@ -231,16 +243,30 @@ class NmapAdapter:
                 return device
         return None
 
-    @staticmethod
-    def _is_fragile(device: Device | None) -> bool:
-        return device is not None and (device.fragile or device.trust == TrustState.FRAGILE)
+    def _refusal(self, device: Device | None, ip: str) -> str | None:
+        """Why this target must not be scanned (FR-08), or None when it may be."""
+        if device is None:
+            return f"{ip} is not a discovered device, so its fragility cannot be judged"
+        if device.fragile or device.trust == TrustState.FRAGILE:
+            return device.fragile_reason or "flagged fragile"
+        fragile, reason = self.fragile_classifier.classify(
+            vendor=device.vendor,
+            hostname=device.hostname,
+            model=device.model,
+            device_class=device.device_class,
+            services=list(device.services or []),
+            trust=device.trust,
+        )
+        return reason if fragile else None
 
     def scan_request(self, target_ip: str, ports: list[int] | None = None, purpose: str = "") -> NmapConsentRequest | None:
         """Validate a scan and record a consent request for it, or return None if refused."""
         ports = list(ports) if ports is not None else list(DEFAULT_PORTS)
         if not self._validate_target(target_ip) or not self._validate_ports(ports):
             return None
-        if self._is_fragile(self._device_for(target_ip)):
+        refusal = self._refusal(self._device_for(target_ip), target_ip)
+        if refusal is not None:
+            log.info("nmap scan request refused: %s", refusal)
             return None
         purpose = purpose or f"Nmap scan of {target_ip} for ports {_port_key(ports)}"
         return self.request_consent(target_ip, _port_key(ports), purpose)
@@ -262,8 +288,9 @@ class NmapAdapter:
         if not self._validate_ports(ports):
             return None
         device = self._device_for(target_ip)
-        if self._is_fragile(device):
-            log.info("nmap refused: %s is a fragile device", target_ip)
+        refusal = self._refusal(device, target_ip)
+        if refusal is not None:
+            log.info("nmap refused for %s: %s", target_ip, refusal)
             return None
         consent = self._spend_consent(consent_token, target_ip, ports)
         if consent is None:
