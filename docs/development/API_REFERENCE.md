@@ -56,7 +56,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/events/stream` | session | exempt | Server-Sent Events. The browser reconnects automatically on drop |
 | `GET` | `/feeds` | session | default | Threat-feed (blocklist) status |
 | `POST` | `/feeds/refresh` | session | default | Refresh due blocklists now (ignores the hourly retry back-off) and load them into the rules engine. With `SENTRYPI_FEEDS_AUTO_REFRESH` (default on in prod) this also happens daily on its own |
-| `GET` | `/geoip/<ip>` | session | default | Local (offline) GeoIP lookup |
+| `GET` | `/geoip/<ip>` | session | default | Country of one address from the local GeoLite2 file only (never looked up online) |
 | `GET` | `/health` | public | default | Liveness and whether the seeded password still must be changed |
 | `GET` | `/map` | session | default | Outbound destinations by country, from local GeoIP data only (12.1/12.2) |
 | `GET` | `/mitre` | session | default | MITRE ATT&CK coverage of the loaded rules |

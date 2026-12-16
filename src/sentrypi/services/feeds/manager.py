@@ -19,7 +19,6 @@ and works on an air-gapped laptop (NFR-01).
 from __future__ import annotations
 
 import ipaddress
-import json
 import logging
 import re
 import shutil
@@ -256,7 +255,13 @@ class BlocklistManager:
 
 
 class GeoIpResolver:
-    """Local GeoLite2 first, IP-API as a supplement for public addresses only."""
+    """Country lookups from the local GeoLite2 database only.
+
+    There is no online fallback. It used to send public addresses to ip-api.com over
+    plain HTTP when GeoLite2 was missing, which told a third party (and anyone on the
+    path) which hosts this household talks to. Without GeoLite2 the answer is simply
+    "unknown".
+    """
 
     PRIVATE_SENTINEL = "private"
 
@@ -264,19 +269,12 @@ class GeoIpResolver:
         self,
         *,
         mmdb_path: str | Path | None = None,
-        session: requests.Session | None = None,
         cache: Any = None,
-        timeout_s: float = 5.0,
-        enabled: bool = True,
     ) -> None:
-        self.session = session or requests.Session()
         self.cache = cache
-        self.timeout_s = timeout_s
-        self.enabled = enabled
         self.reader: Any = None
         # Mock HAL only: gives simulated destinations a made-up country for the map.
         self.simulated_country: Any = None
-        self.external_lookups = 0
         self.blocked_lookups = 0
         if mmdb_path and Path(mmdb_path).exists():
             try:
@@ -332,9 +330,6 @@ class GeoIpResolver:
             except Exception:  # noqa: BLE001
                 log.debug("GeoLite2 lookup failed for %s", ip, exc_info=True)
 
-        if result["country"] is None and self.enabled:
-            result.update(self._ip_api(ip))
-
         if self.cache is not None:
             self.cache.set(cache_key, result, ttl_s=86400)
         return result
@@ -368,33 +363,10 @@ class GeoIpResolver:
             return "simulated"
         return "none"
 
-    def _ip_api(self, ip: str) -> dict[str, Any]:
-        self.external_lookups += 1
-        try:
-            response = self.session.get(
-                f"http://ip-api.com/json/{ip}",
-                params={"fields": "status,countryCode,city,lat,lon"},
-                timeout=self.timeout_s,
-            )
-            response.raise_for_status()
-            data = response.json()
-            if data.get("status") != "success":
-                return {"country": None, "source": "ip-api"}
-            return {
-                "country": data.get("countryCode"),
-                "city": data.get("city"),
-                "lat": data.get("lat"),
-                "lon": data.get("lon"),
-                "source": "ip-api",
-            }
-        except (requests.RequestException, json.JSONDecodeError, ValueError) as exc:
-            log.debug("IP-API lookup failed for %s: %s", ip, exc)
-            return {"country": None, "source": "ip-api-unavailable"}
-
     def privacy_report(self) -> dict[str, Any]:
         return {
             "geolite2_loaded": self.reader is not None,
-            "external_lookups": self.external_lookups,
+            "external_lookups": 0,
             "private_addresses_blocked": self.blocked_lookups,
-            "policy": "private, loopback, link-local and multicast addresses are never sent externally",
+            "policy": "locations come from the local GeoLite2 file only; addresses are never sent externally",
         }

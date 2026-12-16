@@ -16,9 +16,6 @@ safely.
   device. The only outbound requests are:
   * threat-feed downloads (Tor, FireHOL, Hagezi): daily when `SENTRYPI_FEEDS_AUTO_REFRESH`
     is on (the default in prod), or when a refresh is requested. Nothing is sent with them;
-  * the single-address lookup `GET /api/v1/geoip/<ip>`: when no GeoLite2 database is
-    installed, a public address asked about there is sent to ip-api.com. The network map
-    never does this; it uses local data only;
   * CVE lookups to NVD, made when a vulnerability scan runs. These carry only a product
     name and version, such as `lighttpd 1.4.59`;
   * notification pushes for high and critical alerts (off in dev). These carry a device

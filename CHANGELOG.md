@@ -71,6 +71,10 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that misreport the state of the project. They remain in git history.
 
 ### Security
+- **GeoIP no longer goes online.** Without a GeoLite2 file, `GET /api/v1/geoip/<ip>`
+  sent public addresses to ip-api.com over plain HTTP, revealing which hosts the household
+  talks to. All location lookups are now local only; without GeoLite2 they return
+  "unknown". The resolver's `session` and `enabled` arguments are removed.
 - **Nmap adapter:** the "LAN only" check used Python's `is_private`, which also accepts
   255.255.255.255, 240.0.0.0/4, 0.0.0.0/8, documentation ranges and the NAT64 local-use
   prefix 64:ff9b:1::/48 (which a NAT64 gateway translates to internet hosts). Targets now

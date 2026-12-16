@@ -70,7 +70,7 @@ DESCRIPTIONS = {
     ("POST", "/api/v1/feeds/refresh"): "Refresh due blocklists now (ignores the hourly retry back-off) and load them into the rules engine. With `SENTRYPI_FEEDS_AUTO_REFRESH` (default on in prod) this also happens daily on its own",
     ("POST", "/api/v1/scan/run"): "Vulnerability-scan one device (`device_id`) or all; fragile devices are skipped. **Active scan on the real HAL**",
     ("GET", "/api/v1/map"): "Network map: last 24 h of internet traffic by country, from local GeoLite2 data only (simulated on the mock HAL). Pro mode adds the busiest addresses",
-    ("GET", "/api/v1/geoip/<ip>"): "Local (offline) GeoIP lookup",
+    ("GET", "/api/v1/geoip/<ip>"): "Country of one address from the local GeoLite2 file only (never looked up online)",
     ("GET", "/api/v1/ota/history"): "Recorded OTA update attempts",
     ("POST", "/api/v1/settings/mode"): "Switch this session between Layman and Professional mode",
     ("POST", "/api/v1/settings/llm"): "Enable or disable LLM alert translation (templates always work)",

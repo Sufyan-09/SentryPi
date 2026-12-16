@@ -835,7 +835,7 @@ async function refreshSystem() {
     privacy.append(
       el('dt', {}, 'Private addresses sent out'), el('dd', {}, 'never'),
       el('dt', {}, 'Blocked lookups'), el('dd', {}, String(p.private_addresses_blocked ?? 0)),
-      el('dt', {}, 'GeoLite2 database'), el('dd', {}, p.geolite2_loaded ? 'loaded' : 'not installed (using the online fallback for public addresses only)'),
+      el('dt', {}, 'GeoLite2 database'), el('dd', {}, p.geolite2_loaded ? 'loaded' : 'not installed (locations show as unknown; nothing is looked up online)'),
       el('dt', {}, 'LLM'), el('dd', {}, (diagnostics.llm && diagnostics.llm.enabled) ? 'enabled' : 'disabled — templates in use'),
     );
 

@@ -96,13 +96,13 @@ class TestBuildMap:
 
 class TestLocalLookup:
     def test_country_local_never_goes_online(self, mock_http):
-        geo = GeoIpResolver(session=mock_http)
+        geo = GeoIpResolver()
         assert geo.country_local("8.8.8.8") is None
         assert geo.local_source() == "none"
         assert mock_http.requests == []
 
     def test_simulation_is_used_only_without_a_database(self, mock_http):
-        geo = GeoIpResolver(session=mock_http)
+        geo = GeoIpResolver()
         geo.simulated_country = simulated_country
         assert geo.country_local("8.8.8.8") in country_table()
         assert geo.country_local("192.168.1.4") is None
