@@ -108,6 +108,15 @@ class OuiDb:
         return len(self.table)
 
 
+# Reasons recorded when the owner, not a heuristic, decided the fragile flag.
+OWNER_FRAGILE = "marked fragile by the owner"
+OWNER_NOT_FRAGILE = "cleared by the owner"
+
+
+def owner_decided_fragile(device: Device) -> bool:
+    return device.fragile_reason in {OWNER_FRAGILE, OWNER_NOT_FRAGILE}
+
+
 class GracePolicy:
     """FR-06: 24 h listen-only, 48 h review window, 72 h then default-fragile."""
 
@@ -313,7 +322,11 @@ class DiscoveryService:
         for device in self.devices.list(limit=2000):
             target = self.grace.state_for(device, now)
             if target is not device.trust:
-                if target is TrustState.FRAGILE:
+                if target is TrustState.FRAGILE and owner_decided_fragile(device):
+                    # The owner already said whether this device may be scanned;
+                    # the 72-hour default must not overrule them.
+                    self.devices.set_trust(device.device_id, TrustState.FRAGILE)
+                elif target is TrustState.FRAGILE:
                     fragile, reason = self.fragile.classify(
                         vendor=device.vendor,
                         hostname=device.hostname,
@@ -364,6 +377,10 @@ class DiscoveryService:
         if not trusted:
             self.devices.set_trust(device_id, TrustState.IGNORED)
             return self.devices.get(device_id) or device
+        if owner_decided_fragile(device):
+            self.devices.set_trust(device_id, TrustState.VERIFIED)
+            device.trust = TrustState.VERIFIED
+            return device
         fragile, reason = self.fragile.classify(
             vendor=device.vendor,
             hostname=device.hostname,
@@ -375,6 +392,45 @@ class DiscoveryService:
         device.trust = TrustState.VERIFIED
         device.fragile = fragile
         return device
+
+    def edit_device(
+        self,
+        device_id: str,
+        *,
+        name: str | None = None,
+        clear_name: bool = False,
+        labels: list[str] | None = None,
+        fragile: bool | None = None,
+        now: float | None = None,
+    ) -> Device:
+        """FR-04: the owner names a device, labels it, or says whether it may be scanned.
+
+        The fragile choice is remembered as the owner's, so neither the classifier
+        (on verification) nor the 72-hour default changes it afterwards. Every
+        edit is written to the device's history.
+        """
+        device = self.devices.get(device_id)
+        if device is None:
+            raise KeyError(device_id)
+        changes: list[str] = []
+        if clear_name and device.name is not None:
+            changes.append("name cleared")
+        elif name is not None and name != device.name:
+            changes.append(f"named {name!r}")
+        if labels is not None and labels != device.labels:
+            changes.append("labels " + (", ".join(labels) or "cleared"))
+        reason: str | None = None
+        if fragile is not None:
+            reason = OWNER_FRAGILE if fragile else OWNER_NOT_FRAGILE
+            if fragile != device.fragile or reason != device.fragile_reason:
+                changes.append("marked fragile" if fragile else "fragile flag cleared: may be scanned")
+        self.devices.set_owner_fields(
+            device_id, name=name, clear_name=clear_name, labels=labels,
+            fragile=fragile, fragile_reason=reason,
+        )
+        if changes:
+            self.devices.add_event(device_id, "owner_edit", ts=now, detail="; ".join(changes))
+        return self.devices.get(device_id) or device
 
     def verification_queue(self, now: float) -> list[dict[str, Any]]:
         out = []

@@ -44,13 +44,14 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge |
 | `GET` | `/devices` | session | default | Device inventory with grace-period state and recent events |
 | `GET` | `/devices/<device_id>` | session | default | One device |
+| `PATCH` | `/devices/<device_id>` | session | default | Owner edit: `name` (null clears), `labels`, `fragile` (true/false; the owner's choice overrides the classifier and the 72 h default) |
 | `POST` | `/devices/<device_id>/verify` | session | default | Mark a device trusted or untrusted |
 | `GET` | `/devices/queue` | session | default | Devices awaiting owner verification |
 | `GET` | `/diagnostics` | session | default | Diagnostic snapshot for troubleshooting |
 | `GET` | `/events/recent` | session | default | Recent live events (`limit`) |
 | `GET` | `/events/stream` | session | exempt | Server-Sent Events. The browser reconnects automatically on drop |
 | `GET` | `/feeds` | session | default | Threat-feed (blocklist) status |
-| `POST` | `/feeds/refresh` | session | default | Refresh due blocklists and load them into the rules engine |
+| `POST` | `/feeds/refresh` | session | default | Refresh due blocklists now (ignores the hourly retry back-off) and load them into the rules engine. With `SENTRYPI_FEEDS_AUTO_REFRESH` (default on in prod) this also happens daily on its own |
 | `GET` | `/geoip/<ip>` | session | default | Local (offline) GeoIP lookup |
 | `GET` | `/health` | public | default | Liveness and whether the seeded password still must be changed |
 | `GET` | `/mitre` | session | default | MITRE ATT&CK coverage of the loaded rules |
@@ -72,4 +73,4 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/snort/status` | session | default | Snort adapter status |
 | `GET` | `/status` | session | default | Appliance status: HAL, bridge, counts, health, feeds, audit, IDS adapters |
 
-47 endpoints.
+48 endpoints.

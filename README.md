@@ -66,7 +66,7 @@ Status legend:
 | Alert pipeline: deduplication, cooldowns, Layman/Pro filtering | Verified | `services/alerts`, `api/routes.py` |
 | Authentication | Verified | One account; bcrypt; JWT sessions; idle timeout; TOTP; single-use recovery key; login rate limit; CSRF; forced first-login password change |
 | Two-phase remediation with hash-chained audit log and rollback | Verified | `services/remediation`. The audit log is append-only by SQLite trigger |
-| Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned |
+| Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned. The owner can rename a device, label it and set or clear its fragile flag |
 | Dashboard (static HTML/CSS/vanilla JS) with Home and Professional modes | Verified | A headless-Chrome test in CI covers login, the forced password change, live alerts, both modes and sign-out. The first-login flow was broken until 0.2.0 |
 | Live events over SSE and Socket.IO | Verified | The opt-in SSE ticket flow was fixed in 0.2.0 |
 | Snort IDS ingestion (JSON alert log) | Verified (with fixtures) | Opt-in; Snort runs as its own service |
@@ -74,8 +74,8 @@ Status legend:
 | Zeek log ingestion | Verified (with fixtures) | Opt-in |
 | DNS-security log ingestion (Pi-hole / AdGuard Home) | Partial | Opt-in; 62% coverage |
 | Operational monitoring (Netdata / Uptime Kuma) | Partial | Opt-in; 33% coverage |
-| Vulnerability scanning with CVE lookup (NVD) | Partial | On demand (`POST /scan/run`); fragile devices skipped. The 02:00 `ScanScheduler` exists and is tested, but nothing calls it |
-| Threat feeds (blocklists) with atomic swap; offline GeoIP | Verified | `services/feeds` |
+| Vulnerability scanning with CVE lookup (NVD) | Partial | Nightly at 02:00 (on in prod) and on demand (`POST /scan/run`); fragile, ignored and listen-only devices skipped. Scan history and a findings view are not built yet |
+| Threat feeds (blocklists) with atomic swap; offline GeoIP | Verified | `services/feeds`. Refreshed daily in the background (on in prod) |
 | Notifications (ntfy; WhatsApp optional) | Verified (mocked HTTP) | Off in dev; on by default in prod |
 | Alert translation (templates; optional local Qwen2.5 via llama.cpp) | Verified (templates) | The llama path needs the `llm` extra and a model file |
 | Health monitoring (thermal, disk, capture stall) | Verified (mock HAL) | |

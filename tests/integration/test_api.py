@@ -612,3 +612,86 @@ class TestBooleanFields:
         )
         assert resp.status_code == 200, resp.get_json()
         assert ctx.devices.get(device.device_id).trust is TrustState.IGNORED
+
+
+class TestDeviceEdit:
+    """PATCH /api/v1/devices/<id>: FR-04 owner name, labels and fragile flag."""
+
+    def test_the_owner_can_name_label_and_mark_a_device_fragile(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:10", ip="192.168.1.30", hostname="esp-1")
+        resp = client.patch(
+            f"/api/v1/devices/{device.device_id}",
+            json={"name": "  Garage   door ", "labels": ["outside", "outside", "garage"], "fragile": True},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.get_json()
+        body = resp.get_json()["device"]
+        assert body["display_name"] == "Garage door"
+        stored = ctx.devices.get(device.device_id)
+        assert stored.name == "Garage door"
+        assert stored.labels == ["outside", "garage"]
+        assert stored.fragile is True
+
+    def test_null_name_clears_it(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:11", hostname="esp-2")
+        client.patch(f"/api/v1/devices/{device.device_id}", json={"name": "X"}, headers=headers)
+        resp = client.patch(f"/api/v1/devices/{device.device_id}", json={"name": None}, headers=headers)
+        assert resp.status_code == 200
+        assert ctx.devices.get(device.device_id).display_name == "esp-2"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {},
+            {"colour": "red"},
+            {"name": 5},
+            {"name": "x" * 65},
+            {"name": "bad\u0000name"},
+            {"labels": "kitchen"},
+            {"labels": [1]},
+            {"labels": [f"l{i}" for i in range(11)]},
+            {"fragile": "false"},
+        ],
+    )
+    def test_bad_input_is_refused(self, api, body):
+        client, ctx = api
+        headers = full_access(client)
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:12")
+        resp = client.patch(f"/api/v1/devices/{device.device_id}", json=body, headers=headers)
+        assert resp.status_code == 400, resp.get_json()
+        assert ctx.devices.get(device.device_id).fragile is False
+
+    def test_a_non_object_body_is_refused(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:13")
+        resp = client.patch(f"/api/v1/devices/{device.device_id}", json=["x"], headers=headers)
+        assert resp.status_code == 400
+
+    def test_an_unknown_device_is_404(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        resp = client.patch("/api/v1/devices/nope", json={"name": "x"}, headers=headers)
+        assert resp.status_code == 404
+
+    def test_editing_needs_a_session(self, api):
+        client, ctx = api
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:14")
+        resp = client.patch(f"/api/v1/devices/{device.device_id}", json={"name": "x"})
+        assert resp.status_code in {401, 403}  # CSRF or missing session, never applied
+        assert ctx.devices.get(device.device_id).name is None
+
+    def test_a_cross_origin_edit_is_refused(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        device = ctx.devices.ensure("AA:BB:CC:DD:EE:15")
+        resp = client.patch(
+            f"/api/v1/devices/{device.device_id}",
+            json={"fragile": False},
+            headers={**headers, "Origin": "https://evil.example"},
+        )
+        assert resp.status_code == 403

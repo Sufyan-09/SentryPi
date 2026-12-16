@@ -188,6 +188,58 @@ def _filter_for_mode(payload: Any, mode: str, keep: frozenset[str] = frozenset()
 _DEVICE_KEYS = frozenset({"device_id"})
 
 
+DEVICE_NAME_MAX = 64
+DEVICE_LABEL_MAX = 32
+DEVICE_LABELS_MAX = 10
+
+
+def _clean_text(value: Any, field: str, limit: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be text")
+    text = " ".join(value.split())  # collapses newlines and runs of spaces
+    if len(text) > limit:
+        raise ValueError(f"{field} must be at most {limit} characters")
+    if any(not ch.isprintable() for ch in text):
+        raise ValueError(f"{field} contains characters that cannot be shown")
+    return text
+
+
+def _parse_device_edit(body: dict[str, Any]) -> dict[str, Any]:
+    """Validate a PATCH /devices/<id> body: ``name``, ``labels`` and ``fragile``."""
+    unknown = set(body) - {"name", "labels", "fragile"}
+    if unknown:
+        raise ValueError(f"unknown field(s): {', '.join(sorted(unknown))}")
+    if not body:
+        raise ValueError("nothing to change: send name, labels or fragile")
+    edit: dict[str, Any] = {}
+    if "name" in body:
+        if body["name"] is None:
+            edit["clear_name"] = True
+        else:
+            name = _clean_text(body["name"], "name", DEVICE_NAME_MAX)
+            if name:
+                edit["name"] = name
+            else:
+                edit["clear_name"] = True
+    if "labels" in body:
+        raw = body["labels"]
+        if not isinstance(raw, list):
+            raise ValueError("labels must be a list of text")
+        labels: list[str] = []
+        for item in raw:
+            label = _clean_text(item, "label", DEVICE_LABEL_MAX)
+            if label and label not in labels:
+                labels.append(label)
+        if len(labels) > DEVICE_LABELS_MAX:
+            raise ValueError(f"at most {DEVICE_LABELS_MAX} labels")
+        edit["labels"] = labels
+    if "fragile" in body:
+        if not isinstance(body["fragile"], bool):
+            raise ValueError("fragile must be true or false")
+        edit["fragile"] = body["fragile"]
+    return edit
+
+
 def _same_origin() -> bool:
     """A state-changing request must come from our own origin."""
     origin = request.headers.get("Origin")
@@ -536,6 +588,23 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             )
         )
 
+    @_route("/api/v1/devices/<device_id>", "PATCH")
+    def edit_device(device_id: str):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return _error("bad_request", "Send a JSON object", 400)
+        try:
+            edit = _parse_device_edit(body)
+        except ValueError as exc:
+            return _error("bad_request", str(exc), 400)
+        try:
+            device = ctx.discovery.edit_device(device_id, now=ctx.clock.now(), **edit)
+        except KeyError:
+            return _error("not_found", "No such device", 404)
+        return _ok(
+            {"ok": True, "device": _filter_for_mode(device.to_dict(), g.mode, _DEVICE_KEYS)}
+        )
+
     @post("/api/v1/devices/<device_id>/verify")
     def verify_device(device_id: str):
         body = request.get_json(silent=True) or {}
@@ -746,8 +815,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/feeds/refresh")
     def feeds_refresh():
-        reports = [r.to_dict() for r in ctx.feeds.refresh_due(ctx.clock.now())]
-        ctx.rules.blocklists.update(ctx.feeds.for_rules())
+        reports = [r.to_dict() for r in ctx.feeds.refresh_due(ctx.clock.now(), force=True)]
+        ctx.rules.load_blocklists(ctx.feeds.for_rules())
         return _ok({"refreshed": reports, "loaded": ctx.rules.available_blocklists()})
 
     @post("/api/v1/scan/run")
@@ -892,6 +961,14 @@ def _diagnostics(ctx: Any) -> dict[str, Any]:
             "observations_by_kind": ctx.aggregator.counters(),
         },
         "anomaly": ctx.anomaly.summary(),
+        "schedule": {
+            "feeds_auto_refresh": ctx.settings.feeds_auto_refresh_on,
+            "feed_refresh": ctx.feed_job.report(),
+            "scan_schedule": ctx.settings.scan_schedule_on,
+            "scan_hour": ctx.scan_scheduler.hour,
+            "nightly_scan": ctx.scan_job.report(),
+            "last_scheduled_scan": ctx.last_scheduled_scan,
+        },
         "audit_chain": ctx.remediation.verify_audit(),
         "llm": ctx.llm.report(),
         "privacy": ctx.geoip.privacy_report(),

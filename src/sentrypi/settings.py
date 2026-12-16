@@ -62,6 +62,15 @@ class Settings(BaseSettings):
 
     nvd_api_key: str = ""
 
+    # Scheduled jobs that reach the internet or scan the LAN. None means "on when
+    # env=prod, off in dev", so tests and simulations never download blocklists or
+    # scan anything unless they ask to.
+    # feeds_auto_refresh: download the Tor, FireHOL and Hagezi lists daily (and at
+    #   startup when none are cached). Rules SR-06, SR-07 and SR-15 need them.
+    # scan_schedule_enabled: the 02:00 vulnerability scan of eligible devices.
+    feeds_auto_refresh: bool | None = None
+    scan_schedule_enabled: bool | None = None
+
     llm_enabled: bool = True
     llm_mode: Literal["template", "llama"] = "template"
     llm_model_path: Path = Path("./data/models/qwen2.5-1.5b-instruct-q4_k_m.gguf")
@@ -195,6 +204,14 @@ class Settings(BaseSettings):
     # IANA name such as "Asia/Karachi" or "UTC". Unset = the host's local time, which is
     # what an appliance wants; simulations pin it so a replay is machine-independent.
     timezone: str | None = None
+
+    @property
+    def feeds_auto_refresh_on(self) -> bool:
+        return self.env == "prod" if self.feeds_auto_refresh is None else self.feeds_auto_refresh
+
+    @property
+    def scan_schedule_on(self) -> bool:
+        return self.env == "prod" if self.scan_schedule_enabled is None else self.scan_schedule_enabled
 
     @field_validator("timezone")
     @classmethod

@@ -506,6 +506,8 @@ async function openDevice(deviceId) {
     body.append(list);
   }
 
+  body.append(deviceEditForm(device));
+
   body.append(el('h3', {}, 'Actions'));
   const actions = el('div', { class: 'row' });
   const targets = [['Block this device', 'block_mac', device.mac]];
@@ -521,6 +523,60 @@ async function openDevice(deviceId) {
   body.append(actions,
     el('p', { class: 'muted small' },
       'Nothing is applied until you confirm. Every action is written to the activity log.'));
+}
+
+/* Owner edits (FR-04): a name of their own, labels, and whether the device may be
+   actively scanned. The server keeps the owner's fragile choice over the
+   classifier and the 72-hour default. */
+function deviceEditForm(device) {
+  const scanNote = el('p', { class: 'muted small' });
+  const fragileBox = el('input', { type: 'checkbox', name: 'fragile' });
+  fragileBox.checked = Boolean(device.fragile);
+  const explain = () => {
+    scanNote.textContent = fragileBox.checked
+      ? 'SentryPi will only watch this device. It will never probe it for weaknesses.'
+      : 'SentryPi may check this device for known weaknesses during the nightly scan at 02:00.';
+  };
+  fragileBox.addEventListener('change', explain);
+  explain();
+
+  const nameInput = el('input', {
+    name: 'name', maxlength: '64', placeholder: device.hostname || device.vendor || 'Name this device',
+  });
+  nameInput.value = device.name || '';
+  const labelsInput = el('input', { name: 'labels', placeholder: 'e.g. kitchen, kids' });
+  labelsInput.value = (device.labels || []).join(', ');
+
+  const save = el('button', { type: 'submit', class: 'primary' }, 'Save');
+  const form = el('form', { class: 'device-edit', novalidate: '' },
+    el('h3', {}, 'About this device'),
+    el('label', {}, 'Name', nameInput),
+    el('label', {}, 'Labels (comma separated)', labelsInput),
+    el('label', { class: 'check' }, fragileBox, 'Fragile: never scan this device'),
+    scanNote,
+    el('div', { class: 'row' }, save));
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const labels = labelsInput.value.split(',').map((v) => v.trim()).filter(Boolean);
+    save.disabled = true;
+    save.setAttribute('aria-busy', 'true');
+    try {
+      await api(`/api/v1/devices/${device.device_id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: nameInput.value.trim() || null, labels, fragile: fragileBox.checked }),
+      });
+      toast('Device updated', 'ok');
+      await refreshDevices();
+      openDevice(device.device_id);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      save.disabled = false;
+      save.removeAttribute('aria-busy');
+    }
+  });
+  return form;
 }
 
 function closeDrawer() {
