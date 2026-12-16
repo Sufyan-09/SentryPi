@@ -273,7 +273,10 @@ li.sev-critical { border-left-color: var(--sev-critical); border-left-width: 6px
 .banner.info { border-color: var(--accent-cyan); }
 
 /* ── drawer, modal, popover surfaces ───────────────────────────── */
-.backdrop, .modal-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: var(--z-modal); }
+/* The drawer's backdrop sits *under* the drawer. It used to share the modal layer (40,
+   above the drawer's 30), so it swallowed every click on the drawer: no device action
+   could be requested from the dashboard. */
+.backdrop, .modal-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: var(--z-backdrop); }
 .drawer {
   position: fixed;
   top: 0; right: 0; bottom: 0;

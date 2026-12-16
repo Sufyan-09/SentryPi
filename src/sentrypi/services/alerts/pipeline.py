@@ -19,6 +19,7 @@ Ordering matters and is deliberate:
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from sentrypi.core.events import (
@@ -26,6 +27,7 @@ from sentrypi.core.events import (
     EV_ALERT_TRANSLATED,
     EventBus,
 )
+from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
 from sentrypi.services.alerts.mitre import MitreMapper
 from sentrypi.storage.repos import AlertRepo, DeviceRepo
@@ -132,13 +134,19 @@ class AlertPipeline:
         # flow_id alone is shared by every signature that fires on one flow; using
         # it as the primary key let a second alert overwrite the first.
         signature_id = event.get("alert", {}).get("signature_id")
+        ts = _eve_timestamp(event.get("timestamp"), now)
+        # The ID names one alert *event*. Signature + flow alone is not enough: the same
+        # signature can fire again on a long flow after the cooldown, and alerts are
+        # stored with INSERT OR REPLACE, so the second would overwrite the first (and
+        # its acknowledgement). The event time in microseconds tells them apart, while
+        # an EVE line read twice still maps to the same row.
+        if event.get("flow_id") is not None:
+            alert_id = f"suri-{signature_id}-{event.get('flow_id')}-{round(ts * 1_000_000)}"
+        else:
+            alert_id = new_id("suri-")  # no flow to anchor on; never collide
         alert = Alert(
-            alert_id=(
-                f"suri-{signature_id}-{event.get('flow_id')}"
-                if event.get("flow_id") is not None
-                else f"suri-{int(now)}-{signature_id}"
-            ),
-            ts=float(event.get("timestamp", now)) if isinstance(event.get("timestamp"), (int, float)) else now,
+            alert_id=alert_id,
+            ts=ts,
             severity=severity,
             title=signature,
             description=f"Signature match from the intrusion detection engine ({category or 'uncategorised'}).",
@@ -161,3 +169,29 @@ class AlertPipeline:
         if self.mitre is not None:
             alert.mitre = self.mitre.for_suricata_category(category)
         return self.submit(Detection(alert=alert, dedup_key=alert.dedup_key or ""), now=now)
+
+
+def _eve_timestamp(value: Any, fallback: float) -> float:
+    """Event time of an EVE record, or ``fallback`` when it cannot be read.
+
+    Suricata writes ``"2026-12-15T20:00:01.123456+0000"`` (offset without a colon).
+    Numbers are accepted as epoch seconds for hand-written fixtures.
+    """
+    if isinstance(value, bool):
+        return fallback
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str) and value:
+        for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+            try:
+                return datetime.strptime(value, fmt).timestamp()
+            except ValueError:
+                continue
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return fallback
+        if parsed.tzinfo is None:
+            return fallback  # an offset-less time is ambiguous; keep ingest time
+        return parsed.timestamp()
+    return fallback

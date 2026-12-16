@@ -1,62 +1,70 @@
-# SentryPi Snort 3 systemd unit (EXAMPLE).
+# Snort 3 IDS for SentryPi (EXAMPLE).
 #
-# Install as /etc/systemd/system/snort.service (operator-installed only).
-# Snort is NOT enabled by default; this unit is a reference for operators.
+# Install as /etc/systemd/system/snort.service. Not enabled by default; the steps are in
+# deploy/snort/README.md. SentryPi never starts or stops Snort: it only follows
+# /var/log/snort/alert_json.txt (SENTRYPI_SNORT_ENABLED=1).
 #
-# Snort runs as an unprivileged user with AF_PACKET capture via libpcap,
-# which requires CAP_NET_RAW. The Flask application (sentrypi.service) does
-# NOT have CAP_NET_RAW — privileged packet capture is isolated to Snort.
+# Snort runs as the unprivileged "snort" user with only the capabilities packet capture
+# needs. The SentryPi process has none of them.
 #
-# CPU and memory limits protect the Raspberry Pi 5. Tune snort_cpu_quota and
-# snort_memory_max in /etc/sentrypi.env.
+# Resource limits protect the Raspberry Pi 5. Change them with a drop-in
+# (systemctl edit snort), not by editing this file.
+#
+# Check this file with: systemd-analyze verify /etc/systemd/system/snort.service
 
 [Unit]
-Description=Snort 3 IDS (optional, SentryPi integration)
-Documentation=file:///opt/sentrypi/docs/snort-integration.md
-After=network-online.target
+Description=Snort 3 IDS (SentryPi sensor)
+Documentation=https://docs.snort.org/
+After=network-online.target sentrypi.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=-/etc/sentrypi.env
-ExecStartPre=/usr/bin/install -d -o snort -g snort -m 0750 /var/log/snort /run/snort
+User=snort
+Group=snort
+# alert_json.txt is created group-readable so the sentrypi user (a member of the snort
+# group) can read it, and nobody else can.
+UMask=0027
+LogsDirectory=snort
+LogsDirectoryMode=0750
+# -k none: checksums are often wrong on a bridge with NIC offloading; do not drop
+# such packets from inspection.
 ExecStart=/usr/local/bin/snort \
-    -c /etc/snort/snort.conf \
-    -A alert_json \
+    -c /usr/local/etc/snort/snort.lua --tweaks sentrypi \
+    -i br0 --daq afpacket \
     -l /var/log/snort \
-    -i br0 \
-    --daq afpacket \
-    --daq-dir /usr/local/lib/daq_s3/lib/daq \
-    --create-pidfile
-# Snort drops privileges after binding the interface; start as root for CAP_NET_RAW,
-# then Snort itself drops to the snort user via its internal -u/--perfmon logic.
-# Operators may instead add a dedicated snort user and use systemd User=snort
-# with AmbientCapabilities=CAP_NET_RAW if their Snort build supports it.
-User=root
-Group=root
-# Resource limits for Raspberry Pi 5 (override via /etc/sentrypi.env):
-CPUQuota=${SENTRYPI_SNORT_CPU_QUOTA:-50%}
-MemoryMax=${SENTRYPI_SNORT_MEMORY_MAX:-512M}
-# Sandboxing
+    -k none -s 65535 \
+    -q
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# Packet capture on br0 needs CAP_NET_RAW; promiscuous mode needs CAP_NET_ADMIN.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+
+# Raspberry Pi 5 limits.
+CPUQuota=50%
+MemoryMax=512M
+
+# Sandboxing. MemoryDenyWriteExecute is deliberately absent: Snort's LuaJIT needs to
+# generate code at run time.
 NoNewPrivileges=yes
-ProtectSystem=full
+ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
 RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
 LockPersonality=yes
-MemoryDenyWriteExecute=yes
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
-AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
-ReadWritePaths=/var/log/snort /run/snort /etc/snort
-RuntimeDirectory=snort
-RuntimeDirectoryMode=0750
-Restart=on-failure
-RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

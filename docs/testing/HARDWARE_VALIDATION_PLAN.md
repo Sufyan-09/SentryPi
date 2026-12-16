@@ -133,14 +133,14 @@
 
 ---
 
-## HIL-13 — Snort 3 on Pi 5 (optional)
+## HIL-13 — Snort 3 on Pi 5 (primary IDS)
 
 | Step | Action | Expected | Result |
 |---|---|---|---|
-| Build/install | Build Snort 3 from source on Pi 5 | Binary installed | UNVERIFIED |
-| Validate config | `snort -T -c /etc/snort/snort.conf` | Config valid | UNVERIFIED |
+| Build/install | `sudo bash deploy/snort/build-snort3.sh` (steps in `deploy/snort/README.md`) | `snort -V` prints 3.x | UNVERIFIED |
+| Validate config | `snort -c /usr/local/etc/snort/snort.lua --tweaks sentrypi -T` | Config valid | UNVERIFIED |
 | Run | `systemctl start snort` | Snort daemon runs | UNVERIFIED |
-| JSON output | Snort writes `alert_json` to log | SentryPi adapter reads alerts | UNVERIFIED |
+| JSON output | Telnet from a LAN device (`nc -vz 203.0.113.1 23`) | Alert "SENTRYPI Telnet connection attempt from a home device" in the dashboard | UNVERIFIED |
 | Resource cap | `CPUQuota=50%`, `MemoryMax=512M` | Snort stays within limits | UNVERIFIED |
 
 ---

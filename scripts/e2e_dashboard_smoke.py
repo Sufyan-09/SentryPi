@@ -8,7 +8,14 @@ UI as a user would:
 2. the forced first-login password change appears (T-AU-01) and works;
 3. the main view loads and live alerts arrive in the feed;
 4. Home (Layman) mode shows no rule IDs; Professional mode shows them (T-UI-02);
-5. no JavaScript error, failed request, or CSP violation occurs throughout.
+5. monitoring consent is recorded, and an alert can be acknowledged;
+6. a device opens in the drawer; a block request does nothing until confirmed
+   (cancel executes nothing), and a confirmed block is executed and shown in the
+   activity log with a verified audit chain;
+7. the System tab shows live diagnostics;
+8. no JavaScript error, failed request, or CSP violation occurs throughout.
+
+A wrong password is refused first, so the login error path is covered too.
 
 Usage:  python scripts/e2e_dashboard_smoke.py [--chrome /usr/bin/google-chrome] [--screenshot out.png]
 
@@ -116,9 +123,14 @@ def main() -> int:
             page.on("requestfailed", on_failed)
             page.on("response", on_response)
 
-            print("==> login screen")
+            print("==> login screen; a wrong password is refused")
             page.goto(base + "/")
             expect(page.locator("#login-view")).to_be_visible()
+            expect(page.locator("#app")).to_be_hidden()
+            expected_401.add(f"{base}/api/v1/auth/login")
+            page.fill("#login-form input[name=password]", "not-the-password")
+            page.click("#login-form button[type=submit]")
+            expect(page.locator("#login-error")).to_be_visible(timeout=10_000)
             expect(page.locator("#app")).to_be_hidden()
             page.fill("#login-form input[name=password]", SEED)
             page.click("#login-form button[type=submit]")
@@ -145,6 +157,60 @@ def main() -> int:
             page.wait_for_function(
                 "() => /\\bSR-\\d{2}\\b/.test(document.querySelector('#alert-feed').innerText)",
                 timeout=15_000,
+            )
+
+            print("==> monitoring consent is recorded")
+            banner = page.locator("#consent-banner")
+            if banner.is_visible():
+                banner.get_by_role("button").click()
+                expect(banner).to_be_hidden(timeout=10_000)
+
+            print("==> an alert can be acknowledged")
+            ack = page.locator("#alert-feed button", has_text="Acknowledge").first
+            expect(ack).to_be_visible(timeout=15_000)
+            with page.expect_response(lambda r: r.url.endswith("/acknowledge")) as ack_response:
+                ack.click()
+            if ack_response.value.status != 200:
+                problems.append(f"acknowledge returned HTTP {ack_response.value.status}")
+            expect(page.locator("#alert-feed", has_text="acknowledged")).to_be_visible(timeout=10_000)
+
+            print("==> device drawer; a block does nothing until confirmed")
+            page.click(".tab[data-tab=devices]")
+            card = page.locator("#device-grid .device-card").first
+            expect(card).to_be_visible(timeout=15_000)
+            card.click()
+            expect(page.locator("#device-drawer")).to_be_visible(timeout=10_000)
+            block = page.locator("#drawer-body button", has_text="Block this device")
+            block.click()
+            expect(page.locator("#modal")).to_be_visible(timeout=10_000)
+            page.click("#modal-cancel")
+            expect(page.locator("#modal")).to_be_hidden()
+            # The request itself is audited ("requested"); nothing may be executed.
+            history = page.request.get(f"{base}/api/v1/remediation/history?limit=20").json()
+            if any(e.get("action") == "block_mac" and e.get("status") == "executed" for e in history):
+                problems.append("a cancelled block was executed")
+
+            print("==> a confirmed block is applied and audited")
+            block.click()
+            expect(page.locator("#modal")).to_be_visible(timeout=10_000)
+            with page.expect_response(lambda r: r.url.endswith("/remediation/confirm")) as confirm:
+                page.click("#modal-confirm")
+            if confirm.value.status != 200 or not confirm.value.json().get("ok"):
+                problems.append(f"confirmed block failed: HTTP {confirm.value.status} {confirm.value.text()}")
+            expect(page.locator("#modal")).to_be_hidden(timeout=10_000)
+            page.keyboard.press("Escape")
+            if page.locator("#device-drawer").is_visible():
+                page.click("#drawer-backdrop", force=True)
+            page.click(".tab[data-tab=audit]")
+            expect(page.locator("#audit-rows tr", has_text="block_mac").filter(has_text="executed")
+                   ).to_be_visible(timeout=10_000)
+            expect(page.locator("#audit-integrity")).to_contain_text("chain verified", timeout=10_000)
+
+            print("==> System tab shows diagnostics")
+            page.click(".tab[data-tab=system]")
+            page.wait_for_function(
+                "() => document.querySelector('#diagnostics').textContent.trim().startsWith('{')",
+                timeout=10_000,
             )
 
             print("==> traffic map markers are positioned (no CSP-blocked inline style)")

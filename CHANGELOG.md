@@ -11,11 +11,74 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 
 ## [Unreleased]
 
+### Added
+- **Log followers resume after a restart.** Snort, Suricata, Zeek and Pi-hole/AdGuard
+  followers save their file and byte offset in `app_settings` and resume there, so alerts
+  written while SentryPi was stopped are ingested once, with nothing replayed. A saved place
+  older than 24 hours is ignored. When a log is rotated by renaming it in its directory,
+  the old file's unread tail is read before the new file.
+- **CI job `snort`:** builds Snort 3 from the pinned sources (cached by the build script's
+  hash) and runs the real-Snort tests on every pull request, with no skips allowed. It is
+  part of "CI result".
+- **Browser test:** also covers a refused wrong password, monitoring consent, acknowledging
+  an alert, the device drawer, a block request that is cancelled (nothing executed) and one
+  that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
+
+### Security
+- **Nmap adapter:** the "LAN only" check used Python's `is_private`, which also accepts
+  255.255.255.255, 240.0.0.0/4, 0.0.0.0/8, documentation ranges and the NAT64 local-use
+  prefix 64:ff9b:1::/48 (which a NAT64 gateway translates to internet hosts). Targets now
+  have to be in an explicit allow-list (RFC 1918, CGNAT, IPv6 ULA). The injected
+  `FragileClassifier` is now consulted, so a scan-sensitive device that was never flagged
+  by hand is refused, and an address that is not a discovered device is refused because its
+  fragility cannot be judged. Expired consent requests are forgotten.
+
 ### Fixed
+- **Dashboard:** nothing in the device drawer could be clicked, so no block, rate limit or
+  trust action could be requested from the UI. The drawer's backdrop shared the modal layer
+  and sat above the drawer; it now sits below it. Found by the extended browser test.
+- **Backup restore:** the pre-restore safety backup ran retention, which deleted the backup
+  being restored when it was older than `retention_days`; the restore then failed and the
+  backup was gone. Retention now never prunes the backup being restored.
+- **Suricata:** a signature re-firing on the same flow after the cooldown overwrote the
+  first alert (and its acknowledgement), and two alerts without a `flow_id` in the same
+  second collided. Alert IDs now include the event time, or are random without a flow.
 - `python -m sentrypi.sim.runner <scenario>` no longer crashes with "unable to open database
   file" in a fresh checkout; it creates `./data/` as the server does.
+- **Zeek:** no longer crashes the application tick on Zeek's default JSON (epoch-number
+  timestamps), and reads Zeek's real `id.orig_h`/`id.resp_h` keys. Only `notice.log` now
+  becomes alerts; `conn`/`dns`/`http`/`ssl`/`files` records used to raise one alert per
+  connection. `SENTRYPI_ZEEK_LOG_FILES` now defaults to `["notice.log"]`. Existing notices
+  are not replayed on restart.
+- **Pi-hole / AdGuard Home:** alerts on **blocked** lookups, including from LAN clients.
+  Before, every query from a private address was dropped, so it never alerted in a home
+  network. Reads Pi-hole v5 and v6 text logs and AdGuard Home's JSON query log. The default
+  log path is now `/var/log/pihole/pihole.log`. The log is not replayed on restart.
+- **Zeek and Pi-hole / AdGuard log reading:** a line read while the tool was still writing
+  it was consumed as malformed and its alert lost, and Zeek noticed rotation only when the
+  new file was smaller than the old read position. Both now follow their logs with the
+  shared `LineTailer` (complete lines only, rotation by inode), as Snort and Suricata do.
+  The tailer now counts its position in bytes on a binary handle, so CRLF line endings and
+  invalid UTF-8 no longer shift it, and reads at most 4 MiB per poll.
+- **Suricata:** alerts keep Suricata's event time instead of the time SentryPi read them.
+- **Snort 3:** alerts keep Snort's event time (`seconds`, or either Snort timestamp
+  layout), and are named and graded from `msg`/`priority` when Snort writes them. A restart
+  no longer re-reads the whole alert log, partial lines are no longer lost, and ingestion
+  no longer requires the Snort binary on the SentryPi host.
+
+### Added
+- **Snort 3 deployment:** `deploy/snort/build-snort3.sh` builds LibDAQ 3 and Snort 3 from
+  source (Snort 3 has no Debian package); `deploy/snort/README.md` gives the setup steps;
+  `config/snort/sentrypi.lua` configures Snort 3 for SentryPi; `config/snort/rules/sentrypi.rules`
+  holds starter rules. `tests/integration/test_snort_real.py` runs the real Snort binary. The build script pins each release tag to a reviewed commit and refuses to build from
+  any other commit.
 
 ### Changed
+- **Snort 3 is the primary IDS.** `config/snort/snort.conf.example` and the other Snort 2
+  syntax examples were removed. `deploy/systemd/snort.service.example` was rewritten: it
+  silently dropped its CPU and memory limits (`${VAR:-default}` is not systemd syntax), ran as root, and blocked LuaJIT with
+  `MemoryDenyWriteExecute`. `SENTRYPI_SNORT_CONFIG` now defaults to
+  `/usr/local/etc/snort/snort.lua`.
 - **Documentation:** one current status page, `docs/STATUS.md`. Superseded roadmaps,
   status reports, audits and session hand-offs moved to `docs/history/`, with an index of
   which claims are out of date.

@@ -32,7 +32,7 @@ def _make_alert_json(alerts):
 # Snort alert_json fixtures (mirror Snort's real output fields).
 SAMPLE_ALERTS = [
     {
-        "timestamp": "11-14-22:13:20.123456",
+        "timestamp": "11/14-22:13:20.123456",
         "pkt_num": 1,
         "proto": "TCP",
         "pkt_gen": "stream_tcp",
@@ -50,7 +50,7 @@ SAMPLE_ALERTS = [
         "rev": 1,
     },
     {
-        "timestamp": "11-14-22:13:21.654321",
+        "timestamp": "11/14-22:13:21.654321",
         "pkt_num": 2,
         "proto": "TCP",
         "pkt_gen": "stream_tcp",
@@ -69,13 +69,13 @@ SAMPLE_ALERTS = [
     },
     {
         # Malformed entry that must be skipped (missing rule + msg).
-        "timestamp": "11-14-22:13:22.000000",
+        "timestamp": "11/14-22:13:22.000000",
         "proto": "UDP",
         "src_ap": "192.168.50.1:53",
         "dst_ap": "198.51.100.20:53",
     },
     {
-        "timestamp": "11-14-22:13:23.000000",
+        "timestamp": "11/14-22:13:23.000000",
         "proto": "TCP",
         "src_ap": "198.51.100.10:44444",
         "dst_ap": "192.168.50.20:23",
@@ -109,7 +109,7 @@ def test_snort_ingest_stores_alerts(tmp_path):
         secret_key="test-secret-key-that-is-long-enough-for-hs256",
         snort_enabled=True,
         snort_binary="snort",
-        snort_config="/etc/snort/snort.conf",
+        snort_config="/usr/local/etc/snort/snort.lua",
         snort_alert_log=str(tmp_path / "snort" / "alert_json.txt"),
     )
     clock = FrozenClock(start=NOW)
@@ -166,7 +166,7 @@ def test_snort_dedup_via_pipeline(tmp_path):
         secret_key="test-secret-key-that-is-long-enough-for-hs256",
         snort_enabled=True,
         snort_binary="snort",
-        snort_config="/etc/snort/snort.conf",
+        snort_config="/usr/local/etc/snort/snort.lua",
         snort_alert_log=str(tmp_path / "snort" / "alert_json.txt"),
     )
     clock = FrozenClock(start=NOW)
@@ -204,7 +204,7 @@ def test_snort_disabled_is_noop(tmp_path):
         secret_key="test-secret-key-that-is-long-enough-for-hs256",
         snort_enabled=False,
         snort_binary="snort",
-        snort_config="/etc/snort/snort.conf",
+        snort_config="/usr/local/etc/snort/snort.lua",
         snort_alert_log=str(tmp_path / "snort" / "alert_json.txt"),
     )
     clock = FrozenClock(start=NOW)
@@ -220,8 +220,8 @@ def test_snort_disabled_is_noop(tmp_path):
     app.stop()
 
 
-def test_snort_missing_binary_degrades_gracefully(tmp_path, monkeypatch):
-    """When the Snort binary is missing, the adapter is disabled but the app starts."""
+def test_snort_without_binary_or_log_is_harmless(tmp_path, monkeypatch):
+    """No Snort binary on this host and no alert log yet: the app starts and reads nothing."""
     monkeypatch.setattr("shutil.which", lambda name: None)
     settings = Settings(
         data_dir=tmp_path,
@@ -234,7 +234,7 @@ def test_snort_missing_binary_degrades_gracefully(tmp_path, monkeypatch):
         secret_key="test-secret-key-that-is-long-enough-for-hs256",
         snort_enabled=True,
         snort_binary="/nonexistent/snort",
-        snort_config="/etc/snort/snort.conf",
+        snort_config="/usr/local/etc/snort/snort.lua",
         snort_alert_log=str(tmp_path / "snort" / "alert_json.txt"),
     )
     clock = FrozenClock(start=NOW)
@@ -243,7 +243,54 @@ def test_snort_missing_binary_degrades_gracefully(tmp_path, monkeypatch):
     )
     app.start()
 
-    assert app.snort.enabled is False
+    # SentryPi only reads Snort's log, so a missing binary does not disable ingestion;
+    # a log that does not exist yet just yields nothing until Snort creates it.
+    assert app.snort.enabled is True
     assert app.snort.poll(now=NOW) == 0
+    assert app.snort.status().alert_log_present is False
 
     app.stop()
+
+
+def test_alerts_written_while_sentrypi_is_stopped_are_ingested_once(tmp_path):
+    """A restart resumes Snort's log where it stopped: no gap, no replay."""
+    settings = Settings(
+        data_dir=tmp_path,
+        db_path=tmp_path / "sentrypi.db",
+        env="dev",
+        hal="mock",
+        cache_backend="memory",
+        llm_mode="template",
+        config_dir=ROOT / "config",
+        secret_key="test-secret-key-that-is-long-enough-for-hs256",
+        snort_enabled=True,
+        snort_alert_log=str(tmp_path / "snort" / "alert_json.txt"),
+    )
+    log_path = Path(settings.snort_alert_log)
+    _write_alerts(log_path, [])
+
+    def run_once(alerts):
+        app = Application(settings, clock=FrozenClock(start=NOW), notify=False)
+        app.start()
+        try:
+            if alerts:
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(_make_alert_json(alerts))
+            app.snort.poll(now=NOW)
+            return {a.rule_id for a in app.alerts.list(limit=50) if a.source == "snort"}
+        finally:
+            app.stop()
+
+    first, second = SAMPLE_ALERTS[0], SAMPLE_ALERTS[1]
+    assert run_once([first]) == {"1:1000001"}
+    # Snort writes an alert while SentryPi is stopped.
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(_make_alert_json([second]))
+    stored = run_once([])
+    assert stored == {"1:1000001", f"{second['gid']}:{second['sid']}"}
+    app = Application(settings, clock=FrozenClock(start=NOW), notify=False)
+    app.start()
+    try:
+        assert app.snort.poll(now=NOW) == 0  # nothing replayed on the next restart
+    finally:
+        app.stop()

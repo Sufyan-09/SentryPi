@@ -1,0 +1,24 @@
+# SentryPi rules for Snort 3.
+#
+# Loaded by config/snort/sentrypi.lua. Local rules use SIDs 1000001 and up. Snort 3
+# rule syntax: https://docs.snort.org/rules/
+#
+# These are a small starting set aimed at home IoT devices. Broader coverage comes from
+# the Snort 3 community ruleset (deploy/snort/README.md, "Rules").
+
+# Telnet is how Mirai-style botnets spread. A home device should never open it.
+alert tcp $HOME_NET any -> any [23,2323] (
+    msg:"SENTRYPI Telnet connection attempt from a home device";
+    flags:S; classtype:attempted-admin;
+    sid:1000001; rev:1; )
+
+alert tcp !$HOME_NET any -> $HOME_NET [23,2323] (
+    msg:"SENTRYPI Telnet connection attempt from outside to a home device";
+    flags:S; classtype:attempted-admin;
+    sid:1000002; rev:1; )
+
+# Looking up a Tor hidden-service name through ordinary DNS.
+alert udp $HOME_NET any -> any 53 (
+    msg:"SENTRYPI DNS lookup of a Tor .onion name";
+    content:"|05|onion|00|", nocase; classtype:policy-violation; priority:3;
+    sid:1000003; rev:1; )

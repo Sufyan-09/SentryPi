@@ -77,7 +77,8 @@ class TestNmapAdapterValidation:
 
     def test_private_lan_targets_are_accepted(self) -> None:
         adapter = NmapAdapter(FakeDeviceRepo())
-        for ip in ("192.168.1.1", "10.0.0.1", "172.16.0.1", "100.64.0.9", "fd00::1"):
+        for ip in ("192.168.1.1", "10.0.0.1", "172.16.0.1", "100.64.0.9", "fd00::1",
+                   "::ffff:192.168.1.1"):
             assert adapter._validate_target(ip) is True, ip
 
     def test_public_and_special_targets_are_refused(self) -> None:
@@ -88,7 +89,10 @@ class TestNmapAdapterValidation:
         adapter = NmapAdapter(FakeDeviceRepo())
         for ip in ("1.2.3.4", "8.8.8.8", "2001:4860:4860::8888", "127.0.0.1", "::1",
                    "169.254.1.1", "fe80::1", "224.0.0.1", "0.0.0.0", "203.0.113.5",
-                   "not-an-ip", ""):
+                   # Python's is_private says True for all of these:
+                   "255.255.255.255", "240.0.0.1", "0.1.2.3", "192.0.0.8", "198.18.0.1",
+                   "2001:db8::1", "64:ff9b:1::808:808", "100::1", "2001:2::1",
+                   "::ffff:8.8.8.8", "not-an-ip", ""):
             assert adapter._validate_target(ip) is False, ip
 
     def test_validate_ports(self) -> None:
@@ -353,6 +357,37 @@ class TestScanGuards:
             adapter.grant_consent(req.consent_token)
             assert adapter.scan(LAN_IP, [22], consent_token=req.consent_token) is None
         assert scanner.calls == []
+
+    def test_classifier_blocks_a_scan_sensitive_device_not_yet_flagged(self):
+        """Regression: the injected FragileClassifier was never consulted."""
+        scanner = RecordingScanner()
+        camera = _laptop(hostname="garden-camera", vendor="Hikvision")
+        adapter = NmapAdapter(FakeDeviceRepo([camera]), scanner=scanner)
+        assert adapter.scan_request(LAN_IP, [22]) is None
+        req = adapter.request_consent(LAN_IP, "22", "forced")
+        adapter.grant_consent(req.consent_token)
+        assert adapter.scan(LAN_IP, [22], consent_token=req.consent_token) is None
+        assert scanner.calls == []
+
+    def test_an_undiscovered_address_is_refused(self):
+        """Fragility cannot be judged for a host the appliance has never seen."""
+        scanner = RecordingScanner()
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), scanner=scanner)
+        assert adapter.scan_request("192.168.1.99", [22]) is None
+        req = adapter.request_consent("192.168.1.99", "22", "forced")
+        adapter.grant_consent(req.consent_token)
+        assert adapter.scan("192.168.1.99", [22], consent_token=req.consent_token) is None
+        assert scanner.calls == []
+
+    def test_expired_requests_are_forgotten(self, monkeypatch):
+        adapter = NmapAdapter(FakeDeviceRepo([_laptop()]), consent_ttl_s=10)
+        clock = [1000.0]
+        monkeypatch.setattr("sentrypi.services.nmap.time.time", lambda: clock[0])
+        for _ in range(5):
+            adapter.scan_request(LAN_IP, [22])
+        clock[0] += 60
+        adapter.scan_request(LAN_IP, [22])
+        assert len(adapter._requests) == 1
 
     def test_fragile_guard_works_with_a_repo_without_get_by_ip(self):
         """The real DeviceRepo has no get_by_ip; the guard must still find the device."""

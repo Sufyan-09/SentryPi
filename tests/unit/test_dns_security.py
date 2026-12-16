@@ -108,26 +108,26 @@ def test_read_log_skips_malformed(tmp_path):
 # --------------------------------------------------------------------------- normalization
 
 
-def test_normalize_dns_alert(settings):
+def test_normalize_blocked_query_from_lan_client(settings):
+    """A LAN device looking up a blocked domain is the signal, so it must alert."""
     adapter = DnsSecurityAdapter(settings)
     raw = {
-        "timestamp": "2024-01-15T10:30:45.123456Z",
-        "query_type": "A",
-        "msg": "example.com",
-        "domain": "example.com",
-        "client": "1.2.3.4",
+        "domain": "evil-c2.example",
+        "client": "192.168.1.50",
         "provider": "pihole",
+        "blocked": True,
+        "block_reason": "gravity blocked",
     }
     detection = adapter._normalize(raw)
     assert detection is not None
     assert detection.alert.source == "dns_security"
     assert detection.alert.severity == Severity.LOW
-    assert detection.alert.device_id is None
+    assert detection.alert.title == "Blocked DNS lookup: evil-c2.example"
     assert detection.alert.evidence["sensor"] == "dns_security"
     assert detection.alert.evidence["provider"] == "pihole"
-    assert detection.alert.evidence["query_type"] == "A"
-    assert detection.alert.evidence["src_ip"] == "1.2.3.4"
-    assert detection.alert.evidence["domain"] == "example.com"
+    assert detection.alert.evidence["src_ip"] == "192.168.1.50"
+    assert detection.alert.evidence["block_reason"] == "gravity blocked"
+    assert detection.dedup_key == "dns|blocked|evil-c2.example|192.168.1.50"
 
 
 def test_normalize_returns_none_for_empty(settings):
@@ -135,29 +135,102 @@ def test_normalize_returns_none_for_empty(settings):
     assert adapter._normalize({}) is None
 
 
-def test_normalize_skips_private_ip(settings):
+def test_normalize_ignores_ordinary_queries(settings):
+    """Unblocked queries are traffic, not detections, whatever the client address."""
     adapter = DnsSecurityAdapter(settings)
-    raw = {
-        "query_type": "A",
-        "domain": "example.com",
-        "client": "192.168.1.50",
-        "provider": "pihole",
-    }
-    detection = adapter._normalize(raw)
-    # 192.168.1.50 is private, should be skipped
-    assert detection is None
+    for client in ("192.168.1.50", "1.2.3.4"):
+        raw = {"query_type": "A", "domain": "example.com", "client": client, "provider": "pihole"}
+        assert adapter._normalize(raw) is None
 
 
-def test_normalize_allows_public_ip(settings):
-    adapter = DnsSecurityAdapter(settings)
-    raw = {
-        "query_type": "A",
-        "domain": "example.com",
-        "client": "1.2.3.4",
-        "provider": "pihole",
-    }
-    detection = adapter._normalize(raw)
-    assert detection is not None
+# Real Pi-hole output: the client is on the query line, the verdict on the next line.
+PIHOLE_LOG = (
+    "Dec 15 20:00:01 dnsmasq[812]: query[A] www.example.com from 192.168.1.20\n"
+    "Dec 15 20:00:01 dnsmasq[812]: forwarded www.example.com to 1.1.1.1\n"
+    "Dec 15 20:00:01 dnsmasq[812]: reply www.example.com is 93.184.216.34\n"
+    "Dec 15 20:00:02 dnsmasq[812]: query[A] evil-c2.example from 192.168.1.50\n"
+    "Dec 15 20:00:02 dnsmasq[812]: gravity blocked evil-c2.example is 0.0.0.0\n"
+    "Dec 15 20:00:03: query[AAAA] tracker.example from 192.168.1.51\n"
+    "Dec 15 20:00:03: regex denied tracker.example is ::\n"
+)
+
+
+def _write_log(settings, text, mode="w"):
+    path = Path(settings.dns_security_log_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open(mode, encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def test_poll_pihole_log_alerts_only_on_blocks(settings):
+    _write_log(settings, "")
+    pipeline = FakePipeline()
+    adapter = DnsSecurityAdapter(settings, pipeline=pipeline)
+    assert adapter.start() is True
+    _write_log(settings, PIHOLE_LOG, mode="a")
+    assert adapter.poll(now=1.0) == 2
+    got = {(d.alert.evidence["domain"], d.alert.evidence["src_ip"]) for d in pipeline.submitted}
+    assert got == {("evil-c2.example", "192.168.1.50"), ("tracker.example", "192.168.1.51")}
+
+
+def test_poll_does_not_replay_existing_log_on_start(settings):
+    _write_log(settings, PIHOLE_LOG)
+    pipeline = FakePipeline()
+    adapter = DnsSecurityAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    assert adapter.poll(now=1.0) == 0
+    assert pipeline.submitted == []
+
+
+def test_line_read_while_pihole_is_writing_it_is_not_lost(settings):
+    """Regression: a half-written block line was consumed and the alert lost."""
+    _write_log(settings, "")
+    pipeline = FakePipeline()
+    adapter = DnsSecurityAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write_log(
+        settings,
+        "Dec 15 20:00:01 dnsmasq[1]: query[A] evil.example from 192.168.1.5\n"
+        "Dec 15 20:00:01 dnsmasq[1]: gravity blo",
+        mode="a",
+    )
+    assert adapter.poll(now=1.0) == 0
+    _write_log(settings, "cked evil.example is 0.0.0.0\n", mode="a")
+    assert adapter.poll(now=2.0) == 1
+    assert pipeline.submitted[0].alert.evidence["src_ip"] == "192.168.1.5"
+
+
+def test_poll_follows_a_rotated_log(settings):
+    _write_log(settings, "")
+    pipeline = FakePipeline()
+    adapter = DnsSecurityAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write_log(settings, PIHOLE_LOG, mode="a")
+    assert adapter.poll(now=1.0) == 2
+    path = Path(settings.dns_security_log_path)
+    path.rename(path.with_name("query.log.1"))
+    _write_log(settings, PIHOLE_LOG + PIHOLE_LOG.replace("evil-c2", "other-c2"))
+    assert adapter.poll(now=2.0) == 4
+
+
+def test_poll_adguard_json_querylog(settings):
+    _write_log(settings, "")
+    pipeline = FakePipeline()
+    adapter = DnsSecurityAdapter(settings, pipeline=pipeline)
+    adapter.start()
+    _write_log(
+        settings,
+        '{"T":"2026-12-15T20:00:01Z","QH":"ok.example","QT":"A","IP":"192.168.1.20",'
+        '"Result":{},"Elapsed":1200}\n'
+        '{"T":"2026-12-15T20:00:02Z","QH":"evil-c2.example","QT":"A","IP":"192.168.1.50",'
+        '"Result":{"IsFiltered":true,"Reason":3},"Elapsed":900}\n',
+        mode="a",
+    )
+    assert adapter.poll(now=1.0) == 1
+    alert = pipeline.submitted[0].alert
+    assert alert.evidence["provider"] == "adguard"
+    assert alert.evidence["domain"] == "evil-c2.example"
+    assert alert.evidence["src_ip"] == "192.168.1.50"
 
 
 # --------------------------------------------------------------------------- status

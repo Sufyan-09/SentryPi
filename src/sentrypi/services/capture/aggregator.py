@@ -26,7 +26,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from sentrypi.core.events import EV_METRICS_TICK, EventBus
 from sentrypi.core.models import MetricSnapshot, Observation
@@ -233,54 +233,235 @@ class MetricAggregator:
         self._counts.clear()
 
 
-class EveTailer:
-    """Follows Suricata's ``eve.json`` and yields parsed alert records (REL-04)."""
+class Checkpoints(Protocol):
+    """Where a :class:`LineTailer` keeps its place (``SettingsRepo`` fits)."""
 
-    def __init__(self, path: str | Path, *, from_start: bool = True) -> None:
+    def get(self, key: str, default: Any = None) -> Any: ...
+
+    def set(self, key: str, value: Any) -> None: ...
+
+
+class LineTailer:
+    """Follows a line-oriented log file written by another process.
+
+    Only complete (newline-terminated) lines are returned; a partially written last line
+    stays in the file for the next poll. Rotation is detected by a new inode, truncation
+    by the file shrinking; either restarts reading at the top of the current file. The
+    position is counted in bytes on a binary handle, so CRLF endings and invalid UTF-8
+    cannot make it drift.
+
+    Where reading starts:
+
+    * With ``checkpoints`` and a saved place younger than ``max_resume_age_s``, it resumes
+      exactly where it stopped, so lines written while SentryPi was stopped are read once
+      and nothing is replayed. If the file was rotated meanwhile, the rest of the old file
+      is read first (see below) and the new file from its top.
+    * Otherwise ``from_start=False`` begins at the current end of the file (a missing file
+      counts as empty), so a first start does not replay history; ``from_start=True``
+      begins at the top.
+
+    When the file is rotated by renaming it within its directory (Snort's
+    ``alert_json.txt.<time>``, ``pihole.log.1``, AdGuard's ``querylog.json.1``), the
+    renamed file is found by its inode and its unread tail is read before the new file,
+    so lines written just before the rotation are not lost. A rotation that moves the
+    file to another directory, or truncates it in place (``copytruncate``), can still lose
+    the lines written after the last poll.
+    """
+
+    #: Most bytes read per poll, so a large backlog is consumed over several ticks.
+    max_read = 4 * 1024 * 1024
+    #: A saved place older than this is ignored, so a long-stopped appliance does not
+    #: flood the operator with stale alerts when it comes back.
+    max_resume_age_s = 24 * 3600
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        from_start: bool = True,
+        checkpoints: Checkpoints | None = None,
+        checkpoint_key: str | None = None,
+    ) -> None:
         self.path = Path(path)
-        self._position = 0 if from_start else self._size()
         self._inode: int | None = None
-        self.malformed = 0
+        self._position = 0
+        self._checkpoints = checkpoints
+        self._key = checkpoint_key or f"tailer:{self.path}"
+        self._saved: tuple[int | None, int] | None = None
+        self.resumed = False
+        if self._resume():
+            return
+        if not from_start:
+            try:
+                stat = self.path.stat()
+            except OSError:
+                pass
+            else:
+                self._position, self._inode = stat.st_size, stat.st_ino
 
-    def _size(self) -> int:
+    @property
+    def position(self) -> int:
+        """Byte offset of the next unread line."""
+        return self._position
+
+    # ------------------------------------------------------------------ checkpoints
+    def _resume(self) -> bool:
+        if self._checkpoints is None:
+            return False
         try:
-            return self.path.stat().st_size
-        except OSError:
-            return 0
+            saved = self._checkpoints.get(self._key)
+        except Exception:  # noqa: BLE001 - a broken store must not stop ingestion
+            log.exception("cannot read the saved position of %s", self.path)
+            return False
+        if not isinstance(saved, dict):
+            return False
+        try:
+            inode = int(saved["inode"]) if saved.get("inode") is not None else None
+            position = int(saved["position"])
+            saved_at = float(saved["saved_at"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if position < 0 or not 0 <= time.time() - saved_at <= self.max_resume_age_s:
+            return False
+        self._inode, self._position = inode, position
+        self._saved = (inode, position)
+        self.resumed = True
+        log.info("%s: resuming at byte %d from the saved position", self.path, position)
+        return True
 
-    def poll(self) -> list[dict[str, Any]]:
-        """Read new complete lines. A partial trailing line is left for next time."""
-        if not self.path.exists():
+    def _save(self) -> None:
+        if self._checkpoints is None or self._saved == (self._inode, self._position):
+            return
+        try:
+            self._checkpoints.set(
+                self._key,
+                {"inode": self._inode, "position": self._position, "saved_at": time.time()},
+            )
+        except Exception:  # noqa: BLE001 - a broken store must not stop ingestion
+            log.exception("cannot save the position of %s", self.path)
+            return
+        self._saved = (self._inode, self._position)
+
+    # ------------------------------------------------------------------ reading
+    def _rotated_tail(self, inode: int, position: int, device: int) -> list[str]:
+        """Unread lines of the file that was rotated away, if it is still in the directory."""
+        try:
+            candidates = list(self.path.parent.iterdir())
+        except OSError:
             return []
-        stat = self.path.stat()
+        for candidate in candidates:
+            if candidate.name == self.path.name:
+                continue
+            try:
+                stat = candidate.stat()
+            except OSError:
+                continue
+            if stat.st_ino != inode or stat.st_dev != device or stat.st_size <= position:
+                continue
+            try:
+                with candidate.open("rb") as fh:
+                    fh.seek(position)
+                    data = fh.read(self.max_read)
+            except OSError:
+                return []
+            log.info("%s rotated to %s; read its last %d bytes", self.path, candidate.name, len(data))
+            # The rotated file is complete, so a final line without a newline is whole.
+            return [
+                raw.decode("utf-8", errors="replace").rstrip("\r")
+                for raw in data.split(b"\n")
+                if raw.strip()
+            ]
+        return []
+
+    def poll_lines(self) -> list[str]:
+        """New complete lines (without their line ending), oldest first."""
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            return []
+        lines: list[str] = []
         if self._inode is not None and stat.st_ino != self._inode:
-            log.info("eve.json rotated; restarting from the top")
+            log.info("%s rotated; restarting from the top", self.path)
+            lines = self._rotated_tail(self._inode, self._position, stat.st_dev)
             self._position = 0
         self._inode = stat.st_ino
         if stat.st_size < self._position:
+            log.info("%s truncated; restarting from the top", self.path)
             self._position = 0
+        if stat.st_size == self._position:
+            self._save()
+            return lines
 
-        events: list[dict[str, Any]] = []
-        with self.path.open("r", encoding="utf-8", errors="replace") as fh:
+        with self.path.open("rb") as fh:
             fh.seek(self._position)
-            for line in fh:
-                if not line.endswith("\n"):
-                    break  # truncated final line — try again after the next write
-                self._position += len(line.encode("utf-8"))
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    self.malformed += 1
-                    log.debug("skipping malformed eve.json line (%d so far)", self.malformed)
-                    continue
-                if record.get("event_type") == "alert":
-                    events.append(record)
+            data = fh.read(self.max_read)
+        end = data.rfind(b"\n")
+        if end < 0:
+            if len(data) >= self.max_read:
+                # One line longer than max_read: no log writes that; skip past it.
+                log.warning("%s: skipping an over-long line at byte %d", self.path, self._position)
+                self._position += len(data)
+            self._save()
+            return lines  # only a partial line so far
+        self._position += end + 1
+        self._save()
+        lines.extend(
+            raw.decode("utf-8", errors="replace").rstrip("\r")
+            for raw in data[:end].split(b"\n")
+        )
+        return lines
+
+
+class JsonLineTailer(LineTailer):
+    """Follows a JSON-lines log file (see :class:`LineTailer`).
+
+    Malformed lines and non-object JSON are counted in ``malformed`` instead of raised.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        from_start: bool = True,
+        checkpoints: Checkpoints | None = None,
+        checkpoint_key: str | None = None,
+    ) -> None:
+        super().__init__(
+            path, from_start=from_start, checkpoints=checkpoints, checkpoint_key=checkpoint_key
+        )
+        self.malformed = 0
+
+    def poll(self) -> list[dict[str, Any]]:
+        """Parsed records from new complete lines that :meth:`_keep` accepts."""
+        events: list[dict[str, Any]] = []
+        for line in self.poll_lines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                record = None
+            if not isinstance(record, dict):
+                self.malformed += 1
+                log.debug("skipping malformed line in %s (%d so far)", self.path, self.malformed)
+                continue
+            if self._keep(record):
+                events.append(record)
         return events
+
+    def _keep(self, record: dict[str, Any]) -> bool:
+        """Whether a parsed record is returned. Subclasses narrow this."""
+        return True
 
     def stream(self, stop: threading.Event, interval: float = 0.5) -> Iterator[dict[str, Any]]:
         while not stop.is_set():
             yield from self.poll()
             time.sleep(interval)
+
+
+class EveTailer(JsonLineTailer):
+    """Follows Suricata's ``eve.json`` and yields parsed alert records (REL-04)."""
+
+    def _keep(self, record: dict[str, Any]) -> bool:
+        return record.get("event_type") == "alert"

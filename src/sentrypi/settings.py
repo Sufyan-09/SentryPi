@@ -83,18 +83,20 @@ class Settings(BaseSettings):
     hal_profile: str | None = None
 
     # --- Snort 3 optional IDS integration (M34 / FR-11) ---
-    # Snort runs as an independent, optionally-enabled process. SentryPi never
-    # requires Snort to function; when disabled the adapter is a no-op.
+    # Snort 3 runs as its own systemd unit (deploy/snort/README.md). SentryPi never
+    # starts it and only follows snort_alert_log; when disabled the adapter is a no-op.
+    # The other snort_* values are not used to run anything: they describe the
+    # installation and are shown in /api/v1/status. Resource limits live in the unit.
     snort_enabled: bool = False
-    snort_binary: str = "snort"
-    snort_config: str = "/etc/snort/snort.conf"
-    snort_rules_dir: str = "/etc/snort/rules"
+    snort_binary: str = "/usr/local/bin/snort"
+    snort_config: str = "/usr/local/etc/snort/snort.lua"
+    snort_rules_dir: str = "/usr/local/etc/snort/rules"
     snort_alert_log: str = "/var/log/snort/alert_json.txt"
-    snort_interface: str | None = None        # e.g. "br0"; None = use config file
+    snort_interface: str | None = None        # e.g. "br0"; informational
     snort_daq: str = "afpacket"
-    snort_daq_dir: str | None = None          # e.g. "/usr/local/lib/daq_s3/lib/daq"
-    snort_cpu_quota: str = "50%"              # systemd CPUQuota for Pi 5
-    snort_memory_max: str = "512M"            # systemd MemoryMax for Pi 5
+    snort_daq_dir: str | None = None
+    snort_cpu_quota: str = "50%"              # informational; set CPUQuota in the unit
+    snort_memory_max: str = "512M"            # informational; set MemoryMax in the unit
 
     # --- Suricata optional IDS integration (M35 / FR-11) ---
     # Suricata runs as an independent, operator-managed process; SentryPi only reads
@@ -114,7 +116,7 @@ class Settings(BaseSettings):
     zeek_enabled: bool = False
     zeek_log_dir: str = "/opt/zeek/logs/current"   # default Zeek install log dir
     zeek_log_files: list[str] = dataclasses.field(
-        default_factory=lambda: ["conn.log", "dns.log", "http.log", "ssl.log", "files.log"]
+        default_factory=lambda: ["notice.log"]   # only notices become alerts
     )
     zeek_poll_interval_s: float = 5.0
 
@@ -138,7 +140,7 @@ class Settings(BaseSettings):
     # Pi-hole or AdGuard Home query log ingestion. Only one should be enabled.
     dns_security_enabled: bool = False
     dns_security_provider: Literal["pihole", "adguard"] | None = None
-    dns_security_log_path: str = "/var/log/pihole.log"   # or AdGuard query log
+    dns_security_log_path: str = "/var/log/pihole/pihole.log"   # or AdGuard query log
 
     # --- Operational monitoring (optional sidecar) ---
     # Netdata or Uptime Kuma for host/service health. These are external services;

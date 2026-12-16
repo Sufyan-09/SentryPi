@@ -35,14 +35,17 @@ in place with its justification, like the three `# nosec B608` lines.
 | `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` over the whole repository and `mypy src`: **zero findings required**. |
 | `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. The primary cell (Python 3.11) installs with `-c requirements.lock`, so it tests the exact versions pip-audit and the SBOM vouch for; the other cells take the newest versions `pyproject.toml` allows, to catch upstream breakage early. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
 | `package` | ubuntu-24.04, Python 3.11 | `python -m build`, `twine check --strict` and `check_dist.py`. Then it installs the wheel into a **clean venv**, runs `pip check` and the smoke test: `sentrypi --help`, `python -m sentrypi.settings`, scenario `bulb_exfil`, and booting the server to probe `/api/v1/health`, `/` and an authenticated endpoint. |
-| `e2e` | ubuntu-24.04, Python 3.11 | `scripts/e2e_dashboard_smoke.py` drives the real dashboard in headless Chrome (the runner's own; Playwright pinned). It covers login, the forced password change, live alerts, Layman hiding / Pro showing rule IDs, map markers, and sign-out surviving a reload. Any console error, failed request, 5xx or CSP violation fails the job. A screenshot is uploaded. |
+| `e2e` | ubuntu-24.04, Python 3.11 | `scripts/e2e_dashboard_smoke.py` drives the real dashboard in headless Chrome (the runner's own; Playwright pinned). It covers a refused wrong password, login, the forced password change, live alerts, Layman hiding / Pro showing rule IDs, recording monitoring consent, acknowledging an alert, the device drawer, a block request that does nothing when cancelled and is executed and audited (verified chain) when confirmed, the System tab, map markers, and sign-out surviving a reload. Any console error, failed request, 5xx or CSP violation fails the job. A screenshot is uploaded. |
+| `snort` | ubuntu-24.04, Python 3.11 | Builds LibDAQ and Snort 3 with `deploy/snort/build-snort3.sh` (sources pinned to reviewed commits) into `~/snort3`, cached by the script's hash, so only a version change rebuilds (about 15 minutes; a cache hit takes seconds). Runs `pytest -m snort`: SentryPi's Snort config and rules must load, and Snort's alerts for a generated pcap must reach the adapter as expected. **No skips allowed.** |
 | `security` | ubuntu-24.04, Python 3.11 | **pip-audit** over the full locked dependency closure (any known vulnerability fails). **Bandit** at medium severity and above. **Gitleaks** over the entire git history (pinned v8.24.3, checksum-verified), plus a negative control proving it catches a planted token. **CycloneDX SBOM** from the lock, uploaded as an artifact. |
 | `ci-ok` ("CI result") | ubuntu-24.04 | Runs even if earlier jobs failed or were skipped, and fails unless every job above succeeded. **This is the one check to mark as required.** |
 
 ### Python versions and runners
 
-`requires-python = ">=3.11"`. The **primary** version is 3.11 because Raspberry Pi OS (Debian 12)
-ships it. Lint, packaging, security and the scenario regression all run there.
+`requires-python = ">=3.11"`. The **primary** version is 3.11, the oldest supported: Raspberry Pi
+OS Legacy (Debian 12 "bookworm") ships it. Current Raspberry Pi OS (Debian 13 "trixie") ships
+3.13, which the matrix also tests. Lint, packaging, security and the scenario regression run on
+3.11.
 
 | OS | Python | Skip budget |
 |---|---|---|
