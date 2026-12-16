@@ -12,6 +12,20 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **Blocklists refresh on their own.** The Tor, FireHOL level 1 and Hagezi lists are
+  downloaded at startup when none are cached and then daily, on a background thread so the
+  tick never waits on the network. A failed download keeps the previous list and is retried
+  after an hour. `SENTRYPI_FEEDS_AUTO_REFRESH`, default on when `env=prod`, off in dev.
+- **The 02:00 vulnerability scan runs.** `ScanScheduler` is now called from the tick and
+  scans, on a background thread, devices that are past the 24-hour listen-only period, not
+  fragile and not ignored, and only once ownership consent is recorded. Findings become
+  alerts as with `POST /scan/run`. `SENTRYPI_SCAN_SCHEDULE_ENABLED`, default on when
+  `env=prod`. The last run's summary is in `/api/v1/diagnostics` under `schedule`.
+- **Owner device editing (FR-04).** `PATCH /api/v1/devices/<id>` sets a name of the
+  owner's own (kept apart from the discovered hostname), labels, and the fragile flag. The
+  owner's fragile choice is kept over the classifier and the 72-hour default. Each edit is
+  written to the device's history. The device drawer has a form for it, and the browser
+  test covers it. Schema migration `002_device_name.sql` adds the `name` column.
 - **Log followers resume after a restart.** Snort, Suricata, Zeek and Pi-hole/AdGuard
   followers save their file and byte offset in `app_settings` and resume there, so alerts
   written while SentryPi was stopped are ingested once, with nothing replayed. A saved place
@@ -23,6 +37,11 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - **Browser test:** also covers a refused wrong password, monitoring consent, acknowledging
   an alert, the device drawer, a block request that is cancelled (nothing executed) and one
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
+
+### Fixed
+- **SR-07 (FireHOL) never matched at runtime.** Blocklists were installed with
+  `rules.blocklists.update()`, which skipped the network index, and FireHOL is almost all
+  CIDR ranges. They now go through `RuleEngine.load_blocklists`, which indexes them.
 
 ### Security
 - **Nmap adapter:** the "LAN only" check used Python's `is_private`, which also accepts

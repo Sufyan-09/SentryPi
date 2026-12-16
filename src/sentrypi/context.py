@@ -21,6 +21,7 @@ the Isolation Forest scores the same window (step 4).
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,7 @@ from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, 
 from sentrypi.services.dns_security.adapter import DnsSecurityAdapter
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.health.monitor import HealthMonitor
+from sentrypi.services.jobs import BackgroundJob
 from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
@@ -79,6 +81,8 @@ log = logging.getLogger(__name__)
 # backlog stops being a tick. Overflow stays queued in the driver (and is counted
 # there) rather than being dropped silently by the application.
 PACKETS_PER_TICK = 500
+# How often the tick asks whether a blocklist is due. The refresh itself is daily.
+FEED_CHECK_S = 300
 
 
 @dataclass
@@ -289,6 +293,11 @@ class Application:
         self._last_health = 0.0
         self._last_train = 0.0
         self._last_retention = 0.0
+        self._last_feed_check: float | None = None
+        self._feeds_changed = threading.Event()
+        self.feed_job = BackgroundJob("feed-refresh")
+        self.scan_job = BackgroundJob("nightly-scan")
+        self.last_scheduled_scan: dict[str, Any] | None = None
         self._booted = False
 
     # ------------------------------------------------------------------
@@ -330,7 +339,7 @@ class Application:
         self.feeds.load_cached("tor_exit")
         self.feeds.load_cached("firehol_level1")
         self.feeds.load_cached("domain_blocklist")
-        self.rules.blocklists.update(self.feeds.for_rules())
+        self.rules.load_blocklists(self.feeds.for_rules())
         for device in self.devices.list(limit=5000):
             self._mac_cache[device.mac] = device.device_id
             # Persisted models were previously written but never restored, so a
@@ -388,6 +397,10 @@ class Application:
             self._mac_cache[spec.mac] = device_id
 
     def stop(self) -> None:
+        # Let a running refresh or scan finish its current step before the database
+        # closes under it. Both threads are daemons, so this cannot hang shutdown.
+        self.feed_job.join(timeout=5)
+        self.scan_job.join(timeout=5)
         self.hal.packet_source.stop()
         self.llm.stop()
         self.snort.stop()
@@ -487,6 +500,8 @@ class Application:
             self.bus.publish(EV_SYSTEM, {"health": snapshot.reading,
                                          "self_protection": snapshot.self_protection})
 
+        self._scheduled_jobs(now)
+
         if now - self._last_retention > 3600:
             self._last_retention = now
             self.retention.run(now, disk_used_pct=self.health.reading_disk())
@@ -498,6 +513,89 @@ class Application:
                     report.trained.append(device.device_id)
 
         return report
+
+    # ------------------------------------------------------------------
+    # scheduled background jobs
+    # ------------------------------------------------------------------
+    def _scheduled_jobs(self, now: float) -> None:
+        """Start the daily feed refresh and the 02:00 scan; apply finished refreshes.
+
+        Both jobs run on background threads so the tick never waits on the network
+        or on Nmap. Both are off in dev unless enabled (see ``Settings``).
+        """
+        if self._feeds_changed.is_set():
+            self._feeds_changed.clear()
+            self.rules.load_blocklists(self.feeds.for_rules())
+        if self.settings.feeds_auto_refresh_on and (
+            self._last_feed_check is None or now - self._last_feed_check >= FEED_CHECK_S
+        ):
+            self._last_feed_check = now
+            if self.feeds.due(now):
+                self.feed_job.start(self._refresh_feeds, now)
+        if self.settings.scan_schedule_on and self.scan_scheduler.due(now):
+            self.scan_job.start(self._scheduled_scan, now)
+
+    def _refresh_feeds(self, now: float) -> None:
+        reports = self.feeds.refresh_due(now)
+        if any(r.ok for r in reports):
+            # The tick thread hands the new lists to the rules engine, so the engine
+            # is only ever touched from one thread.
+            self._feeds_changed.set()
+        for r in reports:
+            if not r.ok:
+                log.warning("scheduled refresh of %s failed: %s", r.name, r.error)
+
+    def scan_candidates(self, now: float) -> tuple[list[Device], dict[str, str]]:
+        """Devices the nightly scan may touch, and why each other device is left out.
+
+        Blueprint 9.1: past the 24-hour listen-only window, not fragile, not ignored
+        by the owner. The scanner's own fragile guard still applies on top of this.
+        """
+        eligible: list[Device] = []
+        skipped: dict[str, str] = {}
+        for device in self.devices.list(limit=5000):
+            if device.fragile:
+                skipped[device.device_id] = device.fragile_reason or "fragile"
+            elif device.trust is TrustState.IGNORED:
+                skipped[device.device_id] = "ignored by the owner"
+            elif self.grace.is_inside_grace(device, now):
+                skipped[device.device_id] = "still in the listen-only period"
+            elif not device.ip:
+                skipped[device.device_id] = "no IP address"
+            else:
+                eligible.append(device)
+        return eligible, skipped
+
+    def _scheduled_scan(self, now: float) -> None:
+        onboarding = self.settings_repo.get("onboarding", {}) or {}
+        if not onboarding.get("consent"):
+            # FR-16: no active scanning of a network nobody has claimed.
+            log.info("nightly scan skipped: ownership consent has not been recorded")
+            self.last_scheduled_scan = {"ts": now, "skipped": "consent not recorded"}
+            return
+        eligible, skipped = self.scan_candidates(now)
+        scanned = findings = 0
+        errors: dict[str, str] = {}
+        for device in eligible:
+            try:
+                report = self.scanner.scan_device(device, now=now)
+            except Exception as exc:  # noqa: BLE001 - one device must not stop the run
+                errors[device.device_id] = f"{type(exc).__name__}: {exc}"
+                log.exception("nightly scan of %s failed", device.display_name)
+                continue
+            if not report.scanned:
+                skipped[device.device_id] = report.skipped_reason or "not scanned"
+                continue
+            scanned += 1
+            findings += len(report.findings)
+            for detection in self.scanner.detections_for(report, device, now=now):
+                self.pipeline.submit(detection, now=now)
+        self.last_scheduled_scan = {
+            "ts": now, "scanned": scanned, "findings": findings,
+            "skipped": skipped, "errors": errors,
+        }
+        log.info("nightly scan: %d scanned, %d findings, %d skipped, %d errors",
+                 scanned, findings, len(skipped), len(errors))
 
     def _train_and_score(self, now: float, report: TickReport) -> None:
         snapshots: list[MetricSnapshot] = []

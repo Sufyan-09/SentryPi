@@ -143,6 +143,36 @@ class DeviceRepo:
             (trust.value, int(fragile), reason, device_id),
         )
 
+    def set_owner_fields(
+        self,
+        device_id: str,
+        *,
+        name: str | None = None,
+        clear_name: bool = False,
+        labels: builtins.list[str] | None = None,
+        fragile: bool | None = None,
+        fragile_reason: str | None = None,
+        trust: TrustState | None = None,
+    ) -> None:
+        """Apply an owner's edit in one transaction. ``None`` leaves a field alone."""
+        sets: builtins.list[str] = []
+        args: builtins.list[Any] = []
+        if clear_name or name is not None:
+            sets.append("name=?")
+            args.append(None if clear_name else name)
+        if labels is not None:
+            sets.append("labels=?")
+            args.append(_j(labels))
+        if fragile is not None:
+            sets += ["fragile=?", "fragile_reason=?"]
+            args += [int(fragile), fragile_reason]
+        if trust is not None:
+            sets.append("trust=?")
+            args.append(trust.value)
+        if not sets:
+            return
+        self.db.execute(f"UPDATE devices SET {', '.join(sets)} WHERE device_id=?", (*args, device_id))
+
     # ``list`` shadows the builtin inside the class body, so the return annotation
     # must name it explicitly or mypy reads it as the method itself.
     def list(self, *, trust: str | None = None, limit: int = 500) -> builtins.list[Device]:
@@ -188,6 +218,7 @@ class DeviceRepo:
             services=_loads(row["services"], []),
             labels=_loads(row["labels"], []),
             notes=row["notes"],
+            name=row["name"],
         )
 
 

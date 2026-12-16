@@ -170,6 +170,15 @@ class RuleEngine:
         self._index_blocklist(name)
         self.skipped.pop(name, None)
 
+    def load_blocklists(self, lists: dict[str, set[str]]) -> None:
+        """Install several lists at once, indexing each like ``set_blocklist``.
+
+        Callers used to ``blocklists.update()`` directly, which skipped the CIDR
+        index: FireHOL is almost all networks, so SR-07 never matched at runtime.
+        """
+        for name, values in lists.items():
+            self.set_blocklist(name, values)
+
     def _index_blocklist(self, name: str) -> None:
         """Pre-parse CIDR entries once, so matching is not string comparison.
 

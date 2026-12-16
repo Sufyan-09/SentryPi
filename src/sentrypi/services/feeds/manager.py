@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,6 +93,7 @@ class BlocklistManager:
         session: requests.Session | None = None,
         ttl_s: int = 86400,
         timeout_s: float = 30.0,
+        retry_s: int = 3600,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -99,8 +101,15 @@ class BlocklistManager:
         self.session = session or requests.Session()
         self.ttl_s = ttl_s
         self.timeout_s = timeout_s
+        # A feed that failed is not retried until ``retry_s`` has passed. Without
+        # this, a scheduled caller would hit an unreachable server on every check.
+        self.retry_s = retry_s
         self.lists: dict[str, FeedList] = {}
         self.history: list[RefreshReport] = []
+        self._last_attempt: dict[str, float] = {}
+        # The scheduled refresh runs in a background thread and the API can ask for
+        # one too; both write the same temporary files, so one refresh at a time.
+        self._refresh_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     def path_for(self, name: str) -> Path:
@@ -137,6 +146,7 @@ class BlocklistManager:
             self.history.append(report)
             return report
 
+        self._last_attempt[name] = now
         fixture = self._fixture_for(name)
         try:
             if fixture is not None:
@@ -182,13 +192,27 @@ class BlocklistManager:
         log.info("feed %s refreshed: %d entries", name, len(values))
         return report
 
-    def refresh_due(self, now: float) -> list[RefreshReport]:
+    def due(self, now: float, *, force: bool = False) -> list[str]:
+        """Feeds older than ``ttl_s`` or never loaded.
+
+        Unless ``force`` is set, a feed whose last attempt was less than ``retry_s``
+        ago is left out, so a failing download is retried hourly, not on every call.
+        """
         due = [
             name for name, feed in self.lists.items()
             if (now - feed.loaded_at) > self.ttl_s
         ]
         due += [name for name in FEED_SOURCES if name not in self.lists]
-        return [self.refresh(name, now=now) for name in dict.fromkeys(due)]
+        if not force:
+            due = [
+                name for name in due
+                if now - self._last_attempt.get(name, float("-inf")) >= self.retry_s
+            ]
+        return list(dict.fromkeys(due))
+
+    def refresh_due(self, now: float, *, force: bool = False) -> list[RefreshReport]:
+        with self._refresh_lock:
+            return [self.refresh(name, now=now) for name in self.due(now, force=force)]
 
     @staticmethod
     def _parse(name: str, text: str) -> set[str]:

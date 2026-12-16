@@ -7,6 +7,8 @@ import pytest
 from sentrypi.core.models import Device, DeviceClass, TrustState
 from sentrypi.hal.interfaces import ServiceAnnouncement
 from sentrypi.services.discovery.registry import (
+    OWNER_FRAGILE,
+    OWNER_NOT_FRAGILE,
     DiscoveryService,
     FragileClassifier,
     GracePolicy,
@@ -278,3 +280,67 @@ class TestDiscoveryService:
         decision = service.classify_device(device.device_id, NOW)
         assert decision["fragile"] is True
         assert decision["fragile_reason"]
+
+
+class TestOwnerEdits:
+    """FR-04: the owner names a device and decides whether it may be scanned."""
+
+    def _device(self, service, mac="AA:BB:CC:00:00:01", **fields):
+        return service.devices.ensure(mac, ip="192.168.1.20", ts=NOW, **fields)
+
+    def test_a_name_wins_over_the_hostname_and_survives_discovery(self, service):
+        device = self._device(service, hostname="esp-1234")
+        edited = service.edit_device(device.device_id, name="Kitchen plug", now=NOW)
+        assert edited.display_name == "Kitchen plug"
+        service.devices.ensure(device.mac, hostname="esp-9999", ts=NOW + 60)
+        again = service.devices.get(device.device_id)
+        assert again.name == "Kitchen plug" and again.hostname == "esp-9999"
+
+    def test_clearing_the_name_falls_back_to_the_hostname(self, service):
+        device = self._device(service, hostname="esp-1234")
+        service.edit_device(device.device_id, name="Plug", now=NOW)
+        assert service.edit_device(device.device_id, clear_name=True, now=NOW).display_name == "esp-1234"
+
+    def test_labels_are_stored(self, service):
+        device = self._device(service)
+        assert service.edit_device(device.device_id, labels=["kitchen", "kids"]).labels == ["kitchen", "kids"]
+
+    def test_marking_fragile_survives_verification(self, service):
+        device = self._device(service, hostname="laptop")
+        service.edit_device(device.device_id, fragile=True, now=NOW)
+        verified = service.verify_device(device.device_id, trusted=True)
+        stored = service.devices.get(device.device_id)
+        assert verified.trust is TrustState.VERIFIED
+        assert stored.fragile is True and stored.fragile_reason == OWNER_FRAGILE
+
+    def test_clearing_fragile_survives_verification(self, service):
+        device = self._device(service, device_class=DeviceClass.CAMERA)
+        service.edit_device(device.device_id, fragile=False, now=NOW)
+        service.verify_device(device.device_id, trusted=True)
+        stored = service.devices.get(device.device_id)
+        assert stored.fragile is False and stored.fragile_reason == OWNER_NOT_FRAGILE
+
+    def test_the_72_hour_default_does_not_overrule_the_owner(self, service):
+        device = self._device(service)
+        service.edit_device(device.device_id, fragile=False, now=NOW)
+        events = service.apply_policy(NOW + 73 * HOUR)
+        stored = service.devices.get(device.device_id)
+        assert stored.trust is TrustState.FRAGILE
+        assert stored.fragile is False
+        assert not [e for e in events if e.kind == "device_default_fragile"]
+
+    def test_every_change_is_written_to_the_device_history(self, service):
+        device = self._device(service)
+        service.edit_device(device.device_id, name="Cam", fragile=True, now=NOW)
+        history = service.devices.events(device.device_id)
+        assert history[0]["kind"] == "owner_edit"
+        assert "named 'Cam'" in history[0]["detail"] and "marked fragile" in history[0]["detail"]
+
+    def test_an_edit_that_changes_nothing_writes_no_history(self, service):
+        device = self._device(service)
+        service.edit_device(device.device_id, labels=[], now=NOW)
+        assert service.devices.events(device.device_id) == []
+
+    def test_an_unknown_device_raises(self, service):
+        with pytest.raises(KeyError):
+            service.edit_device("nope", name="x")
