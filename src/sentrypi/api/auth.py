@@ -478,6 +478,12 @@ class AuthService:
         self.users.update(session.user_id, totp_enabled=1)
         session.totp_enabled = True
 
+    def verify_password(self, session: Session, password: str) -> None:
+        """Re-check the signed-in user's password before a step that cannot be undone."""
+        record = self.users.get(session.user_id)
+        if record is None or not verify_password(password, record["password_hash"]):
+            raise AuthError("Password is incorrect", status=403, code="bad_password")
+
     def disable_totp(self, session: Session, password: str) -> None:
         record = self.users.get(session.user_id)
         if record is None or not verify_password(password, record["password_hash"]):

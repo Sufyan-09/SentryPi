@@ -18,12 +18,23 @@ All connectors implement a common interface:
 
 Failures are handled gracefully: a down or slow threat-intel provider never
 blocks alert processing.
+
+:class:`ThreatIntelEnricher` is how the application uses these connectors: it listens
+for new alerts, looks up the public addresses in their evidence on a background
+thread (cached for a day, with a daily lookup budget), and attaches a short
+reputation summary to the alert. Nothing is looked up unless a provider is enabled
+and has an API key.
 """
 
 from __future__ import annotations
 
+import contextlib
+import ipaddress
 import logging
+import queue
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -88,6 +99,17 @@ class ThreatIntelConnectorStatus:
     last_error: str | None = None
 
 
+def is_public_ip(ip: Any) -> bool:
+    """True only for globally routable unicast addresses (the ones safe to look up)."""
+    try:
+        addr = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_global and not addr.is_multicast
+
+
 class ThreatIntelClient:
     """Base class for threat-intelligence connectors.
 
@@ -119,14 +141,10 @@ class ThreatIntelClient:
         """Look up an IP address. Returns None on any failure."""
         if not self.is_available():
             return None
-        # NFR-02: never send private/LAN addresses to external services.
-        import ipaddress
-
-        try:
-            addr = ipaddress.ip_address(ip)
-            if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast:
-                return None
-        except ValueError:
+        # NFR-02: never send private/LAN addresses to external services. An allow-list
+        # (globally routable unicast only): the old deny-list let CGNAT (100.64/10),
+        # reserved and IPv4-mapped LAN addresses through.
+        if not is_public_ip(ip):
             return None
 
         for attempt in range(MAX_RETRIES + 1):
@@ -246,10 +264,12 @@ class AlienVaultOTXClient(ThreatIntelClient):
             else "medium" if score >= 40
             else "low"
         )
-        tags = []
+        # Pulse names, then each pulse's own tags. (This used to append the last
+        # pulse's tag *list* as one element, and raised NameError with no pulses.)
+        tags: list[str] = []
         for pulse in pulse_info.get("pulses", []):
-            tags.append(pulse.get("name", ""))
-        tags.append(pulse.get("tags", []))
+            tags.append(str(pulse.get("name", "")))
+            tags.extend(str(t) for t in pulse.get("tags", []) or [])
         return ReputationResult(
             provider="otx",
             ip=ip,
@@ -305,7 +325,7 @@ class AbuseIPDBClient(ThreatIntelClient):
             score=score,
             severity=severity,
             categories=data.get("categories", []),
-            tags=data.get("usageType", "") and [data.get("usageType", "")],
+            tags=[str(data["usageType"])] if data.get("usageType") else [],
             confidence=score,
             source="abuseipdb",
             first_seen=data.get("lastReportedAt"),
@@ -389,3 +409,215 @@ class ThreatIntelManager:
                     "last_error": s.last_error,
                 }
         return {"enabled": False, "configured": False, "reachable": False, "queries": 0, "hits": 0, "errors": 0, "last_error": None}
+
+
+# ---------------------------------------------------------------------------
+# Alert enrichment
+# ---------------------------------------------------------------------------
+
+# Evidence keys that hold the other end of a connection. Detectors use different
+# spellings (Snort and Zeek ``dst_ip``, Suricata ``dest_ip``).
+EVIDENCE_IP_KEYS: tuple[str, ...] = ("src_ip", "dst_ip", "dest_ip", "remote_ip")
+CACHE_TTL_S = 86_400
+QUEUE_MAX = 256
+MALICIOUS_SCORE = 75  # a provider score at or above this marks the address known-bad
+_SEVERITY_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+def public_ips_in(evidence: dict[str, Any] | None) -> list[str]:
+    """Public addresses named in an alert's evidence, in order, without duplicates."""
+    found: list[str] = []
+    for key in EVIDENCE_IP_KEYS:
+        value = (evidence or {}).get(key)
+        if value and is_public_ip(value) and str(value) not in found:
+            found.append(str(value).strip())
+    return found
+
+
+def summarise(ip: str, results: list[ReputationResult]) -> dict[str, Any]:
+    """A compact, storable summary of every provider's answer for one address.
+
+    Raw provider responses are left out: they are large and can carry text the
+    dashboard should not render.
+    """
+    providers: list[dict[str, Any]] = [
+        {
+            "provider": r.provider,
+            "score": int(r.score),
+            "severity": r.severity,
+            "confidence": int(r.confidence),
+            "categories": [str(c) for c in (r.categories or [])][:10],
+        }
+        for r in results
+    ]
+    score = max((int(p["score"]) for p in providers), default=0)
+    severity = max(
+        (str(p["severity"]) for p in providers),
+        key=lambda s: _SEVERITY_ORDER.get(s, 0),
+        default="low",
+    )
+    return {
+        "ip": ip,
+        "score": score,
+        "severity": severity,
+        "malicious": score >= MALICIOUS_SCORE,
+        "providers": providers,
+    }
+
+
+class ThreatIntelEnricher:
+    """Attach reputation data to new alerts without ever slowing the pipeline.
+
+    The pipeline publishes ``alert.new``; :meth:`on_alert` only queues the alert's
+    public addresses. A worker thread does the lookups (each answer, including "no
+    data", is cached for a day) and writes the summary into the alert's evidence
+    under ``threat_intel``, records it in the alert's history and publishes
+    ``alert.updated`` so open dashboards refresh.
+
+    ``daily_limit`` caps provider lookups per UTC day so a noisy network cannot burn
+    through a free API quota (AbuseIPDB allows 1,000 a day).
+    """
+
+    def __init__(
+        self,
+        manager: ThreatIntelManager,
+        alerts: Any,
+        bus: Any,
+        *,
+        cache: Any = None,
+        daily_limit: int = 500,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.manager = manager
+        self.alerts = alerts
+        self.bus = bus
+        self.cache = cache
+        self.daily_limit = daily_limit
+        self.clock = clock
+        self._queue: queue.Queue[tuple[str, list[str]] | None] = queue.Queue(maxsize=QUEUE_MAX)
+        self._thread: threading.Thread | None = None
+        self._unsubscribe: Callable[[], None] | None = None
+        self._quota_day = ""
+        self._quota_used = 0
+        self._lock = threading.Lock()
+        self.stats = {
+            "queued": 0, "enriched": 0, "lookups": 0, "cache_hits": 0,
+            "dropped": 0, "over_limit": 0, "malicious": 0,
+        }
+
+    @property
+    def enabled(self) -> bool:
+        return any(c.is_available() for c in self.manager.connectors)
+
+    # ------------------------------------------------------------------ lifecycle
+    def start(self) -> None:
+        """Subscribe to new alerts and start the worker. Does nothing when disabled."""
+        if not self.enabled or self._thread is not None:
+            return
+        from sentrypi.core.events import EV_ALERT_NEW
+
+        self._unsubscribe = self.bus.subscribe(EV_ALERT_NEW, self.on_alert)
+        self._thread = threading.Thread(target=self._run, name="sentrypi-threat-intel", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        thread = self._thread
+        if thread is not None:
+            # Drop pending work: a lookup must not touch a database that is closing.
+            with contextlib.suppress(queue.Empty):
+                while True:
+                    self._queue.get_nowait()
+            with contextlib.suppress(queue.Full):
+                self._queue.put_nowait(None)
+            thread.join(timeout)
+            self._thread = None
+
+    # ------------------------------------------------------------------ intake
+    def on_alert(self, _event: str, payload: dict[str, Any]) -> None:
+        """Bus handler: queue the alert's public addresses. Never blocks."""
+        alert_id = payload.get("alert_id")
+        ips = public_ips_in(payload.get("evidence"))
+        if not alert_id or not ips:
+            return
+        try:
+            self._queue.put_nowait((str(alert_id), ips))
+            self.stats["queued"] += 1
+        except queue.Full:
+            self.stats["dropped"] += 1
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            try:
+                self.enrich(*item)
+            except Exception:  # noqa: BLE001 - the worker must outlive one bad alert
+                log.exception("threat-intel enrichment failed for alert %s", item[0])
+
+    # ------------------------------------------------------------------ work
+    def enrich(self, alert_id: str, ips: list[str]) -> list[dict[str, Any]]:
+        """Look up ``ips`` and attach what was found to the alert. Returns the summaries."""
+        reports = [r for r in (self.lookup(ip) for ip in ips) if r]
+        if not reports or self.alerts.get(alert_id) is None:
+            return reports
+        self.alerts.merge_evidence(alert_id, {"threat_intel": reports})
+        worst = max(reports, key=lambda r: r["score"])
+        if worst["malicious"]:
+            self.stats["malicious"] += 1
+        names = ", ".join(sorted({p["provider"] for r in reports for p in r["providers"]}))
+        self.alerts.add_history(
+            alert_id, action="enriched", actor="threat-intel", ts=self.clock(),
+            detail=f"{worst['ip']} scored {worst['score']}/100 ({names})",
+        )
+        self.stats["enriched"] += 1
+        updated = self.alerts.get(alert_id)
+        if updated is not None:
+            from sentrypi.core.events import EV_ALERT_UPDATED
+
+            self.bus.publish(EV_ALERT_UPDATED, updated.to_dict())
+        return reports
+
+    def lookup(self, ip: str) -> dict[str, Any] | None:
+        """Cached reputation summary for one public address, or None if nobody knows it."""
+        if not is_public_ip(ip):
+            return None
+        key = f"threatintel:{ip}"
+        if self.cache is not None:
+            cached = self.cache.get(key)
+            if cached is not None:
+                self.stats["cache_hits"] += 1
+                return cached or None  # {} caches "no provider has data"
+        if not self._spend_quota():
+            self.stats["over_limit"] += 1
+            return None
+        self.stats["lookups"] += 1
+        results = self.manager.lookup_ip(ip)
+        summary = summarise(ip, results) if results else {}
+        if self.cache is not None:
+            self.cache.set(key, summary, ttl_s=CACHE_TTL_S)
+        return summary or None
+
+    def _spend_quota(self) -> bool:
+        day = time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
+        with self._lock:
+            if day != self._quota_day:
+                self._quota_day, self._quota_used = day, 0
+            if self._quota_used >= self.daily_limit:
+                return False
+            self._quota_used += 1
+            return True
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "running": self._thread is not None and self._thread.is_alive(),
+            "daily_limit": self.daily_limit,
+            "used_today": self._quota_used,
+            "pending": self._queue.qsize(),
+            **self.stats,
+            "providers": self.manager.status(),
+        }

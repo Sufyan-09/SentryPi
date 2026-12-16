@@ -332,6 +332,16 @@ function alertItem(alert) {
     item.append(el('p', { class: 'translation muted' }, 'Preparing a plain-English summary…'));
   }
 
+  if (alert.known_bad_address) {
+    item.append(el('p', { class: 'reputation small' },
+      'The other end of this connection has a bad reputation with threat-intelligence services.'));
+  }
+  const intel = (alert.evidence && alert.evidence.threat_intel) || [];
+  if (state.mode === 'pro' && intel.length) {
+    item.append(el('p', { class: 'muted small' }, 'Reputation: ' + intel.map((r) =>
+      `${r.ip} ${r.score}/100 (${r.providers.map((p) => p.provider).join(', ')})`).join('; ')));
+  }
+
   const bits = [ago(alert.ts)];
   if (alert.device_name) bits.push(alert.device_name);
   if (state.mode === 'pro' && alert.rule_id) bits.push(alert.rule_id);
@@ -678,6 +688,106 @@ async function openDevice(deviceId) {
   body.append(actions,
     el('p', { class: 'muted small' },
       'Nothing is applied until you confirm. Every action is written to the activity log.'));
+
+  body.append(el('h3', {}, 'Open ports'));
+  const scanStatus = el('div', { id: 'scan-status', class: 'small' });
+  body.append(
+    el('p', { class: 'muted small' },
+      'Check which services this device makes reachable on your network. Devices that may '
+      + 'misbehave when probed (cameras, TVs, medical and smart-home devices) are never scanned.'),
+    el('div', { class: 'row' }, el('button', {
+      class: 'ghost',
+      onclick: () => requestPortScan(device, scanStatus),
+    }, 'Check open ports')),
+    scanStatus,
+  );
+}
+
+/* ── on-demand port scan: request, confirm, then follow it ───────── */
+
+const SCAN_POLL_MS = 1500;
+const SCAN_POLL_LIMIT = 80; // two minutes
+
+async function requestPortScan(device, statusEl) {
+  let request;
+  try {
+    request = await api(`/api/v1/devices/${device.device_id}/portscan`, { method: 'POST', body: '{}' });
+  } catch (error) {
+    statusEl.innerHTML = '';
+    statusEl.append(el('p', { class: 'muted' }, error.message));
+    return;
+  }
+  $('#modal-title').textContent = 'Check open ports';
+  $('#modal-body').innerHTML = '';
+  $('#modal-body').append(
+    el('p', {}, `SentryPi will probe ${request.ports.length} common ports on ${device.display_name}.`),
+    el('p', { class: 'muted small' },
+      'This sends connection attempts to the device and takes up to a minute. It changes nothing '
+      + 'on the device. The scan is written to the activity log.'),
+  );
+  const confirmButton = $('#modal-confirm');
+  confirmButton.textContent = 'Start scan';
+  confirmButton.className = 'primary';
+  confirmButton.disabled = false;
+  const close = () => { $('#modal').hidden = true; confirmButton.className = 'danger'; };
+  $('#modal-cancel').onclick = close;
+  confirmButton.onclick = async () => {
+    confirmButton.disabled = true;
+    try {
+      await api(`/api/v1/portscans/${request.scan_id}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ confirm_token: request.confirm_token }),
+      });
+      close();
+      followPortScan(request.scan_id, statusEl);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      confirmButton.disabled = false;
+    }
+  };
+  $('#modal').hidden = false;
+}
+
+async function followPortScan(scanId, statusEl) {
+  statusEl.innerHTML = '';
+  statusEl.append(el('p', { class: 'muted' }, 'Scanning…'));
+  for (let attempt = 0; attempt < SCAN_POLL_LIMIT; attempt += 1) {
+    await new Promise((resolve) => { setTimeout(resolve, SCAN_POLL_MS); });
+    let run;
+    try {
+      run = await api(`/api/v1/portscans/${scanId}`);
+    } catch (error) {
+      statusEl.textContent = error.message;
+      return;
+    }
+    if (run.status === 'running') continue;
+    renderPortScan(run, statusEl);
+    return;
+  }
+  statusEl.textContent = 'The scan is taking longer than expected; check the activity log later.';
+}
+
+function renderPortScan(run, statusEl) {
+  statusEl.innerHTML = '';
+  if (run.status !== 'done') {
+    statusEl.append(el('p', { class: 'muted' }, `The scan did not finish: ${run.error || run.status}.`));
+    return;
+  }
+  const open = run.open_ports || [];
+  statusEl.append(el('p', { 'data-scan-result': 'done' }, open.length
+    ? `${open.length} open port${open.length === 1 ? '' : 's'} found.`
+    : 'No open ports found among those checked.'));
+  if (!open.length) return;
+  const list = el('ul', { class: 'feed compact' });
+  for (const port of open) {
+    const name = port.service || 'unknown service';
+    const detail = state.mode === 'pro'
+      ? `${port.port}/${port.proto || 'tcp'} ${name}${port.product ? ` · ${port.product} ${port.version || ''}` : ''}`
+      : name;
+    list.append(el('li', {}, detail.trim()));
+  }
+  statusEl.append(list);
 }
 
 /* Owner edits (FR-04): a name of their own, labels, and whether the device may be
@@ -867,7 +977,9 @@ async function refreshSystem() {
       el('dt', {}, 'Blocked lookups'), el('dd', {}, String(p.private_addresses_blocked ?? 0)),
       el('dt', {}, 'GeoLite2 database'), el('dd', {}, p.geolite2_loaded ? 'loaded' : 'not installed (locations show as unknown; nothing is looked up online)'),
       el('dt', {}, 'LLM'), el('dd', {}, (diagnostics.llm && diagnostics.llm.enabled) ? 'enabled' : 'disabled — templates in use'),
+      el('dt', {}, 'Threat intelligence'), el('dd', {}, threatIntelText(diagnostics.threat_intel)),
     );
+    refreshBackups().catch(() => {});
 
     const rules = await api('/api/v1/rules');
     const list = $('#rules-list');
@@ -881,6 +993,111 @@ async function refreshSystem() {
         rule.status === 'inert' ? el('p', { class: 'muted small' }, `Waiting for data: ${rule.status_detail}`) : null));
     }
   } catch { /* ignore */ }
+}
+
+function threatIntelText(intel) {
+  if (!intel || !intel.enabled) return 'off (no provider configured; nothing is looked up)';
+  const providers = Object.entries(intel.providers || {})
+    .filter(([, status]) => status.enabled).map(([name]) => name).join(', ');
+  return `on (${providers}); only public addresses are looked up, `
+    + `${intel.used_today}/${intel.daily_limit} lookups today`;
+}
+
+/* ── backups ────────────────────────────────────────────────────── */
+
+async function refreshBackups() {
+  const list = $('#backups-list');
+  if (!list) return;
+  const data = await api('/api/v1/backups');
+  const note = $('#backup-note');
+  if (!data.available) {
+    note.textContent = 'Backups are not available: the database is not stored on disk.';
+    $('#backup-now').disabled = true;
+    list.innerHTML = '';
+    return;
+  }
+  const schedule = data.schedule.enabled
+    ? `A backup is taken every day after ${String(data.schedule.hour).padStart(2, '0')}:00`
+    : 'Daily backups are off';
+  note.textContent = `${schedule}; backups are kept for ${data.retention_days} days and are `
+    + (data.encrypted ? 'encrypted.' : 'not encrypted (set SENTRYPI_BACKUP_KEY to encrypt them).');
+  list.innerHTML = '';
+  if (!data.backups.length) {
+    list.append(el('li', { class: 'empty' }, 'No backups yet.'));
+    return;
+  }
+  for (const backup of data.backups) {
+    list.append(el('li', { 'data-backup-id': backup.backup_id },
+      el('div', { class: 'title' },
+        el('strong', {}, new Date(backup.timestamp * 1000).toLocaleString()),
+        el('span', { class: 'muted small' }, bytes(backup.size))),
+      backup.notes ? el('p', { class: 'muted small' }, backup.notes) : null,
+      el('div', { class: 'row end' },
+        el('button', { class: 'ghost small', onclick: () => verifyBackup(backup) }, 'Check'),
+        el('button', { class: 'ghost small', onclick: () => restoreBackup(backup) }, 'Restore…'))));
+  }
+}
+
+async function backupNow() {
+  const button = $('#backup-now');
+  button.disabled = true;
+  try {
+    await api('/api/v1/backups', { method: 'POST', body: '{}' });
+    toast('Backup saved', 'ok');
+    await refreshBackups();
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function verifyBackup(backup) {
+  try {
+    const result = await api(`/api/v1/backups/${backup.backup_id}/verify`, { method: 'POST', body: '{}' });
+    if (result.ok) toast('This backup is intact.', 'ok');
+    else toast(`This backup failed its check: ${result.errors.join('; ')}`, 'error');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function restoreBackup(backup) {
+  const password = el('input', { type: 'password', name: 'password', autocomplete: 'current-password' });
+  $('#modal-title').textContent = 'Restore this backup';
+  $('#modal-body').innerHTML = '';
+  $('#modal-body').append(
+    el('p', {}, `Everything SentryPi knows will be replaced with the backup from `
+      + `${new Date(backup.timestamp * 1000).toLocaleString()}.`),
+    el('p', { class: 'muted small' },
+      'A backup of the current state is taken first, so this can be undone by restoring that one. '
+      + 'You may need to sign in again afterwards.'),
+    el('label', {}, 'Your password', password),
+  );
+  const confirmButton = $('#modal-confirm');
+  confirmButton.textContent = 'Restore';
+  confirmButton.disabled = false;
+  const close = () => { $('#modal').hidden = true; };
+  $('#modal-cancel').onclick = close;
+  confirmButton.onclick = async () => {
+    confirmButton.disabled = true;
+    try {
+      const result = await api(`/api/v1/backups/${backup.backup_id}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({ confirm: true, password: password.value }),
+      });
+      close();
+      toast(result.warnings && result.warnings.length
+        ? `Restored, with warnings: ${result.warnings.join('; ')}` : 'Restored', 'ok');
+      await refreshAll().catch(() => {});
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      confirmButton.disabled = false;
+    }
+  };
+  $('#modal').hidden = false;
+  password.focus();
 }
 
 /* ── refresh ────────────────────────────────────────────────────── */
@@ -1079,6 +1296,7 @@ function wire() {
     changePassword(event.target);
   });
   $('#recovery-btn').addEventListener('click', useRecoveryKey);
+  $('#backup-now').addEventListener('click', backupNow);
   $('#signout').addEventListener('click', () => signOut({ revoke: true }));
   $('#alert-filter').addEventListener('change', (event) => {
     state.alertFilter = event.target.value;

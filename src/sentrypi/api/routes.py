@@ -33,12 +33,15 @@ from sentrypi.api.auth import (
 from sentrypi.api.soc import register_soc_routes
 from sentrypi.core.events import EV_ALERT_UPDATED
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES, OWNER_ALERT_STATUSES
+from sentrypi.services.backup import BackupError
 from sentrypi.services.geomap import build_map
+from sentrypi.services.nmap import PortScanRefused
 from sentrypi.services.remediation.service import (
     ConfirmationRequired,
     InvalidTarget,
     RemediationError,
 )
+from sentrypi.services.threatintel import is_public_ip
 
 log = logging.getLogger(__name__)
 
@@ -190,6 +193,35 @@ def _filter_for_mode(payload: Any, mode: str, keep: frozenset[str] = frozenset()
 
 
 _DEVICE_KEYS = frozenset({"device_id"})
+# Port-scan runs keep their routing handles in Home mode.
+_SCAN_KEYS = frozenset({"device_id"})
+MAX_SCAN_PORTS = 1024
+
+
+def _parse_ports(value: Any) -> list[int] | None:
+    """``None`` (use the default list) or a list of 1-1024 port numbers."""
+    if value is None or value == []:
+        return None
+    if not isinstance(value, list) or len(value) > MAX_SCAN_PORTS:
+        raise ValueError(f"ports must be a list of at most {MAX_SCAN_PORTS} numbers")
+    ports = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 65535:
+            raise ValueError("each port must be a whole number from 1 to 65535")
+        ports.append(item)
+    return ports
+
+
+def _backup_view(metadata: Any) -> dict[str, Any]:
+    """What the dashboard needs about a backup; server paths are left out."""
+    return {
+        "backup_id": metadata.backup_id,
+        "timestamp": metadata.timestamp,
+        "schema_version": metadata.schema_version,
+        "size": metadata.total_size,
+        "encrypted": metadata.encrypted,
+        "notes": metadata.notes,
+    }
 
 
 ALERT_NOTE_MAX = 200
@@ -959,6 +991,153 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             )
         return _ok({"reports": reports, "cve": ctx.scanner.cve.stats()})
 
+    # --------------------------------------------------------------- port scans (M06)
+    @post("/api/v1/devices/<device_id>/portscan")
+    @limit(LIMIT_REMEDIATION)
+    def portscan_request(device_id: str):
+        """Ask to port-scan one device; returns a token to confirm."""
+        device = ctx.devices.get(device_id)
+        if device is None:
+            return _error("not_found", "No such device", 404)
+        body = request.get_json(silent=True) or {}
+        try:
+            ports = _parse_ports(body.get("ports"))
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        try:
+            run = ctx.port_scans.request(device, ports, actor=g.session.username)
+        except PortScanRefused as exc:
+            return _error("scan_refused", str(exc), 409)
+        return _ok(_filter_for_mode(run, g.mode, _SCAN_KEYS), 201)
+
+    @post("/api/v1/portscans/<scan_id>/confirm")
+    @limit(LIMIT_REMEDIATION)
+    def portscan_confirm(scan_id: str):
+        """Confirm a requested port scan; it runs in the background."""
+        body = request.get_json(silent=True) or {}
+        try:
+            run = ctx.port_scans.confirm(
+                scan_id, str(body.get("confirm_token", "")), actor=g.session.username
+            )
+        except PortScanRefused as exc:
+            return _error("scan_refused", str(exc), 409)
+        return _ok(_filter_for_mode(run, g.mode, _SCAN_KEYS), 202)
+
+    @get("/api/v1/portscans/<scan_id>")
+    def portscan_status(scan_id: str):
+        """Progress and result of one port scan."""
+        run = ctx.port_scans.get(scan_id)
+        if run is None:
+            return _error("not_found", "No such scan", 404)
+        return _ok(_filter_for_mode(run, g.mode, _SCAN_KEYS))
+
+    @get("/api/v1/portscans")
+    def portscan_list():
+        """Recent port scans, newest first."""
+        return _ok(_filter_for_mode(ctx.port_scans.recent(), g.mode, _SCAN_KEYS))
+
+    # --------------------------------------------------------------- backups
+    @get("/api/v1/backups")
+    def backups_list():
+        """Backups on disk, newest first, and the daily schedule."""
+        service = ctx.backups
+        return _ok(
+            {
+                "available": service is not None,
+                "encrypted": bool(service and service.encryption_key),
+                "retention_days": ctx.settings.backup_retention_days,
+                "schedule": {
+                    "enabled": ctx.settings.backup_schedule_on,
+                    "hour": ctx.settings.backup_hour,
+                    "job": ctx.backup_job.report(),
+                    "last": ctx.last_scheduled_backup,
+                },
+                "backups": [_backup_view(m) for m in service.list_backups()] if service else [],
+            }
+        )
+
+    @post("/api/v1/backups")
+    @limit(LIMIT_REMEDIATION)
+    def backups_create():
+        """Take a backup of the database now."""
+        if ctx.backups is None:
+            return _error("unavailable", "Backups need a database on disk", 409)
+        raw_notes = (request.get_json(silent=True) or {}).get("notes")
+        try:
+            notes = _clean_text(raw_notes, "notes", 200) if raw_notes is not None else ""
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        result = ctx.backups.create_backup(notes=notes or f"manual backup by {g.session.username}")
+        if not result.success or result.metadata is None:
+            return _error("backup_failed", result.error or "backup failed", 500)
+        return _ok(_backup_view(result.metadata), 201)
+
+    @post("/api/v1/backups/<backup_id>/verify")
+    def backups_verify(backup_id: str):
+        """Check a backup's checksum, schema and audit chain."""
+        metadata = ctx.backups.get(backup_id) if ctx.backups else None
+        if metadata is None or ctx.backups is None:
+            return _error("not_found", "No such backup", 404)
+        ok, errors = ctx.backups.verify_backup(metadata)
+        return _ok({"ok": ok, "errors": errors, "backup": _backup_view(metadata)})
+
+    @post("/api/v1/backups/<backup_id>/restore")
+    @limit(LIMIT_REMEDIATION)
+    def backups_restore(backup_id: str):
+        """Check a backup, or with confirm and the password, restore it.
+
+        A safety backup of the current database is taken before anything is replaced.
+        """
+        metadata = ctx.backups.get(backup_id) if ctx.backups else None
+        if metadata is None or ctx.backups is None:
+            return _error("not_found", "No such backup", 404)
+        body = request.get_json(silent=True) or {}
+        if not _as_bool(body.get("confirm"), False):
+            preview = ctx.backups.restore(metadata, confirm=False)
+            return _ok(
+                {
+                    "ok": preview.pending_confirmation,
+                    "pending_confirmation": preview.pending_confirmation,
+                    "error": None if preview.pending_confirmation else preview.error,
+                    "backup": _backup_view(metadata),
+                }
+            )
+        try:
+            auth.verify_password(g.session, str(body.get("password", "")))
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
+        try:
+            result = ctx.restore_backup(backup_id, actor=g.session.username)
+        except BackupError as exc:
+            return _error("restore_failed", str(exc), 409)
+        if not result.success:
+            return _error("restore_failed", result.error or "restore failed", 409)
+        return _ok(
+            {
+                "ok": True,
+                "backup": _backup_view(metadata),
+                "safety_backup": _backup_view(result.pre_restore_backup) if result.pre_restore_backup else None,
+                "warnings": result.warnings,
+                "note": "Sessions from the restored database apply; you may need to sign in again.",
+            }
+        )
+
+    # --------------------------------------------------------------- threat intel
+    @get("/api/v1/threatintel/status")
+    def threatintel_status():
+        """Threat-intelligence providers, lookup counts and daily budget."""
+        return _ok(ctx.threat_enricher.status())
+
+    @get("/api/v1/threatintel/lookup/<ip>")
+    @limit(LIMIT_REMEDIATION)
+    def threatintel_lookup(ip: str):
+        """Reputation of one public address (cached for a day)."""
+        if not is_public_ip(ip):
+            return _bad_request("Only public internet addresses can be looked up")
+        if not ctx.threat_enricher.enabled:
+            return _error("unavailable", "No threat-intelligence provider is configured", 409)
+        return _ok({"ip": ip, "reputation": ctx.threat_enricher.lookup(ip)})
+
     @get("/api/v1/map")
     def network_map():
         """Outbound destinations by country, from local GeoIP data only (12.1/12.2)."""
@@ -1094,7 +1273,12 @@ def _diagnostics(ctx: Any) -> dict[str, Any]:
             "scan_hour": ctx.scan_scheduler.hour,
             "nightly_scan": ctx.scan_job.report(),
             "last_scheduled_scan": ctx.last_scheduled_scan,
+            "backup_schedule": ctx.settings.backup_schedule_on,
+            "backup_hour": ctx.settings.backup_hour,
+            "daily_backup": ctx.backup_job.report(),
+            "last_scheduled_backup": ctx.last_scheduled_backup,
         },
+        "threat_intel": ctx.threat_enricher.status(),
         "audit_chain": ctx.remediation.verify_audit(),
         "llm": ctx.llm.report(),
         "privacy": ctx.geoip.privacy_report(),

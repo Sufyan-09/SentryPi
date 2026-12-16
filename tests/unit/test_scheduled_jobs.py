@@ -237,3 +237,35 @@ class TestBackgroundJob:
         job.join(timeout=5)
         assert job.last_error == "RuntimeError: nope"
         assert job.report() == {"running": False, "runs": 1, "last_error": "RuntimeError: nope"}
+
+
+# ---------------------------------------------------------------------------
+FOUR_AM_UTC = datetime(2026, 12, 16, 4, 0, 5, tzinfo=UTC).timestamp()
+
+
+class TestScheduledBackup:
+    def test_off_in_dev_by_default(self, settings):
+        app = _app(settings, start=FOUR_AM_UTC)
+        try:
+            app.tick(FOUR_AM_UTC)
+            app.backup_job.join(timeout=10)
+            assert app.backups is not None and app.backups.list_backups() == []
+        finally:
+            app.stop()
+
+    def test_one_backup_a_day_after_the_hour(self, settings):
+        app = _app(settings, start=FOUR_AM_UTC, backup_schedule_enabled=True)
+        try:
+            assert not app.backup_due(FOUR_AM_UTC - 2 * 3600)  # 02:00, before backup_hour=3
+            app.tick(FOUR_AM_UTC)
+            app.backup_job.join(timeout=10)
+            assert len(app.backups.list_backups()) == 1
+            assert app.last_scheduled_backup["ok"] is True
+            assert app.settings_repo.get("backup_schedule")["last_day"] == "2026-12-16"
+            # Later the same day: nothing new, even once the 5-minute check comes round.
+            app.tick(FOUR_AM_UTC + 3600)
+            app.backup_job.join(timeout=10)
+            assert len(app.backups.list_backups()) == 1
+            assert app.backup_due(FOUR_AM_UTC + 86_400)  # tomorrow
+        finally:
+            app.stop()

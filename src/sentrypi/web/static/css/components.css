@@ -202,6 +202,7 @@ li.sev-critical { border-left-color: var(--sev-critical); border-left-width: 6px
 .sev-critical .sev { color: var(--sev-critical-text); font-weight: 800; }
 
 .translation { margin: var(--space-2) 0 0; white-space: pre-wrap; font-size: 0.92rem; }
+.reputation { margin: var(--space-2) 0 0; color: var(--status-crit); font-weight: 600; }
 .technical { margin: var(--space-1) 0 0; font-size: 0.78rem; color: var(--text-supporting); }
 .feed .meta { display: flex; gap: var(--space-3); flex-wrap: wrap; font-size: 0.78rem; color: var(--text-supporting); margin-top: var(--space-1); }
 .feed .meta .mono { font-family: var(--font-mono); }

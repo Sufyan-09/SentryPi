@@ -20,7 +20,11 @@ safely.
     name and version, such as `lighttpd 1.4.59`;
   * notification pushes for high and critical alerts (off in dev). These carry a device
     name and a one-line summary, never a MAC address, IP address or rule ID (T-NT-02);
-  * opt-in integrations.
+  * threat-intel reputation lookups (CrowdSec, AlienVault OTX, AbuseIPDB), only when you
+    enable a provider and give it an API key. They carry only the public internet address
+    named in an alert, never a LAN address, and are cached for a day and capped per day
+    (`SENTRYPI_THREAT_INTEL_DAILY_LIMIT`, default 500);
+  * other opt-in integrations.
 
   There is no telemetry.
 
@@ -84,9 +88,9 @@ Status legend:
 | Alert translation (templates; optional local Qwen2.5 via llama.cpp) | Verified (templates) | The llama path needs the `llm` extra and a model file |
 | Health monitoring (thermal, disk, capture stall) | Verified (mock HAL) | |
 | Transparent bridge + nftables, with a 90 s watchdog rollback | Hardware | Ruleset syntax is checked in CI (`nft -c`); lab tests use network namespaces |
-| Threat-intel reputation (CrowdSec, OTX, AbuseIPDB) | Library | Instantiated, but nothing queries it yet |
-| Backup and restore (encrypted, verified, audited) | Library | Rewritten in 0.2.0; no API, UI or CLI yet ([doc](docs/deployment/BACKUP_AND_RESTORE.md)) |
-| Operator-approved Nmap scans (LAN-only) | Library | Safety-fixed in 0.2.0; not wired in |
+| Threat-intel reputation (CrowdSec, OTX, AbuseIPDB) | Verified (stubbed providers) | Opt-in per provider. New alerts naming a public address are looked up in the background and marked when the address is known-bad. Not yet tried against the live provider APIs |
+| Backup and restore (encrypted, verified, audited) | Verified (mock HAL) | System tab and `/api/v1/backups`; daily backup on in prod; restore needs the owner's password ([doc](docs/deployment/BACKUP_AND_RESTORE.md)) |
+| Operator-approved Nmap scans (LAN-only) | Verified (mock HAL) | *Check open ports* in the device drawer: request, confirm, background scan, audit log. Fragile and undiscovered devices are refused |
 | OTA update check and verification (GPG + SHA-256) | Library | Not invoked at runtime; releases are not signed yet |
 
 ## Supported platforms
@@ -177,8 +181,7 @@ take the home network offline if misconfigured, and that is why it has a watchdo
 ## Known limitations
 
 * No validation on physical Raspberry Pi hardware yet.
-* OTA, backup/restore, Nmap scans and threat-intel lookups are libraries with no runtime
-  path yet, and the nightly vulnerability-scan scheduler is never invoked.
+* OTA updates are a library with no runtime path yet.
 * Releases are not signed. Do not point the OTA updater at them.
 * Browser testing covers one smoke flow (`scripts/e2e_dashboard_smoke.py`), not the whole UI.
 
