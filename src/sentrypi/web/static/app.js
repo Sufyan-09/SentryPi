@@ -855,8 +855,16 @@ async function refreshSystem() {
 
 /* ── refresh ────────────────────────────────────────────────────── */
 
+// Several things refresh the feed (the stream, timers, a status change). Responses can
+// arrive out of order, so only the newest request may render: an older one would put
+// back an alert that was just resolved.
+let alertsGeneration = 0;
+
 async function refreshAlerts() {
-  state.alerts = await api(alertsUrl());
+  const generation = ++alertsGeneration;
+  const alerts = await api(alertsUrl());
+  if (generation !== alertsGeneration) return;
+  state.alerts = alerts;
   renderFeed(state.alerts);
 }
 
@@ -868,6 +876,7 @@ async function refreshDevices() {
 
 async function refreshAll() {
   try {
+    const generation = ++alertsGeneration;
     const [status, alerts, devices, counts, onboarding] = await Promise.all([
       api('/api/v1/status'),
       api(alertsUrl()),
@@ -875,14 +884,14 @@ async function refreshAll() {
       api('/api/v1/alerts/summary'),
       api('/api/v1/onboarding/state'),
     ]);
-    state.alerts = alerts;
+    if (generation === alertsGeneration) state.alerts = alerts;
     state.devices = devices;
     state.counts = counts;
     state.status = status;
 
     $('#env-pill').textContent = status.env;
     $('#hal-pill').textContent = status.hal;
-    renderFeed(alerts);
+    renderFeed(state.alerts);
     renderDevices();
     renderCounts();
     renderQueue();
