@@ -12,6 +12,16 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **SOC view.** A SOC tab in Professional mode: live alert table with search, filters and
+  pause; alerts over time; sensor state; alert detail with evidence, MITRE technique and
+  history; most frequent rules and devices; and the full detection-rule catalogue with hit
+  counts. New `GET /api/v1/soc/overview`, `/soc/alerts`, `/soc/rules` (Professional mode
+  only). See `docs/architecture/SOC.md`.
+- **Detection rule set.** SentryPi's Snort 3 signatures grow from 3 to 23 (scans, brute
+  force, default logins, exploit attempts, IoT malware, botnet and Tor traffic, ICMP
+  tunnels, crypto mining, SMB and UPnP exposure). Every Snort and behaviour rule now has a
+  kind and MITRE techniques, and Snort alerts carry them. Each signature is tested against
+  the real Snort 3 binary: it fires on its attack, and ordinary traffic fires none.
 - **Alert lifecycle.** Alerts can be acknowledged, resolved, dismissed and reopened from the
   dashboard (`POST /api/v1/alerts/<id>/status`), with an optional note. Every change is
   recorded in `alert_history` (`GET /api/v1/alerts/<id>/history`). The feed shows open
@@ -55,6 +65,10 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Fixed
+- Switching to Professional mode left the live event stream filtered for Home mode, so new
+  alerts showed no rule ID or evidence until the page was reloaded. The stream now
+  reconnects on a mode change. A burst of serious alerts now shows one counting toast
+  instead of one toast each.
 - **SR-07 (FireHOL) never matched at runtime.** Blocklists were installed with
   `rules.blocklists.update()`, which skipped the network index, and FireHOL is almost all
   CIDR ranges. They now go through `RuleEngine.load_blocklists`, which indexes them.
