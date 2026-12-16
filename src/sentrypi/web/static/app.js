@@ -216,14 +216,12 @@ function connectStream() {
     const alert = JSON.parse(event.data);
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
     const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
-    if (!exists && !hidden) {
-      state.alerts.unshift(alert);
-      state.alerts = state.alerts.slice(0, 200);
-      renderFeed(state.alerts);
-      if (alert.severity === 'high' || alert.severity === 'critical') {
-        toast(alert.title);
-      }
-    }
+    if (exists || hidden) return;
+    if (alert.severity === 'high' || alert.severity === 'critical') toast(alert.title);
+    // Ask the server rather than inserting the event's copy: the event can arrive after
+    // the owner has already resolved that alert, and its stale "new" status would put a
+    // closed alert back in the open list.
+    refreshAlerts().catch(() => {});
   });
   stream.addEventListener('alert.translated', () => refreshAlerts());
   stream.addEventListener('alert.updated', () => refreshAlerts());
