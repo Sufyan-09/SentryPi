@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from sentrypi.clock import Clock, resolve_timezone
@@ -58,7 +57,7 @@ from sentrypi.services.suricata.adapter import SuricataAdapter
 from sentrypi.services.threatintel import ThreatIntelManager
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
 from sentrypi.services.zeek.adapter import ZeekAdapter
-from sentrypi.settings import Settings, get_settings
+from sentrypi.settings import Settings
 from sentrypi.storage.cache import build_cache
 from sentrypi.storage.db import Database
 from sentrypi.storage.repos import (
@@ -763,11 +762,3 @@ def _as_detection(alert: Any) -> Any:
 
     alert.dedup_key = alert.dedup_key or f"notice|{alert.rule_id}|{alert.device_id}"
     return Detection(alert=alert, dedup_key=alert.dedup_key)
-
-
-def build_application(settings: Settings | None = None, **kwargs: Any) -> Application:
-    return Application(settings or get_settings(), **kwargs)
-
-
-def default_data_dir() -> Path:
-    return get_settings().data_dir

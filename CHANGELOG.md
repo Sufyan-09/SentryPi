@@ -43,6 +43,17 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   `rules.blocklists.update()`, which skipped the network index, and FireHOL is almost all
   CIDR ranges. They now go through `RuleEngine.load_blocklists`, which indexes them.
 
+### Removed
+- `requirements.txt`: a hand-kept copy of `[project.dependencies]` that nothing installs
+  from (`deploy/install.sh` and CI install from `pyproject.toml`; the audit uses
+  `requirements.lock`). `check_deps.py` now checks only the lock.
+- `freezegun` from the `dev` extra (no test uses it), and the `frontend/` ignores and mypy
+  exclude left over from the dropped Next.js plan.
+- Dead code nothing calls: `context.build_application`, `context.default_data_dir`,
+  `hal.mock.generator.TrafficEvent`, `services.feeds.manager.FeedServiceReport`.
+- `docs/history/sessions/` and `docs/history/ui/`: old session summaries and handoff notes
+  that misreport the state of the project. They remain in git history.
+
 ### Security
 - **Nmap adapter:** the "LAN only" check used Python's `is_private`, which also accepts
   255.255.255.255, 240.0.0.0/4, 0.0.0.0/8, documentation ranges and the NAT64 local-use

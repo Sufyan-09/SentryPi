@@ -95,7 +95,7 @@ jobs:
             echo "::error::these tracked files match .gitignore:"; echo "$ignored"; exit 1
           fi
 
-      - name: Dependency manifests agree (pyproject, requirements.txt, lock)
+      - name: Dependency manifests agree (pyproject, lock)
         run: python3 .github/scripts/check_deps.py
 
       - name: Markdown links resolve
