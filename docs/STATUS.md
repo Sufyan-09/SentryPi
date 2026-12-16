@@ -6,13 +6,13 @@ what the table does not say, the open decisions, and the plan. Older status repo
 roadmaps and session hand-offs are in [`history/`](history/README.md) and are **not**
 current.
 
-Last checked: **2026-12-15**, branch `muneeb_main`, version `0.2.0` (untagged).
+Last checked: **2026-12-16**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 ## Verified now
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **623 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. Two
+* **662 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. Two
   more, marked `snort`, run the real Snort 3 binary and are deselected by default
   [`pytest -m snort`, after `deploy/snort/build-snort3.sh`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
@@ -36,9 +36,10 @@ How each line was checked is given in brackets. Re-run these after any change.
   a Scapy packet source and Pi health readings. There is no mDNS or SSDP listener: devices
   are learned only from captured traffic. The `capture` extra installs `zeroconf`, but no code
   uses it yet.
-* **Libraries with no runtime caller:** threat-intel lookups, backup and restore, Nmap scans,
-  OTA updates, and the nightly vulnerability-scan scheduler. Each is constructed or tested,
-  but nothing calls it at runtime.
+* **Libraries with no runtime caller:** threat-intel lookups, backup and restore, Nmap scans
+  and OTA updates. Each is constructed or tested, but nothing calls it at runtime. The
+  nightly vulnerability scan and the daily blocklist refresh are now called from the tick
+  (both on by default only when `env=prod`).
 * **Tool adapters were checked against real tool output** in PR #21 and fixed where they
   failed (Snort 3, Zeek, Pi-hole/AdGuard, Suricata). Snort 3 is tested against the real
   Snort binary on every pull request (CI job `snort`, `tests/integration/test_snort_real.py`),

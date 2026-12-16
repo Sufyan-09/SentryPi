@@ -96,10 +96,12 @@ class Device:
     services: list[str] = field(default_factory=list)
     notes: str | None = None
     labels: list[str] = field(default_factory=list)
+    # Set only by the owner; discovery never writes it.
+    name: str | None = None
 
     @property
     def display_name(self) -> str:
-        return self.hostname or self.vendor or self.mac
+        return self.name or self.hostname or self.vendor or self.mac
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

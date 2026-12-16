@@ -9,7 +9,8 @@ UI as a user would:
 3. the main view loads and live alerts arrive in the feed;
 4. Home (Layman) mode shows no rule IDs; Professional mode shows them (T-UI-02);
 5. monitoring consent is recorded, and an alert can be acknowledged;
-6. a device opens in the drawer; a block request does nothing until confirmed
+6. a device opens in the drawer and the owner renames it and marks it fragile;
+   a block request does nothing until confirmed
    (cancel executes nothing), and a confirmed block is executed and shown in the
    activity log with a verified audit chain;
 7. the System tab shows live diagnostics;
@@ -180,6 +181,19 @@ def main() -> int:
             expect(card).to_be_visible(timeout=15_000)
             card.click()
             expect(page.locator("#device-drawer")).to_be_visible(timeout=10_000)
+
+            print("==> the owner renames the device and marks it fragile")
+            page.fill("#drawer-body input[name=name]", "E2E renamed")
+            page.check("#drawer-body input[name=fragile]")
+            with page.expect_response(
+                lambda r: r.request.method == "PATCH" and "/api/v1/devices/" in r.url
+            ) as edited:
+                page.click("#drawer-body button[type=submit]")
+            if edited.value.status != 200:
+                problems.append(f"device edit returned HTTP {edited.value.status} {edited.value.text()}")
+            expect(page.locator("#drawer-title")).to_have_text("E2E renamed", timeout=10_000)
+            expect(page.locator("#drawer-body input[name=fragile]")).to_be_checked()
+
             block = page.locator("#drawer-body button", has_text="Block this device")
             block.click()
             expect(page.locator("#modal")).to_be_visible(timeout=10_000)

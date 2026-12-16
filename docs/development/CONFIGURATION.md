@@ -35,6 +35,8 @@ server.
 | `SENTRYPI_WHATSAPP_PHONE_ID` | `str` | *(empty)* |
 | `SENTRYPI_WHATSAPP_TO` | `str` | *(empty)* |
 | `SENTRYPI_NVD_API_KEY` | `str` | *(empty)* |
+| `SENTRYPI_FEEDS_AUTO_REFRESH` | `bool | None` | *(empty)* |
+| `SENTRYPI_SCAN_SCHEDULE_ENABLED` | `bool | None` | *(empty)* |
 | `SENTRYPI_LLM_ENABLED` | `bool` | `True` |
 | `SENTRYPI_LLM_MODE` | `Literal['template', 'llama']` | `'template'` |
 | `SENTRYPI_LLM_MODEL_PATH` | `Path` | `data/models/qwen2.5-1.5b-instruct-q4_k_m.gguf` |
@@ -101,4 +103,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-88 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+90 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
