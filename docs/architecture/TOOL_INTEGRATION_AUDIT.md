@@ -119,14 +119,17 @@ Original findings:
 * The default path `/var/log/pihole.log` is the old Pi-hole location; current Pi-hole
   writes `/var/log/pihole/pihole.log`.
 
-### Known gap in every log follower
+### Log followers: restarts and rotation
 
-Snort, Suricata, Zeek and Pi-hole logs are all followed with the same `LineTailer`. It starts
-at the end of each file, so a restart never re-notifies old alerts, but alerts written while
-SentryPi is stopped are never ingested. Lines appended in the moment between SentryPi's last
-poll and a rotation (Snort at 16 MB, Zeek hourly, Pi-hole nightly) are missed too. Saving
-each follower's file identity and offset in the database, and resuming from it when the
-file is the same, would close both without replaying anything.
+Snort, Suricata, Zeek and Pi-hole logs are all followed with the same `LineTailer`. It saves
+the file's inode and its byte offset in `app_settings` after each poll and resumes there on
+start, so alerts written while SentryPi was stopped are read once and nothing is replayed.
+On rotation by rename within the directory (Snort at 16 MB, `pihole.log.1`,
+`querylog.json.1`) it finds the old file by inode and reads its unread tail first.
+Remaining limits: a saved place older than 24 hours is ignored (start at the end, so a long
+outage does not flood the dashboard), and a rotation that moves the file elsewhere (Zeek's
+dated archive directory) or truncates it in place can lose lines written after the last
+poll.
 
 ### Not yet runtime features
 
@@ -160,7 +163,7 @@ adapter fixes before any SOC work can rely on it.
 1. **Done** (same PR): Zeek crash, field names and alert flood; DNS security private-client
    filter and blocked-query parsing; Suricata ISO timestamps. Tests now use records in the
    tools' real formats.
-2. **Done in PR #21** except the CI check: Snort 3 build script, config, rules, systemd
-   unit and a real-Snort test. Still to do (QA step): build Snort in CI (cached) and run
-   `pytest -m snort` there.
+2. **Done:** Snort 3 build script, config, rules, systemd unit and a real-Snort test (PR
+   #21); CI builds Snort from the pinned sources, caches it, and runs `pytest -m snort` on
+   every pull request (job `snort`).
 3. Give threat intel, Nmap, vulnerability scans and mDNS/SSDP discovery a runtime caller.

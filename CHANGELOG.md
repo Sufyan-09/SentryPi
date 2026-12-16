@@ -11,6 +11,19 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 
 ## [Unreleased]
 
+### Added
+- **Log followers resume after a restart.** Snort, Suricata, Zeek and Pi-hole/AdGuard
+  followers save their file and byte offset in `app_settings` and resume there, so alerts
+  written while SentryPi was stopped are ingested once, with nothing replayed. A saved place
+  older than 24 hours is ignored. When a log is rotated by renaming it in its directory,
+  the old file's unread tail is read before the new file.
+- **CI job `snort`:** builds Snort 3 from the pinned sources (cached by the build script's
+  hash) and runs the real-Snort tests on every pull request, with no skips allowed. It is
+  part of "CI result".
+- **Browser test:** also covers a refused wrong password, monitoring consent, acknowledging
+  an alert, the device drawer, a block request that is cancelled (nothing executed) and one
+  that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
+
 ### Security
 - **Nmap adapter:** the "LAN only" check used Python's `is_private`, which also accepts
   255.255.255.255, 240.0.0.0/4, 0.0.0.0/8, documentation ranges and the NAT64 local-use
@@ -21,6 +34,9 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   fragility cannot be judged. Expired consent requests are forgotten.
 
 ### Fixed
+- **Dashboard:** nothing in the device drawer could be clicked, so no block, rate limit or
+  trust action could be requested from the UI. The drawer's backdrop shared the modal layer
+  and sat above the drawer; it now sits below it. Found by the extended browser test.
 - **Backup restore:** the pre-restore safety backup ran retention, which deleted the backup
   being restored when it was older than `retention_days`; the restore then failed and the
   backup was gone. Retention now never prunes the backup being restored.
