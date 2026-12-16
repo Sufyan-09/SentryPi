@@ -25,7 +25,11 @@ from sentrypi.services.snort.adapter import SnortAdapter
 
 ROOT = Path(__file__).resolve().parents[2]
 SNORT = shutil.which("snort") or ("/usr/local/bin/snort" if Path("/usr/local/bin/snort").exists() else None)
-STOCK_CONFIG_DIRS = [Path("/usr/local/etc/snort"), Path("/etc/snort")]
+# SENTRYPI_SNORT_ETC names the stock config directory of a Snort built under another
+# prefix (CI builds into the home directory).
+STOCK_CONFIG_DIRS = [
+    Path(p) for p in (os.environ.get("SENTRYPI_SNORT_ETC"), "/usr/local/etc/snort", "/etc/snort") if p
+]
 
 pytestmark = [
     pytest.mark.snort,
