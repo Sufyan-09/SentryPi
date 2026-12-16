@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import random
 from collections.abc import Iterator
-from dataclasses import dataclass
 
 from sentrypi.hal.interfaces import PacketMeta, ServiceAnnouncement
 from sentrypi.sim.scenarios import Scenario
@@ -20,15 +19,6 @@ from sentrypi.sim.scenarios import Scenario
 DOC_NET_A = "200.0.0."
 DOC_NET_B = "200.0.1."
 ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
-
-
-@dataclass(slots=True)
-class TrafficEvent:
-    """A scripted one-off event (inbound probe, ARP conflict)."""
-
-    kind: str
-    at_s: int
-    payload: dict
 
 
 class SyntheticTraffic:

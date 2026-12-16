@@ -44,9 +44,8 @@ python scripts/gen_reference_docs.py  # if you changed routes or settings
 python scripts/check_docs_links.py
 ```
 
-If you changed dependencies in `pyproject.toml`, mirror runtime dependencies in
-`requirements.txt` and regenerate `requirements.lock` (the command is in its header).
-CI checks all three agree.
+If you changed dependencies in `pyproject.toml`, regenerate `requirements.lock` (the
+command is in its header). CI checks the two agree.
 
 ## Branches and pull requests
 
