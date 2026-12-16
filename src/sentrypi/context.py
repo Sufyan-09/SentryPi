@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from sentrypi.clock import Clock, resolve_timezone
@@ -40,6 +41,7 @@ from sentrypi.hal.interfaces import PacketMeta
 from sentrypi.services.alerts.mitre import MitreMapper
 from sentrypi.services.alerts.pipeline import AlertPipeline
 from sentrypi.services.anomaly.service import AnomalyService
+from sentrypi.services.backup import BackupError, BackupService, RestoreResult
 from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.capture.destinations import DestinationTracker
@@ -51,12 +53,13 @@ from sentrypi.services.health.monitor import HealthMonitor
 from sentrypi.services.jobs import BackgroundJob
 from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
+from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
 from sentrypi.services.suricata.adapter import SuricataAdapter
-from sentrypi.services.threatintel import ThreatIntelManager
+from sentrypi.services.threatintel import ThreatIntelEnricher, ThreatIntelManager
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
 from sentrypi.services.zeek.adapter import ZeekAdapter
 from sentrypi.settings import Settings
@@ -242,7 +245,13 @@ class Application:
         )
 
         # --- optional threat intelligence --------------------------------
+        # Off unless a provider is enabled with an API key. New alerts that name a
+        # public address are looked up on a background thread and annotated.
         self.threat_intel = ThreatIntelManager(settings, pipeline=self.pipeline)
+        self.threat_enricher = ThreatIntelEnricher(
+            self.threat_intel, self.alerts, self.bus, cache=self.cache,
+            daily_limit=settings.threat_intel_daily_limit, clock=self.clock.now,
+        )
 
         # --- optional DNS security visibility ----------------------------
         self.dns_security = DnsSecurityAdapter(
@@ -273,6 +282,21 @@ class Application:
             cve_repo=self.cve_repo,
         )
         self.scan_scheduler = ScanScheduler(self.scanner, tz=self.tz)
+        # On-demand port scans of one device, confirmed by the owner (M06).
+        self.port_scans = PortScanRuns(
+            NmapAdapter(self.devices, pipeline=self.pipeline, scanner=hal_scanner(self.hal.scanner)),
+            audit=self.audit,
+            ready=self._scan_blocked_reason,
+            clock=self.clock.now,
+        )
+        # Database backups (None when the database lives only in memory, as in tests).
+        self.backups: BackupService | None = None
+        if str(settings.db_path) != ":memory:":
+            self.backups = BackupService(
+                self.db,
+                settings.backup_dir or settings.data_dir / "backups",
+                retention_days=settings.backup_retention_days,
+            )
         self.remediation = RemediationService(
             bridge=self.bridge,
             pending=self.pending,
@@ -305,6 +329,9 @@ class Application:
         self._feeds_changed = threading.Event()
         self.feed_job = BackgroundJob("feed-refresh")
         self.scan_job = BackgroundJob("nightly-scan")
+        self.backup_job = BackgroundJob("daily-backup")
+        self._last_backup_check: float | None = None
+        self.last_scheduled_backup: dict[str, Any] | None = None
         self.last_scheduled_scan: dict[str, Any] | None = None
         self._booted = False
 
@@ -369,6 +396,7 @@ class Application:
         self.zeek.start()
         self.dns_security.start()
         self.monitoring.start()
+        self.threat_enricher.start()
         self._booted = True
 
     def _seed_known_devices(self) -> None:
@@ -409,6 +437,9 @@ class Application:
         # closes under it. Both threads are daemons, so this cannot hang shutdown.
         self.feed_job.join(timeout=5)
         self.scan_job.join(timeout=5)
+        self.backup_job.join(timeout=30)
+        self.port_scans.join(timeout=5)
+        self.threat_enricher.stop()
         self.hal.packet_source.stop()
         self.llm.stop()
         self.snort.stop()
@@ -544,6 +575,67 @@ class Application:
                 self.feed_job.start(self._refresh_feeds, now)
         if self.settings.scan_schedule_on and self.scan_scheduler.due(now):
             self.scan_job.start(self._scheduled_scan, now)
+        if self.backups is not None and self.settings.backup_schedule_on and (
+            self._last_backup_check is None or now - self._last_backup_check >= FEED_CHECK_S
+        ):
+            self._last_backup_check = now
+            if self.backup_due(now):
+                self.backup_job.start(self._scheduled_backup, now)
+
+    # ------------------------------------------------------------------
+    # backups
+    # ------------------------------------------------------------------
+    def backup_due(self, now: float) -> bool:
+        """True once per local day, at or after ``backup_hour``.
+
+        Unlike the 02:00 scan this catches up: an appliance that was off at 03:00
+        still takes that day's backup when it comes back. The day of the last
+        scheduled backup is persisted so a restart does not take a second one.
+        """
+        moment = datetime.fromtimestamp(now, tz=self.tz)
+        if moment.hour < self.settings.backup_hour:
+            return False
+        last = (self.settings_repo.get("backup_schedule", {}) or {}).get("last_day")
+        return last != moment.strftime("%Y-%m-%d")
+
+    def _scheduled_backup(self, now: float) -> None:
+        assert self.backups is not None
+        day = datetime.fromtimestamp(now, tz=self.tz).strftime("%Y-%m-%d")
+        result = self.backups.create_backup(notes="scheduled daily backup")
+        self.last_scheduled_backup = {
+            "ts": now, "ok": result.success, "error": result.error,
+            "backup_id": result.metadata.backup_id if result.metadata else None,
+        }
+        if result.success:
+            # Recorded only on success, so a failed run is retried at the next check.
+            self.settings_repo.set("backup_schedule", {"last_day": day, "backup_id": self.last_scheduled_backup["backup_id"]})
+        else:
+            log.error("scheduled backup failed: %s", result.error)
+
+    def restore_backup(self, backup_id: str, *, actor: str) -> RestoreResult:
+        """Restore the database and drop in-memory state that described the old one."""
+        if self.backups is None:
+            raise BackupError("backups are not available for an in-memory database")
+        metadata = self.backups.get(backup_id)
+        if metadata is None:
+            raise BackupError(f"no backup named {backup_id}")
+        # Wait for scheduled jobs so none writes into the database mid-restore.
+        self.backup_job.join(timeout=30)
+        result = self.backups.restore(metadata, confirm=True, actor=actor)
+        if result.success:
+            self._mac_cache.clear()
+            self._traffic_seen.clear()
+            for device in self.devices.list(limit=5000):
+                self._mac_cache[device.mac] = device.device_id
+            self.schema_version = self.db.migrate()
+        return result
+
+    def _scan_blocked_reason(self) -> str | None:
+        """Why active scanning is not allowed right now (FR-16), or None."""
+        onboarding = self.settings_repo.get("onboarding", {}) or {}
+        if not onboarding.get("consent"):
+            return "Confirm that you own this network (in setup) before scanning devices"
+        return None
 
     def _refresh_feeds(self, now: float) -> None:
         reports = self.feeds.refresh_due(now)
@@ -750,6 +842,7 @@ class Application:
             "zeek": self.zeek.status(),
             "dns_security": self.dns_security.status(),
             "monitoring": self.monitoring.status(),
+            "threat_intel": self.threat_enricher.status(),
         }
 
 

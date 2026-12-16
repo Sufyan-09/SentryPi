@@ -37,6 +37,10 @@ server.
 | `SENTRYPI_NVD_API_KEY` | `str` | *(empty)* |
 | `SENTRYPI_FEEDS_AUTO_REFRESH` | `bool | None` | *(empty)* |
 | `SENTRYPI_SCAN_SCHEDULE_ENABLED` | `bool | None` | *(empty)* |
+| `SENTRYPI_BACKUP_SCHEDULE_ENABLED` | `bool | None` | *(empty)* |
+| `SENTRYPI_BACKUP_HOUR` | `int` | `3` |
+| `SENTRYPI_BACKUP_RETENTION_DAYS` | `int` | `14` |
+| `SENTRYPI_BACKUP_DIR` | `Path | None` | *(empty)* |
 | `SENTRYPI_LLM_ENABLED` | `bool` | `True` |
 | `SENTRYPI_LLM_MODE` | `Literal['template', 'llama']` | `'template'` |
 | `SENTRYPI_LLM_MODEL_PATH` | `Path` | `data/models/qwen2.5-1.5b-instruct-q4_k_m.gguf` |
@@ -79,6 +83,7 @@ server.
 | `SENTRYPI_ABUSEIPDB_ENABLED` | `bool` | `False` |
 | `SENTRYPI_ABUSEIPDB_API_KEY` | `str` | *(empty)* |
 | `SENTRYPI_ABUSEIPDB_API_URL` | `str` | `'https://api.abuseipdb.com/api/v2'` |
+| `SENTRYPI_THREAT_INTEL_DAILY_LIMIT` | `int` | `500` |
 | `SENTRYPI_DNS_SECURITY_ENABLED` | `bool` | `False` |
 | `SENTRYPI_DNS_SECURITY_PROVIDER` | `Literal['pihole', 'adguard'] | None` | *(empty)* |
 | `SENTRYPI_DNS_SECURITY_LOG_PATH` | `str` | `'/var/log/pihole/pihole.log'` |
@@ -103,4 +108,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-90 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+95 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

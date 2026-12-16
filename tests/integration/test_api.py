@@ -836,3 +836,114 @@ class TestNetworkMap:
         client.post("/api/v1/settings/mode", json={"mode": "pro"}, headers=headers)
         pro = client.get("/api/v1/map", headers=headers).get_json()
         assert pro["top_destinations"][0]["ip"] == "8.8.8.8"
+
+
+# ---------------------------------------------------------------------------
+# port scans, backups, threat intel (wiring of M06, backup and M15)
+# ---------------------------------------------------------------------------
+def _scan_target(ctx):
+    from sentrypi.core.models import Device, DeviceClass, TrustState
+
+    device = Device(device_id="dev-nas", mac="aa:bb:cc:00:00:99", ip="192.168.1.99", hostname="study-nas",
+                    vendor="Synology", device_class=DeviceClass.NAS, trust=TrustState.VERIFIED,
+                    first_seen=ctx.clock.now(), last_seen=ctx.clock.now())
+    ctx.devices.upsert(device)
+    return device
+
+
+class TestPortScanApi:
+    def test_refused_until_ownership_is_confirmed(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _scan_target(ctx)
+        resp = client.post("/api/v1/devices/dev-nas/portscan", json={}, headers=headers)
+        assert resp.status_code == 409 and "own this network" in resp.get_json()["error"]["message"]
+
+    def test_request_confirm_and_read_the_result(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _scan_target(ctx)
+        ctx.settings_repo.set("onboarding", {"consent": True})
+
+        requested = client.post("/api/v1/devices/dev-nas/portscan", json={"ports": [80, 443, 23]}, headers=headers)
+        assert requested.status_code == 201, requested.get_json()
+        body = requested.get_json()
+        assert "ip" not in body and body["confirm_token"]  # Home mode: no address
+
+        confirmed = client.post(f"/api/v1/portscans/{body['scan_id']}/confirm",
+                                json={"confirm_token": body["confirm_token"]}, headers=headers)
+        assert confirmed.status_code == 202, confirmed.get_json()
+        ctx.port_scans.join(timeout=5)
+
+        client.post("/api/v1/settings/mode", json={"mode": "pro"}, headers=headers)
+        result = client.get(f"/api/v1/portscans/{body['scan_id']}", headers=headers).get_json()
+        assert result["status"] == "done", result
+        assert sorted(p["port"] for p in result["open_ports"]) == [23, 80, 443]
+        assert any(r["action"] == "port_scan" for r in ctx.audit.list())
+        assert any(a.source == "scan" and a.device_id == "dev-nas" for a in ctx.alerts.list())
+        assert client.get("/api/v1/portscans", headers=headers).get_json()[0]["scan_id"] == body["scan_id"]
+
+    def test_bad_ports_and_unknown_devices(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _scan_target(ctx)
+        assert client.post("/api/v1/devices/dev-nas/portscan", json={"ports": [0]}, headers=headers).status_code == 400
+        assert client.post("/api/v1/devices/dev-nas/portscan", json={"ports": "80"}, headers=headers).status_code == 400
+        assert client.post("/api/v1/devices/nope/portscan", json={}, headers=headers).status_code == 404
+        assert client.get("/api/v1/portscans/ps-nope", headers=headers).status_code == 404
+
+
+class TestBackupApi:
+    def test_create_list_verify(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        created = client.post("/api/v1/backups", json={"notes": "before the update"}, headers=headers)
+        assert created.status_code == 201, created.get_json()
+        backup = created.get_json()
+        assert backup["notes"].startswith("before the update") and "archive_path" not in backup
+        assert backup["encrypted"] is False  # no SENTRYPI_BACKUP_KEY in tests
+
+        listing = client.get("/api/v1/backups", headers=headers).get_json()
+        assert listing["available"] and listing["backups"][0]["backup_id"] == backup["backup_id"]
+        assert listing["schedule"]["enabled"] is False  # dev default
+
+        verified = client.post(f"/api/v1/backups/{backup['backup_id']}/verify", headers=headers).get_json()
+        assert verified["ok"] is True, verified
+
+    def test_restore_needs_confirmation_and_the_password(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        backup = client.post("/api/v1/backups", json={}, headers=headers).get_json()
+        _store_alert(ctx, alert_id="al-after-backup")
+        url = f"/api/v1/backups/{backup['backup_id']}/restore"
+
+        preview = client.post(url, json={}, headers=headers).get_json()
+        assert preview["pending_confirmation"] is True
+        assert ctx.alerts.get("al-after-backup") is not None  # a preview changes nothing
+
+        wrong = client.post(url, json={"confirm": True, "password": "nope"}, headers=headers)
+        assert wrong.status_code == 403
+        assert ctx.alerts.get("al-after-backup") is not None
+
+        done = client.post(url, json={"confirm": True, "password": NEW_PASSWORD}, headers=headers)
+        assert done.status_code == 200, done.get_json()
+        assert done.get_json()["safety_backup"]["backup_id"] != backup["backup_id"]
+        assert ctx.alerts.get("al-after-backup") is None  # the database is the backup's
+        assert any(r["action"] == "restore_backup" for r in ctx.audit.list())
+
+    def test_unknown_backup_is_404(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        assert client.post("/api/v1/backups/nope/verify", headers=headers).status_code == 404
+        assert client.post("/api/v1/backups/nope/restore", json={}, headers=headers).status_code == 404
+
+
+class TestThreatIntelApi:
+    def test_status_and_lookups_without_a_provider(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        status = client.get("/api/v1/threatintel/status", headers=headers).get_json()
+        assert status["enabled"] is False and status["lookups"] == 0
+        assert client.get("/api/v1/threatintel/lookup/192.168.1.5", headers=headers).status_code == 400
+        assert client.get("/api/v1/threatintel/lookup/8.8.8.8", headers=headers).status_code == 409
+        assert "threat_intel" in client.get("/api/v1/diagnostics", headers=headers).get_json()
