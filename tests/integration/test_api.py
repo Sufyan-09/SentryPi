@@ -815,9 +815,13 @@ class TestAlertLifecycle:
 class TestNetworkMap:
     def test_the_map_groups_simulated_destinations_by_country(self, api):
         from sentrypi.hal.interfaces import PacketMeta
+        from sentrypi.services.capture.destinations import DestinationTracker
 
         client, ctx = api
         headers = full_access(client)
+        # The simulation may tick before the fixture stops it (seen on slow Windows
+        # runners), so start from an empty table to count only this frame.
+        ctx.destinations = DestinationTracker()
         ctx.destinations.observe(
             PacketMeta(ts=ctx.clock.now(), src_mac="aa", dst_mac="bb", src_ip="192.168.1.2",
                        dst_ip="8.8.8.8", length=500, is_outbound=True),
