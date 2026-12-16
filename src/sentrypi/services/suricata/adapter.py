@@ -63,8 +63,17 @@ class SuricataStatus:
 class SuricataAdapter:
     """Follow Suricata's EVE log and feed alert records into the alert pipeline."""
 
-    def __init__(self, settings: Any, pipeline: Any = None, *, from_start: bool = False) -> None:
+    def __init__(
+        self,
+        settings: Any,
+        pipeline: Any = None,
+        *,
+        from_start: bool = False,
+        checkpoints: Any = None,
+    ) -> None:
         self.settings = settings
+        # Where the tailer saves its place (SettingsRepo), so a restart resumes there.
+        self.checkpoints = checkpoints
         self.pipeline = pipeline
         # Start at the end of an existing file by default: a restart must not replay
         # (and re-notify about) every alert Suricata ever wrote.
@@ -89,7 +98,12 @@ class SuricataAdapter:
             return False
         if self._running:
             return True
-        self._tailer = EveTailer(self.eve_path, from_start=self._from_start)
+        self._tailer = EveTailer(
+            self.eve_path,
+            from_start=self._from_start,
+            checkpoints=self.checkpoints,
+            checkpoint_key=f"tailer:suricata:{self.eve_path}",
+        )
         self._running = True
         if not self.eve_path.exists():
             # Not an error: Suricata may start after SentryPi. The tailer picks the

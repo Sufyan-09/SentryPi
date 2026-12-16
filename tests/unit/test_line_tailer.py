@@ -83,3 +83,99 @@ def test_json_tailer_counts_non_objects_as_malformed(tmp_path):
     tailer = JsonLineTailer(path)
     assert tailer.poll() == [{"a": 1}, {"b": 2}]
     assert tailer.malformed == 2
+
+
+# --------------------------------------------------------------------------- saved place
+class DictStore:
+    """In-memory stand-in for SettingsRepo."""
+
+    def __init__(self):
+        self.data: dict = {}
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+
+def test_restart_resumes_where_it_stopped(tmp_path):
+    """Lines written while nothing followed the file are read once after a restart."""
+    path = tmp_path / "alert.json"
+    path.write_text("history\n")
+    store = DictStore()
+    first = LineTailer(path, from_start=False, checkpoints=store, checkpoint_key="k")
+    with path.open("a") as fh:
+        fh.write("seen\n")
+    assert first.poll_lines() == ["seen"]
+    with path.open("a") as fh:  # written while SentryPi is stopped
+        fh.write("while-down-1\nwhile-down-2\n")
+    second = LineTailer(path, from_start=False, checkpoints=store, checkpoint_key="k")
+    assert second.resumed
+    assert second.poll_lines() == ["while-down-1", "while-down-2"]
+    assert second.poll_lines() == []
+
+
+def test_first_start_without_a_saved_place_skips_history(tmp_path):
+    path = tmp_path / "alert.json"
+    path.write_text("history\n")
+    tailer = LineTailer(path, from_start=False, checkpoints=DictStore(), checkpoint_key="k")
+    assert not tailer.resumed
+    assert tailer.poll_lines() == []
+
+
+def test_a_stale_saved_place_is_ignored(tmp_path):
+    path = tmp_path / "alert.json"
+    path.write_text("old\n")
+    store = DictStore()
+    store.set("k", {"inode": path.stat().st_ino, "position": 0, "saved_at": 0.0})
+    tailer = LineTailer(path, from_start=False, checkpoints=store, checkpoint_key="k")
+    assert not tailer.resumed
+    assert tailer.poll_lines() == []
+
+
+def test_rotation_while_stopped_reads_the_old_tail_then_the_new_file(tmp_path):
+    path = tmp_path / "alert.json"
+    path.write_text("")
+    store = DictStore()
+    first = LineTailer(path, from_start=False, checkpoints=store, checkpoint_key="k")
+    with path.open("a") as fh:
+        fh.write("a\n")
+    assert first.poll_lines() == ["a"]
+    with path.open("a") as fh:
+        fh.write("b\n")
+    os.rename(path, tmp_path / "alert.json.1700000000")
+    path.write_text("c\n")
+    second = LineTailer(path, from_start=False, checkpoints=store, checkpoint_key="k")
+    assert second.poll_lines() == ["b", "c"]
+
+
+def test_lines_written_just_before_a_rotation_are_not_lost(tmp_path):
+    """Regression: the rotated file's unread tail used to be skipped."""
+    path = tmp_path / "pihole.log"
+    path.write_text("")
+    tailer = LineTailer(path)
+    with path.open("a") as fh:
+        fh.write("one\n")
+    assert tailer.poll_lines() == ["one"]
+    with path.open("a") as fh:
+        fh.write("two\nthree-without-newline")
+    os.rename(path, tmp_path / "pihole.log.1")
+    path.write_text("four\n")
+    assert tailer.poll_lines() == ["two", "three-without-newline", "four"]
+
+
+def test_a_broken_store_never_stops_reading(tmp_path):
+    class Broken:
+        def get(self, key, default=None):
+            raise RuntimeError("db locked")
+
+        def set(self, key, value):
+            raise RuntimeError("db locked")
+
+    path = tmp_path / "x.log"
+    path.write_text("")
+    tailer = LineTailer(path, from_start=False, checkpoints=Broken(), checkpoint_key="k")
+    with path.open("a") as fh:
+        fh.write("still read\n")
+    assert tailer.poll_lines() == ["still read"]

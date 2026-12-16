@@ -217,19 +217,29 @@ class Application:
         )
 
         # --- optional Snort IDS -----------------------------------------
-        self.snort = SnortAdapter(settings, pipeline=self.pipeline, devices=self.devices)
+        # Log followers save their place in app_settings, so a restart resumes where it
+        # stopped: nothing written while SentryPi was down is skipped or replayed.
+        self.snort = SnortAdapter(
+            settings, pipeline=self.pipeline, devices=self.devices, checkpoints=self.settings_repo
+        )
 
         # --- optional Suricata IDS (reads eve.json) -----------------------
-        self.suricata = SuricataAdapter(settings, pipeline=self.pipeline)
+        self.suricata = SuricataAdapter(
+            settings, pipeline=self.pipeline, checkpoints=self.settings_repo
+        )
 
         # --- optional Zeek protocol visibility ---------------------------
-        self.zeek = ZeekAdapter(settings, pipeline=self.pipeline, devices=self.devices)
+        self.zeek = ZeekAdapter(
+            settings, pipeline=self.pipeline, devices=self.devices, checkpoints=self.settings_repo
+        )
 
         # --- optional threat intelligence --------------------------------
         self.threat_intel = ThreatIntelManager(settings, pipeline=self.pipeline)
 
         # --- optional DNS security visibility ----------------------------
-        self.dns_security = DnsSecurityAdapter(settings, pipeline=self.pipeline)
+        self.dns_security = DnsSecurityAdapter(
+            settings, pipeline=self.pipeline, checkpoints=self.settings_repo
+        )
 
         # --- optional monitoring -----------------------------------------
         self.monitoring = MonitoringAdapter(settings, pipeline=self.pipeline)

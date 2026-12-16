@@ -94,8 +94,12 @@ class ZeekAdapter:
         settings: Any,
         pipeline: Any = None,
         devices: Any = None,
+        *,
+        checkpoints: Any = None,
     ) -> None:
         self.settings = settings
+        # Where each file's tailer saves its place (SettingsRepo), so a restart resumes.
+        self.checkpoints = checkpoints
         self.pipeline = pipeline
         self.devices = devices
         self._running = False
@@ -135,7 +139,12 @@ class ZeekAdapter:
         # Start at the end of each existing file: a restart must not replay notices.
         # A file that does not exist yet is read from its first line once it appears.
         self._tailers = {
-            name: LineTailer(log_dir / name, from_start=False)
+            name: LineTailer(
+                log_dir / name,
+                from_start=False,
+                checkpoints=self.checkpoints,
+                checkpoint_key=f"tailer:zeek:{log_dir / name}",
+            )
             for name in self.settings.zeek_log_files
         }
         self.stats.enabled = True
