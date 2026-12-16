@@ -1,0 +1,184 @@
+"""SOC view API: overview counters, alert search and the detection rule catalogue.
+
+These routes are registered by :func:`sentrypi.api.routes.register_routes`, so they get
+the same authentication, CSRF and rate-limit wrapping as every other route.
+
+They answer only in **Professional** mode. A SOC console is made of exactly the
+technical detail that Home mode withholds (rule ids, MITRE techniques, addresses,
+evidence; T-UI-02), so in Home mode the routes refuse rather than return a view with
+its content stripped out. Live updates come over the existing event stream
+(``/api/v1/events/stream``: ``alert.new``, ``alert.updated``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from flask import g, jsonify, request
+
+from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES
+from sentrypi.services.soc.catalog import CATEGORIES
+from sentrypi.services.soc.stats import SEVERITY_ORDER, WINDOWS, SocStats
+
+SEARCH_TEXT_MAX = 100
+
+
+def _error(code: str, message: str, status: int):
+    return jsonify({"error": {"code": code, "message": message}}), status
+
+
+def _pro_only():
+    if getattr(g, "mode", "layman") != "pro":
+        return _error(
+            "pro_mode_required",
+            "The SOC view shows technical detail. Switch to Professional mode to use it.",
+            403,
+        )
+    return None
+
+
+def _csv(name: str, allowed: tuple[str, ...]) -> list[str] | None:
+    raw = request.args.get(name, "")
+    if not raw:
+        return None
+    values = [v.strip() for v in raw.split(",") if v.strip()]
+    bad = [v for v in values if v not in allowed]
+    if bad:
+        raise ValueError(f"{name}: unknown value(s) {', '.join(bad)}")
+    return values
+
+
+def _float(name: str) -> float | None:
+    raw = request.args.get(name)
+    if raw in (None, ""):
+        return None
+    value = float(raw)
+    if value != value or value in (float("inf"), float("-inf")):  # NaN / infinity
+        raise ValueError(f"{name} must be a number")
+    return value
+
+
+def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
+    stats = SocStats(ctx.alerts)
+
+    @get("/api/v1/soc/overview")
+    def soc_overview():
+        """SOC counters, alert timeline, top rules and devices, sensor state (Professional mode)."""
+        refused = _pro_only()
+        if refused:
+            return refused
+        window = request.args.get("window", "1h")
+        if window not in WINDOWS:
+            return _error("bad_request", f"window must be one of {', '.join(WINDOWS)}", 400)
+        payload = stats.overview(ctx.clock.now(), window)
+        payload["sensors"] = _sensors(ctx)
+        payload["categories"] = CATEGORIES
+        return jsonify(payload)
+
+    @get("/api/v1/soc/alerts")
+    def soc_alerts():
+        """Search alerts by severity, engine, kind, status, rule, device, text and time (Professional mode)."""
+        refused = _pro_only()
+        if refused:
+            return refused
+        try:
+            limit = int(request.args.get("limit", 200))
+            if not 1 <= limit <= 500:
+                raise ValueError("limit must be between 1 and 500")
+            min_severity = request.args.get("min_severity") or None
+            if min_severity is not None and min_severity not in SEVERITY_ORDER:
+                raise ValueError(f"min_severity must be one of {', '.join(SEVERITY_ORDER)}")
+            status = request.args.get("status", "all")
+            if status in ("", "all"):
+                statuses: list[str] | None = None
+            elif status == "open":
+                statuses = list(OPEN_ALERT_STATUSES)
+            else:
+                statuses = _csv("status", ALERT_STATUSES)
+            category = request.args.get("category") or None
+            if category is not None and category not in CATEGORIES:
+                raise ValueError("unknown category")
+            text = (request.args.get("q") or "").strip()[:SEARCH_TEXT_MAX] or None
+            sources = None
+            raw_sources = request.args.get("source", "")
+            if raw_sources:
+                sources = [s.strip() for s in raw_sources.split(",") if s.strip()]
+                if any(len(s) > 32 or not s.replace("_", "").isalnum() for s in sources):
+                    raise ValueError("source must be a comma-separated list of source names")
+            alerts = stats.search(
+                limit=limit,
+                min_severity=min_severity,
+                sources=sources,
+                statuses=statuses,
+                rule_id=(request.args.get("rule_id") or None),
+                device_id=(request.args.get("device_id") or None),
+                category=category,
+                text=text,
+                since=_float("since"),
+                before=_float("before"),
+            )
+        except ValueError as exc:
+            return _error("bad_request", str(exc), 400)
+        return jsonify([{**a.to_dict(), "can_mute": bool(a.rule_id)} for a in alerts])
+
+    @get("/api/v1/soc/rules")
+    def soc_rules():
+        """Every detection rule (Snort 3 and behaviour) with its hit counts (Professional mode)."""
+        refused = _pro_only()
+        if refused:
+            return refused
+        now = ctx.clock.now()
+        rules = ctx.soc_catalog.describe(
+            stats.rule_hits(now), snort_enabled=bool(ctx.snort.status().enabled)
+        )
+        for rule in rules:
+            rule["mitre_detail"] = ctx.mitre.describe(rule["mitre"])
+        return jsonify({"rules": rules, "categories": CATEGORIES})
+
+
+def _sensors(ctx: Any) -> list[dict[str, Any]]:
+    """Which detection engines are feeding the SOC right now."""
+    snort = ctx.snort.status()
+    suricata = ctx.suricata.status()
+    zeek = ctx.zeek.status()
+    inert = len(ctx.rules.skipped)
+    total = len(ctx.rules.specs)
+    return [
+        {
+            "id": "rules",
+            "name": "Behaviour rules",
+            "state": "ok" if inert == 0 else "warn",
+            "detail": f"{total - inert} of {total} rules active"
+            + (f", {inert} waiting for a data set" if inert else ""),
+        },
+        {
+            "id": "snort",
+            "name": "Snort 3 IDS",
+            "state": "ok" if snort.enabled and snort.alert_log_present else ("warn" if snort.enabled else "off"),
+            "detail": (
+                f"{len(ctx.soc_catalog.snort_rules)} SentryPi signatures; "
+                + ("reading " + snort.alert_log if snort.enabled else "not enabled")
+                + ("" if not snort.enabled or snort.alert_log_present else " (log not found yet)")
+            ),
+            "last_alert_ts": snort.last_alert_ts,
+        },
+        {
+            "id": "suricata",
+            "name": "Suricata IDS",
+            "state": "ok" if suricata.enabled and suricata.eve_present else ("warn" if suricata.enabled else "off"),
+            "detail": "reading " + suricata.eve_log if suricata.enabled else "optional, not enabled",
+        },
+        {
+            "id": "zeek",
+            "name": "Zeek",
+            "state": "ok" if zeek.enabled else "off",
+            "detail": "reading " + str(zeek.log_dir) if zeek.enabled else "optional, not enabled",
+        },
+        {
+            "id": "anomaly",
+            "name": "Behaviour learning",
+            "state": "ok",
+            "detail": f"{len(ctx.anomaly.summary())} device models",
+        },
+    ]

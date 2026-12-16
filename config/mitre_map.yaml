@@ -22,6 +22,23 @@ techniques:
   T1041: { name: "Exfiltration Over C2 Channel", tactic: "Exfiltration" }
   T0871: { name: "Execution through API", tactic: "Execution" }
 
+  # Enterprise ATT&CK techniques used by the Snort 3 rule set
+  # (config/snort/rules/sentrypi.rules). Network signatures describe attacks on
+  # ordinary IP devices, which the Enterprise matrix covers and the ICS matrix does not.
+  T1021: { name: "Remote Services", tactic: "Lateral Movement" }
+  T1021.002: { name: "Remote Services: SMB/Windows Admin Shares", tactic: "Lateral Movement" }
+  T1046: { name: "Network Service Discovery", tactic: "Discovery" }
+  T1059.004: { name: "Command and Scripting Interpreter: Unix Shell", tactic: "Execution" }
+  T1078.001: { name: "Valid Accounts: Default Accounts", tactic: "Initial Access" }
+  T1083: { name: "File and Directory Discovery", tactic: "Discovery" }
+  T1090.003: { name: "Proxy: Multi-hop Proxy", tactic: "Command and Control" }
+  T1095: { name: "Non-Application Layer Protocol", tactic: "Command and Control" }
+  T1105: { name: "Ingress Tool Transfer", tactic: "Command and Control" }
+  T1110: { name: "Brute Force", tactic: "Credential Access" }
+  T1190: { name: "Exploit Public-Facing Application", tactic: "Initial Access" }
+  T1496: { name: "Resource Hijacking", tactic: "Impact" }
+  T1571: { name: "Non-Standard Port", tactic: "Command and Control" }
+
 # Suricata alert categories -> techniques. Applied before the default.
 suricata_category_map:
   "A Network Trojan was detected": [T0869, T0885]

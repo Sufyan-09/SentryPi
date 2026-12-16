@@ -50,6 +50,7 @@ class AlertPipeline:
         translator: Any = None,
         notifier: Any = None,
         mutes: Any = None,
+        catalog: Any = None,
     ) -> None:
         self.alerts = alerts
         self.devices = devices
@@ -59,6 +60,9 @@ class AlertPipeline:
         self.translator = translator
         self.notifier = notifier
         self.mutes = mutes
+        # SOC detection catalogue: what kind of attack each rule detects, and the MITRE
+        # techniques of Snort signatures (Snort's alert output carries neither).
+        self.catalog = catalog
         self.stats: dict[str, int] = {
             "received": 0, "stored": 0, "deduplicated": 0, "notified": 0, "suppressed": 0,
         }
@@ -84,6 +88,13 @@ class AlertPipeline:
                 # Rules carry their own technique list in YAML; Suricata events and
                 # system alerts are resolved by category.
                 alert.mitre = self._resolve_mitre(alert)
+
+        if self.catalog is not None and alert.rule_id:
+            if not alert.mitre:
+                alert.mitre = self.catalog.mitre_for(alert.source, alert.rule_id)
+            category = self.catalog.category_for(alert.source, alert.rule_id)
+            if category:
+                alert.evidence.setdefault("soc_category", category)
 
         # 2b. owner mutes (blueprint 8.3): a muted alert is still stored as evidence,
         # but arrives closed and nobody's phone buzzes for it.

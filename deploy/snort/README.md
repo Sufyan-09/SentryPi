@@ -45,7 +45,8 @@ Environment=SENTRYPI_HOME_NET=192.168.1.0/24
 
 ### Rules
 
-`sentrypi.rules` is a small starting set. For broad coverage, add the free Snort 3
+`sentrypi.rules` holds SentryPi's 23 signatures for home IoT networks (listed in
+[`docs/architecture/SOC.md`](../../docs/architecture/SOC.md)). For broader coverage, add the free Snort 3
 community ruleset; `sentrypi.lua` loads it automatically when it is present:
 
 ```bash

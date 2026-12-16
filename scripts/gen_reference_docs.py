@@ -83,7 +83,7 @@ DESCRIPTIONS = {
 def _route_docs() -> dict[tuple[str, str], tuple[str, str | None]]:
     """(METHOD, path) -> (first docstring line, rate-limit constant) from the route modules."""
     out: dict[tuple[str, str], tuple[str, str | None]] = {}
-    for module in ("routes.py", "events.py"):
+    for module in ("routes.py", "events.py", "soc.py"):
         tree = ast.parse((ROOT / "src" / "sentrypi" / "api" / module).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef):

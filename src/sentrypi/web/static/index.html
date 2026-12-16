@@ -69,6 +69,7 @@
 
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="overview" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-overview"/></svg> Overview</button>
+    <button class="tab" data-tab="soc" role="tab" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-bell"/></svg> SOC</button>
     <button class="tab" data-tab="devices" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-devices"/></svg> Devices</button>
     <button class="tab" data-tab="audit" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-audit"/></svg> Activity log</button>
     <button class="tab" data-tab="system" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-system"/></svg> System</button>
@@ -110,6 +111,122 @@
         <div class="card col-span-2">
           <h2>Waiting on you</h2>
           <ul id="queue-feed" class="feed"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SOC: live security monitoring (Professional mode only) -->
+    <section class="tab-panel" data-panel="soc">
+      <div id="soc-kpis" class="soc-kpis" aria-live="polite"></div>
+
+      <div class="soc-layout">
+        <div class="card soc-timeline-card">
+          <div class="card-head">
+            <h2>Alerts over time</h2>
+            <div class="row">
+              <div id="soc-legend" class="soc-legend small"></div>
+              <select id="soc-window" class="compact" aria-label="Time window">
+                <option value="1h">Last hour</option>
+                <option value="6h">Last 6 hours</option>
+                <option value="24h">Last 24 hours</option>
+                <option value="7d">Last 7 days</option>
+              </select>
+            </div>
+          </div>
+          <div id="soc-timeline" class="soc-timeline" role="img" aria-label="Alerts per time bucket, split by severity"></div>
+          <div id="soc-tooltip" class="soc-tooltip small" hidden></div>
+          <details class="small">
+            <summary class="muted">Show as table</summary>
+            <table class="table"><thead><tr><th>From</th><th>Critical</th><th>High</th><th>Medium and lower</th></tr></thead>
+              <tbody id="soc-timeline-rows"></tbody></table>
+          </details>
+        </div>
+
+        <div class="card">
+          <h2>Sensors</h2>
+          <ul id="soc-sensors" class="soc-sensors"></ul>
+        </div>
+
+        <div class="card soc-stream">
+          <div class="card-head">
+            <h2>Live alerts <span id="soc-stream-state" class="pill ok">live</span></h2>
+            <div class="row">
+              <span id="soc-queued" class="pill warn" hidden></span>
+              <button id="soc-pause" class="ghost small" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#act-pause"/></svg> <span>Pause</span></button>
+            </div>
+          </div>
+          <form id="soc-filters" class="soc-filters" role="search">
+            <label class="soc-search"><span class="visually-hidden">Search</span>
+              <input name="q" type="search" maxlength="100" placeholder="Search title, rule, device, address"></label>
+            <select name="min_severity" class="compact" aria-label="Minimum severity">
+              <option value="">Any severity</option>
+              <option value="medium">Medium and up</option>
+              <option value="high">High and up</option>
+              <option value="critical">Critical only</option>
+            </select>
+            <select name="source" class="compact" aria-label="Detection engine">
+              <option value="">All engines</option>
+              <option value="snort">Snort 3</option>
+              <option value="rules">Behaviour rules</option>
+              <option value="suricata">Suricata</option>
+              <option value="zeek">Zeek</option>
+              <option value="anomaly">Behaviour learning</option>
+              <option value="health,system,scan">System and scans</option>
+            </select>
+            <select name="category" class="compact" aria-label="Kind of activity"><option value="">All kinds</option></select>
+            <select name="status" class="compact" aria-label="Status">
+              <option value="open">Open</option>
+              <option value="all">All statuses</option>
+              <option value="resolved,dismissed,suppressed">Closed</option>
+            </select>
+          </form>
+          <div class="soc-table-wrap">
+            <table class="table soc-table">
+              <thead><tr><th>Time</th><th>Severity</th><th>Alert</th><th>Engine</th><th>Device</th><th>Source → destination</th><th>Status</th></tr></thead>
+              <tbody id="soc-rows"></tbody>
+            </table>
+          </div>
+          <p id="soc-count" class="muted small"></p>
+        </div>
+
+        <aside id="soc-detail" class="card soc-detail" aria-live="polite">
+          <p class="muted">Select an alert to see its evidence, rule and history.</p>
+        </aside>
+
+        <div class="card soc-wide soc-top">
+          <div>
+            <h2>By kind of activity</h2>
+            <ul id="soc-categories" class="soc-bars small"></ul>
+          </div>
+          <div>
+            <h2>Most frequent rules</h2>
+            <ol id="soc-top-rules" class="soc-ranked small"></ol>
+          </div>
+          <div>
+            <h2>Most affected devices</h2>
+            <ol id="soc-top-devices" class="soc-ranked small"></ol>
+          </div>
+        </div>
+
+        <div class="card soc-wide">
+          <div class="card-head">
+            <h2>Detection rules</h2>
+            <div class="row">
+              <select id="soc-rule-engine" class="compact" aria-label="Rule engine">
+                <option value="">Both engines</option>
+                <option value="snort">Snort 3 signatures</option>
+                <option value="rules">Behaviour rules</option>
+              </select>
+              <select id="soc-rule-category" class="compact" aria-label="Kind of activity"><option value="">All kinds</option></select>
+            </div>
+          </div>
+          <p class="muted small">Snort 3 signatures match single packets and connections; behaviour rules watch each device over time. Click a rule to list its alerts.</p>
+          <div class="soc-table-wrap">
+            <table class="table soc-table">
+              <thead><tr><th>Rule</th><th>Name</th><th>Kind</th><th>Severity</th><th>MITRE ATT&amp;CK</th><th>24 h</th><th>7 days</th><th>Last hit</th><th>State</th></tr></thead>
+              <tbody id="soc-rule-rows"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -201,5 +318,6 @@
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
 <script src="/app.js"></script>
+<script src="/soc.js"></script>
 </body>
 </html>

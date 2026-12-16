@@ -90,6 +90,22 @@ function toast(message, kind = '') {
   const node = el('div', { class: `toast ${kind}` }, message);
   $('#toasts').append(node);
   setTimeout(() => node.remove(), 6000);
+  return node;
+}
+
+/* A burst of serious alerts (a scan, an exploit run) becomes one toast that counts
+ * up, instead of a column of toasts covering the page. */
+let alertToastNode = null;
+let alertToastCount = 0;
+
+function alertToast(alert) {
+  if (alertToastNode && alertToastNode.isConnected) {
+    alertToastCount += 1;
+    alertToastNode.textContent = `${alertToastCount} new serious alerts. Latest: ${alert.title}`;
+    return;
+  }
+  alertToastCount = 1;
+  alertToastNode = toast(alert.title);
 }
 
 /* ── API ────────────────────────────────────────────────────────── */
@@ -214,6 +230,7 @@ function connectStream() {
   stream.addEventListener('hello', () => setStreamState('live', 'ok'));
   stream.addEventListener('alert.new', (event) => {
     const alert = JSON.parse(event.data);
+    announce('alert', { type: 'new', alert });
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
     const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
     if (!exists && !hidden) {
@@ -221,18 +238,31 @@ function connectStream() {
       state.alerts = state.alerts.slice(0, 200);
       renderFeed(state.alerts);
       if (alert.severity === 'high' || alert.severity === 'critical') {
-        toast(alert.title);
+        alertToast(alert);
       }
     }
   });
   stream.addEventListener('alert.translated', () => refreshAlerts());
-  stream.addEventListener('alert.updated', () => refreshAlerts());
+  stream.addEventListener('alert.updated', (event) => {
+    announce('alert', { type: 'updated', alert: JSON.parse(event.data) });
+    refreshAlerts();
+  });
   stream.addEventListener('device.updated', () => refreshDevices());
   stream.addEventListener('system.status', (event) => renderVitals(JSON.parse(event.data)));
   stream.addEventListener('error', () => {
     setStreamState('reconnecting', 'warn');
+    announce('stream', { live: false });
   });
-  stream.addEventListener('open', () => setStreamState('live', 'ok'));
+  stream.addEventListener('open', () => {
+    setStreamState('live', 'ok');
+    announce('stream', { live: true });
+  });
+}
+
+/* Other views (soc.js) follow the same stream, tab and mode changes through these
+ * document events instead of opening a second EventSource. */
+function announce(name, detail) {
+  document.dispatchEvent(new CustomEvent(`sentrypi:${name}`, { detail }));
 }
 
 async function refreshToken() {
@@ -1014,13 +1044,29 @@ function applyMode(mode) {
   document.body.dataset.mode = mode;
   renderFeed(state.alerts);
   renderDevices();
+  announce('mode', { mode });
 }
 
 function setMode(mode) {
   applyMode(mode);
   api('/api/v1/settings/mode', { method: 'POST', body: JSON.stringify({ mode }) })
-    .then(() => refreshMap())
+    .then(() => {
+      refreshMap();
+      // The stream is filtered by the mode the session had when it connected, so
+      // reconnect; otherwise live alerts keep arriving without their technical detail.
+      if (state.authenticated) connectStream();
+    })
     .catch(() => {});
+}
+
+function selectTab(name) {
+  const tab = $(`.tab[data-tab="${name}"]`);
+  if (!tab) return;
+  $$('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+  $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
+  if (name === 'audit') refreshAudit();
+  if (name === 'system') refreshSystem();
+  announce('tab', { tab: name });
 }
 
 function wire() {
@@ -1042,12 +1088,7 @@ function wire() {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   });
   $$('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      $$('.tab').forEach((t) => t.classList.toggle('active', t === tab));
-      $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab.dataset.tab));
-      if (tab.dataset.tab === 'audit') refreshAudit();
-      if (tab.dataset.tab === 'system') refreshSystem();
-    });
+    tab.addEventListener('click', () => selectTab(tab.dataset.tab));
   });
   $('[data-close-drawer]').addEventListener('click', closeDrawer);
   $('#drawer-backdrop').addEventListener('click', closeDrawer);

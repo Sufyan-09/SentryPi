@@ -76,6 +76,9 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/settings/llm` | session | default | Enable or disable LLM alert translation (templates always work) |
 | `POST` | `/settings/mode` | session | default | Switch this session between Layman and Professional mode |
 | `GET` | `/snort/status` | session | default | Snort adapter status |
+| `GET` | `/soc/alerts` | session | default | Search alerts by severity, engine, kind, status, rule, device, text and time (Professional mode) |
+| `GET` | `/soc/overview` | session | default | SOC counters, alert timeline, top rules and devices, sensor state (Professional mode) |
+| `GET` | `/soc/rules` | session | default | Every detection rule (Snort 3 and behaviour) with its hit counts (Professional mode) |
 | `GET` | `/status` | session | default | Appliance status: HAL, bridge, counts, health, feeds, audit, IDS adapters |
 
-53 endpoints.
+56 endpoints.

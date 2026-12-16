@@ -72,7 +72,8 @@ Status legend:
 | Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned. The owner can rename a device, label it and set or clear its fragile flag |
 | Dashboard (static HTML/CSS/vanilla JS) with Home and Professional modes | Verified | A headless-Chrome test in CI covers login, the forced password change, live alerts, both modes and sign-out. The first-login flow was broken until 0.2.0 |
 | Live events over SSE and Socket.IO | Verified | The opt-in SSE ticket flow was fixed in 0.2.0 |
-| Snort IDS ingestion (JSON alert log) | Verified (with fixtures) | Opt-in; Snort runs as its own service |
+| Snort IDS ingestion (JSON alert log) | Verified | Opt-in; Snort runs as its own service. 23 SentryPi signatures, each tested against the real Snort 3 binary in CI |
+| SOC view: live alerts, timeline, filters, alert evidence, detection-rule catalogue with hit counts | Verified | Professional mode only ([doc](docs/architecture/SOC.md)). Every Snort and behaviour rule carries a kind and MITRE techniques |
 | Suricata IDS ingestion (`eve.json`) | Verified (with fixtures) | Opt-in (`SENTRYPI_SURICATA_ENABLED`). Wired in 0.2.0 |
 | Zeek log ingestion | Verified (with fixtures) | Opt-in |
 | DNS-security log ingestion (Pi-hole / AdGuard Home) | Partial | Opt-in; 62% coverage |

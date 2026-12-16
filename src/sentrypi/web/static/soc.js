@@ -1,0 +1,649 @@
+/* SentryPi SOC view: live security monitoring for the Professional mode.
+ *
+ * Loaded after app.js and uses its helpers ($, el, icon, api, ago, toast, state,
+ * SEVERITY, alertStatus, setAlertStatus, dismissAlert, openDevice, selectTab).
+ * It does not open its own connection: app.js re-announces the event stream as
+ * `sentrypi:alert` / `sentrypi:stream` document events, and tab and mode changes as
+ * `sentrypi:tab` / `sentrypi:mode`.
+ *
+ * Data: /api/v1/soc/overview (counters, timeline, sensors), /api/v1/soc/alerts
+ * (filtered history), /api/v1/soc/rules (the detection catalogue with hit counts).
+ * New alerts arrive live and are inserted at the top when they match the filters.
+ */
+'use strict';
+
+const soc = {
+  window: '1h',
+  alerts: [],
+  selected: null,
+  paused: false,
+  queued: [],
+  overview: null,
+  rules: [],
+  rulesById: {},
+  categories: {},
+  ruleFilter: null, // { source, rule_id, label }
+  loaded: false,
+  generation: 0,
+  overviewTimer: null,
+};
+
+const SOC_LIMIT = 300;
+const SOC_ENGINES = {
+  snort: 'Snort 3',
+  rules: 'Behaviour rules',
+  suricata: 'Suricata',
+  zeek: 'Zeek',
+  anomaly: 'Behaviour learning',
+  dns: 'DNS filter',
+  scan: 'Vulnerability scan',
+  health: 'Appliance health',
+  system: 'System',
+};
+const SOC_BANDS = [
+  { id: 'critical', label: 'Critical' },
+  { id: 'high', label: 'High' },
+  { id: 'other', label: 'Medium and lower' },
+];
+const SOC_STATUS_LABEL = {
+  new: 'New', acknowledged: 'Acknowledged', resolved: 'Resolved', dismissed: 'Dismissed', suppressed: 'Muted',
+};
+
+function socPanelActive() {
+  const panel = $('.tab-panel[data-panel="soc"]');
+  return state.mode === 'pro' && panel && panel.classList.contains('active');
+}
+
+/* Snort messages carry a "SENTRYPI " prefix so they are findable in Snort's own logs;
+ * in the console every row is ours, so it is noise. */
+function socTitle(alert) {
+  return String(alert.title || '').replace(/^SENTRYPI\s+/, '');
+}
+
+function socTime(ts) {
+  if (!ts) return '—';
+  const date = new Date(Number(ts) * 1000);
+  const sameDay = new Date().toDateString() === date.toDateString();
+  return sameDay ? date.toLocaleTimeString() : date.toLocaleString();
+}
+
+/* ── filters ───────────────────────────────────────────────────── */
+
+function socFilters() {
+  const form = new FormData($('#soc-filters'));
+  return {
+    q: String(form.get('q') || '').trim(),
+    min_severity: String(form.get('min_severity') || ''),
+    source: String(form.get('source') || ''),
+    category: String(form.get('category') || ''),
+    status: String(form.get('status') || 'open'),
+  };
+}
+
+function socQuery() {
+  const f = socFilters();
+  const params = new URLSearchParams({ limit: String(SOC_LIMIT) });
+  for (const key of ['q', 'min_severity', 'source', 'category', 'status']) {
+    if (f[key]) params.set(key, f[key]);
+  }
+  if (soc.ruleFilter) params.set('rule_id', soc.ruleFilter.rule_id);
+  return params;
+}
+
+function alertCategory(alert) {
+  return (alert.evidence && alert.evidence.soc_category) || '';
+}
+
+/* The server filters history; this decides whether a live alert joins the list. */
+function socMatches(alert) {
+  const f = socFilters();
+  const rank = (SEVERITY[alert.severity] || SEVERITY.info).rank;
+  if (f.min_severity && rank < SEVERITY[f.min_severity].rank) return false;
+  if (f.source && !f.source.split(',').includes(alert.source)) return false;
+  if (f.category && alertCategory(alert) !== f.category) return false;
+  const status = alertStatus(alert);
+  if (f.status === 'open' && !OPEN_STATUSES.includes(status)) return false;
+  if (f.status !== 'open' && f.status !== 'all' && !f.status.split(',').includes(status)) return false;
+  if (soc.ruleFilter && alert.rule_id !== soc.ruleFilter.rule_id) return false;
+  if (f.q) {
+    const haystack = [alert.title, alert.description, alert.device_name, alert.rule_id,
+      JSON.stringify(alert.evidence || {})].join(' ').toLowerCase();
+    if (!haystack.includes(f.q.toLowerCase())) return false;
+  }
+  return true;
+}
+
+/* ── loading ───────────────────────────────────────────────────── */
+
+async function socRefreshAlerts() {
+  const generation = ++soc.generation;
+  const alerts = await api(`/api/v1/soc/alerts?${socQuery()}`);
+  if (generation !== soc.generation) return; // a newer filter change won
+  soc.alerts = alerts;
+  soc.queued = [];
+  if (soc.selected) {
+    soc.selected = alerts.find((a) => a.alert_id === soc.selected.alert_id) || soc.selected;
+  }
+  renderSocRows();
+  renderSocQueued();
+}
+
+async function socRefreshOverview() {
+  soc.overview = await api(`/api/v1/soc/overview?window=${soc.window}`);
+  soc.categories = soc.overview.categories || soc.categories;
+  fillCategorySelects();
+  renderSocKpis();
+  renderSocTimeline();
+  renderSocSensors();
+  renderSocCategories();
+  renderSocTop();
+}
+
+async function socRefreshRules() {
+  const body = await api('/api/v1/soc/rules');
+  soc.rules = body.rules;
+  soc.rulesById = Object.fromEntries(body.rules.map((r) => [`${r.engine}|${r.rule_id}`, r]));
+  soc.categories = body.categories || soc.categories;
+  fillCategorySelects();
+  renderSocRules();
+}
+
+async function socLoad() {
+  if (state.mode !== 'pro') return;
+  try {
+    await Promise.all([socRefreshOverview(), socRefreshRules(), socRefreshAlerts()]);
+    soc.loaded = true;
+    if (soc.selected) renderSocDetail();
+  } catch (error) {
+    if (error.code !== 'pro_mode_required') toast(error.message, 'error');
+  }
+}
+
+/* Counters change with every alert; one refresh per burst is enough. */
+function socScheduleOverview(delay = 1500) {
+  if (soc.overviewTimer) return;
+  soc.overviewTimer = setTimeout(() => {
+    soc.overviewTimer = null;
+    if (!socPanelActive()) return;
+    socRefreshOverview().catch(() => {});
+    socRefreshRules().catch(() => {}); // hit counts
+  }, delay);
+}
+
+/* ── rendering: header numbers ─────────────────────────────────── */
+
+function socKpi(label, value, detail, kind = '') {
+  return el('div', { class: `soc-kpi ${kind}` },
+    el('span', { class: 'soc-kpi-label small muted' }, label),
+    el('strong', { class: 'soc-kpi-value' }, String(value)),
+    detail ? el('span', { class: 'small muted' }, detail) : null);
+}
+
+function renderSocKpis() {
+  const o = soc.overview;
+  if (!o) return;
+  const box = $('#soc-kpis');
+  box.innerHTML = '';
+  const openCrit = o.open_by_severity.critical + o.open_by_severity.high;
+  const windowLabel = $('#soc-window').selectedOptions[0].textContent.toLowerCase();
+  const engines = (o.sensors || []).filter((s) => s.state === 'ok').length;
+  box.append(
+    socKpi('Open alerts', o.open_total, `${openCrit} critical or high`, openCrit ? 'crit' : ''),
+    socKpi('Critical', o.by_severity.critical, windowLabel, o.by_severity.critical ? 'crit' : ''),
+    socKpi('High', o.by_severity.high, windowLabel, o.by_severity.high ? 'warn' : ''),
+    socKpi('All alerts', o.total, windowLabel),
+    socKpi('Last 5 minutes', o.last_5m, o.last_5m ? 'new alerts' : 'quiet'),
+    socKpi('Sensors reporting', `${engines} of ${(o.sensors || []).length}`, 'see Sensors'),
+  );
+}
+
+/* ── rendering: timeline ───────────────────────────────────────── */
+
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  return node;
+}
+
+function bucketLabel(start, seconds) {
+  const from = new Date(start * 1000);
+  const to = new Date((start + seconds) * 1000);
+  const opts = seconds >= 3600 ? { weekday: 'short', hour: '2-digit', minute: '2-digit' }
+    : { hour: '2-digit', minute: '2-digit' };
+  return `${from.toLocaleString([], opts)} to ${to.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function renderSocTimeline() {
+  const t = soc.overview && soc.overview.timeline;
+  if (!t) return;
+  const box = $('#soc-timeline');
+  box.innerHTML = '';
+  const legend = $('#soc-legend');
+  legend.innerHTML = '';
+  for (const band of SOC_BANDS) {
+    legend.append(el('span', { class: 'soc-legend-item' }, el('span', { class: `soc-swatch band-${band.id}` }), band.label));
+  }
+  const n = t.series.critical.length;
+  const totals = Array.from({ length: n }, (_, i) => SOC_BANDS.reduce((sum, b) => sum + t.series[b.id][i], 0));
+  const max = Math.max(1, ...totals);
+  const width = Math.max(320, box.clientWidth || 640);
+  const height = 160;
+  const pad = { left: 28, right: 4, top: 8, bottom: 22 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+  const slot = plotW / n;
+  const barW = Math.max(1, slot - 2); // 2px surface gap between bars
+  const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: String(width), height: String(height) });
+
+  // recessive grid: baseline and the top value
+  const y = (v) => pad.top + plotH - (v / max) * plotH;
+  svg.append(svgEl('line', { x1: pad.left, x2: width - pad.right, y1: y(0), y2: y(0), class: 'soc-axis' }));
+  svg.append(svgEl('line', { x1: pad.left, x2: width - pad.right, y1: y(max), y2: y(max), class: 'soc-grid' }));
+  const yLabel = (v) => {
+    const text = svgEl('text', { x: pad.left - 6, y: y(v) + 4, class: 'soc-tick', 'text-anchor': 'end' });
+    text.textContent = String(v);
+    return text;
+  };
+  svg.append(yLabel(0), yLabel(max));
+
+  for (let i = 0; i < n; i += 1) {
+    const x = pad.left + i * slot + 1;
+    let base = 0;
+    for (const band of SOC_BANDS) { // critical sits on the baseline, where it is read first
+      const v = t.series[band.id][i];
+      if (!v) continue;
+      const top = y(base + v);
+      const h = Math.max(1, y(base) - top - (base ? 2 : 0)); // 2px gap between stacked segments
+      svg.append(svgEl('rect', { x, y: top, width: barW, height: h, rx: Math.min(2, barW / 2), class: `band-${band.id}` }));
+      base += v;
+    }
+    // A hit target the full height of the plot, wider than thin bars.
+    const hit = svgEl('rect', { x: pad.left + i * slot, y: pad.top, width: slot, height: plotH, class: 'soc-hit' });
+    hit.addEventListener('pointerenter', (event) => socTooltip(event, t, i));
+    hit.addEventListener('pointermove', (event) => socTooltip(event, t, i));
+    hit.addEventListener('pointerleave', () => { $('#soc-tooltip').hidden = true; });
+    svg.append(hit);
+  }
+
+  const xLabel = (i, anchor, text) => {
+    const node = svgEl('text', { x: pad.left + i * slot, y: height - 6, class: 'soc-tick', 'text-anchor': anchor });
+    node.textContent = text;
+    return node;
+  };
+  const span = n * t.bucket_s;
+  const spanLabel = span >= 86400 ? `${Math.round(span / 86400)} d ago` : span >= 3600 ? `${Math.round(span / 3600)} h ago` : `${Math.round(span / 60)} min ago`;
+  svg.append(xLabel(0, 'start', spanLabel), xLabel(n, 'end', 'now'));
+  box.append(svg);
+
+  const rows = $('#soc-timeline-rows');
+  rows.innerHTML = '';
+  for (let i = n - 1; i >= 0; i -= 1) {
+    if (!totals[i]) continue;
+    rows.append(el('tr', {},
+      el('td', {}, bucketLabel(t.start + i * t.bucket_s, t.bucket_s)),
+      ...SOC_BANDS.map((b) => el('td', {}, String(t.series[b.id][i])))));
+  }
+  if (!rows.children.length) rows.append(el('tr', {}, el('td', { colspan: '4', class: 'muted' }, 'No alerts in this window.')));
+}
+
+function socTooltip(event, t, i) {
+  const tip = $('#soc-tooltip');
+  tip.innerHTML = '';
+  tip.append(el('strong', {}, bucketLabel(t.start + i * t.bucket_s, t.bucket_s)));
+  for (const band of SOC_BANDS) {
+    tip.append(el('div', { class: 'soc-legend-item' }, el('span', { class: `soc-swatch band-${band.id}` }),
+      `${band.label}: ${t.series[band.id][i]}`));
+  }
+  const card = $('.soc-timeline-card').getBoundingClientRect();
+  tip.style.left = `${Math.min(event.clientX - card.left + 12, card.width - 220)}px`;
+  tip.style.top = `${event.clientY - card.top + 12}px`;
+  tip.hidden = false;
+}
+
+/* ── rendering: sensors, categories, top lists ─────────────────── */
+
+function renderSocSensors() {
+  const list = $('#soc-sensors');
+  list.innerHTML = '';
+  const words = { ok: 'reporting', warn: 'check', off: 'off' };
+  for (const sensor of soc.overview.sensors || []) {
+    list.append(el('li', {},
+      el('div', { class: 'row' },
+        el('strong', {}, sensor.name),
+        el('span', { class: `pill ${sensor.state === 'ok' ? 'ok' : sensor.state === 'warn' ? 'warn' : ''}` }, words[sensor.state] || sensor.state)),
+      el('span', { class: 'small muted' }, sensor.detail,
+        sensor.last_alert_ts ? `, last alert ${ago(sensor.last_alert_ts)}` : '')));
+  }
+}
+
+function renderSocCategories() {
+  const list = $('#soc-categories');
+  list.innerHTML = '';
+  const entries = Object.entries(soc.overview.by_category || {});
+  if (!entries.length) { list.append(el('li', { class: 'muted' }, 'No alerts in this window.')); return; }
+  const max = Math.max(...entries.map(([, n]) => n));
+  for (const [category, count] of entries) {
+    const label = soc.categories[category] || (category === 'uncategorised' ? 'Other' : category);
+    const bar = el('span', { class: 'soc-bar' });
+    bar.style.width = `${Math.max(2, (count / max) * 100)}%`;
+    list.append(el('li', {
+      class: 'soc-bar-row',
+      title: 'Show these alerts',
+      onclick: () => {
+        if (category === 'uncategorised') return;
+        $('#soc-filters [name="category"]').value = category;
+        socRefreshAlerts().catch((e) => toast(e.message, 'error'));
+      },
+    }, el('span', {}, label), el('span', { class: 'soc-bar-track' }, bar), el('span', { class: 'mono' }, String(count))));
+  }
+}
+
+function renderSocTop() {
+  const rules = $('#soc-top-rules');
+  rules.innerHTML = '';
+  for (const item of soc.overview.top_rules || []) {
+    const meta = SEVERITY[item.severity] || SEVERITY.info;
+    rules.append(el('li', {},
+      el('button', {
+        class: 'link',
+        onclick: () => socFilterRule(item.source, item.rule_id, item.title),
+      }, el('span', { class: 'mono' }, item.rule_id), ' ', socTitle(item)),
+      el('span', { class: 'muted' }, ` ${item.count}× · `, el('span', { class: 'sev' }, icon(meta.icon), ` ${meta.label}`))));
+  }
+  if (!rules.children.length) rules.append(el('li', { class: 'muted' }, 'No rule alerts in this window.'));
+
+  const devices = $('#soc-top-devices');
+  devices.innerHTML = '';
+  for (const item of soc.overview.top_devices || []) {
+    devices.append(el('li', {},
+      el('button', { class: 'link', onclick: () => openDevice(item.device_id) }, item.device_name),
+      el('span', { class: 'muted' }, ` ${item.count} alerts`, item.critical ? `, ${item.critical} critical or high` : '')));
+  }
+  if (!devices.children.length) devices.append(el('li', { class: 'muted' }, 'No device alerts in this window.'));
+}
+
+function fillCategorySelects() {
+  for (const select of [$('#soc-filters [name="category"]'), $('#soc-rule-category')]) {
+    if (select.options.length > 1) continue;
+    for (const [id, label] of Object.entries(soc.categories)) select.append(el('option', { value: id }, label));
+  }
+}
+
+/* ── rendering: the live table ─────────────────────────────────── */
+
+function socEndpoints(alert) {
+  const e = alert.evidence || {};
+  const src = e.src_ip ? `${e.src_ip}${e.src_port ? `:${e.src_port}` : ''}` : '';
+  const dstIp = e.dst_ip || e.dest_ip;
+  const dstPort = e.dst_port || e.dest_port;
+  const dst = dstIp ? `${dstIp}${dstPort ? `:${dstPort}` : ''}` : '';
+  if (!src && !dst) return '';
+  return `${src || '?'} → ${dst || '?'}`;
+}
+
+function socRow(alert, fresh = false) {
+  const meta = SEVERITY[alert.severity] || SEVERITY.info;
+  const status = alertStatus(alert);
+  const row = el('tr', {
+    class: `sev-${alert.severity}${fresh ? ' soc-new' : ''}`,
+    'data-alert-id': alert.alert_id,
+    tabindex: '0',
+    'aria-selected': soc.selected && soc.selected.alert_id === alert.alert_id ? 'true' : 'false',
+    onclick: () => socSelect(alert),
+    onkeydown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); socSelect(alert); } },
+  },
+  el('td', { class: 'mono nowrap', title: new Date(alert.ts * 1000).toLocaleString() }, socTime(alert.ts)),
+  el('td', { class: 'nowrap' }, el('span', { class: 'sev' }, icon(meta.icon), ` ${meta.label}`)),
+  el('td', {}, el('strong', {}, socTitle(alert)), alert.rule_id ? el('div', { class: 'mono small muted' }, alert.rule_id) : null),
+  el('td', { class: 'nowrap' }, SOC_ENGINES[alert.source] || alert.source),
+  el('td', {}, alert.device_name || '—'),
+  el('td', { class: 'mono small' }, socEndpoints(alert) || '—'),
+  el('td', { class: 'nowrap' }, el('span', { class: `pill ${status === 'new' ? 'warn' : ''}` }, SOC_STATUS_LABEL[status] || status)));
+  return row;
+}
+
+function renderSocRows(freshIds = new Set()) {
+  const body = $('#soc-rows');
+  body.innerHTML = '';
+  for (const alert of soc.alerts) body.append(socRow(alert, freshIds.has(alert.alert_id)));
+  if (!soc.alerts.length) {
+    body.append(el('tr', {}, el('td', { colspan: '7' },
+      el('div', { class: 'empty-state' }, icon('shield-check'), 'No alerts match these filters.'))));
+  }
+  const rule = soc.ruleFilter;
+  const count = $('#soc-count');
+  count.innerHTML = '';
+  count.append(`${soc.alerts.length}${soc.alerts.length >= SOC_LIMIT ? '+' : ''} alerts shown`);
+  if (rule) {
+    count.append(' · only rule ', el('span', { class: 'mono' }, rule.rule_id), ' ',
+      el('button', { class: 'ghost small', onclick: () => { soc.ruleFilter = null; socRefreshAlerts(); } }, 'Show all rules'));
+  }
+}
+
+function renderSocQueued() {
+  const pill = $('#soc-queued');
+  pill.hidden = !soc.queued.length;
+  pill.textContent = `${soc.queued.length} new while paused`;
+}
+
+function socOnAlert(event) {
+  const { type, alert } = event.detail;
+  if (state.mode !== 'pro') return;
+  if (!socPanelActive()) { soc.loaded = false; return; } // reload when the tab opens
+  socScheduleOverview();
+  if (type === 'new') {
+    if (!socMatches(alert) || soc.alerts.some((a) => a.alert_id === alert.alert_id)) return;
+    if (soc.paused) { soc.queued.unshift(alert); renderSocQueued(); return; }
+    soc.alerts.unshift(alert);
+    soc.alerts = soc.alerts.slice(0, SOC_LIMIT);
+    renderSocRows(new Set([alert.alert_id]));
+    return;
+  }
+  // updated: replace in place, or drop when it no longer matches (e.g. resolved under "Open")
+  const index = soc.alerts.findIndex((a) => a.alert_id === alert.alert_id);
+  if (index >= 0) {
+    if (socMatches(alert)) soc.alerts[index] = alert;
+    else soc.alerts.splice(index, 1);
+    renderSocRows();
+  }
+  if (soc.selected && soc.selected.alert_id === alert.alert_id) {
+    soc.selected = alert;
+    renderSocDetail();
+  }
+}
+
+function socTogglePause() {
+  soc.paused = !soc.paused;
+  const button = $('#soc-pause');
+  button.setAttribute('aria-pressed', String(soc.paused));
+  button.querySelector('span').textContent = soc.paused ? 'Resume' : 'Pause';
+  const pill = $('#soc-stream-state');
+  if (soc.paused) {
+    pill.textContent = 'paused';
+    pill.className = 'pill warn';
+  } else {
+    pill.textContent = 'live';
+    pill.className = 'pill ok';
+    const fresh = new Set(soc.queued.map((a) => a.alert_id));
+    soc.alerts = [...soc.queued, ...soc.alerts].slice(0, SOC_LIMIT);
+    soc.queued = [];
+    renderSocQueued();
+    renderSocRows(fresh);
+  }
+}
+
+/* ── rendering: alert detail ───────────────────────────────────── */
+
+function socSelect(alert) {
+  soc.selected = alert;
+  $$('#soc-rows tr').forEach((row) => row.setAttribute('aria-selected', String(row.dataset.alertId === alert.alert_id)));
+  renderSocDetail();
+  if (window.matchMedia('(max-width: 1100px)').matches) $('#soc-detail').scrollIntoView({ block: 'start' });
+}
+
+function socFilterRule(source, ruleId, label) {
+  soc.ruleFilter = { source, rule_id: ruleId, label };
+  socRefreshAlerts().catch((e) => toast(e.message, 'error'));
+  $('.soc-stream').scrollIntoView({ block: 'start' });
+}
+
+async function renderSocDetail() {
+  const alert = soc.selected;
+  const box = $('#soc-detail');
+  box.innerHTML = '';
+  if (!alert) { box.append(el('p', { class: 'muted' }, 'Select an alert to see its evidence, rule and history.')); return; }
+  const meta = SEVERITY[alert.severity] || SEVERITY.info;
+  const status = alertStatus(alert);
+  const rule = soc.rulesById[`${alert.source}|${alert.rule_id}`];
+  const category = alertCategory(alert) || (rule && rule.category);
+  const e = alert.evidence || {};
+
+  box.append(...[
+    el('div', { class: `soc-detail-head sev-${alert.severity}` },
+      el('span', { class: 'sev' }, icon(meta.icon), ` ${meta.label}`),
+      el('span', { class: 'pill' }, SOC_STATUS_LABEL[status] || status)),
+    el('h2', {}, socTitle(alert)),
+    alert.description && !alert.description.startsWith(alert.title)
+      ? el('p', { class: 'small' }, alert.description) : null,
+  ].filter(Boolean)); // append() would print a null as the text "null"
+
+
+  const dl = el('dl', { class: 'kv' });
+  const add = (term, value) => { if (value !== null && value !== undefined && value !== '') dl.append(el('dt', {}, term), el('dd', {}, value)); };
+  add('When', `${new Date(alert.ts * 1000).toLocaleString()} (${ago(alert.ts)})`);
+  add('Engine', SOC_ENGINES[alert.source] || alert.source);
+  add('Rule', alert.rule_id ? `${alert.rule_id}${rule ? ` · ${rule.name}` : ''}` : '');
+  add('Kind', category ? (soc.categories[category] || category) : '');
+  add('Device', alert.device_id
+    ? el('button', { class: 'link', onclick: () => openDevice(alert.device_id) }, alert.device_name || alert.device_id)
+    : (alert.device_name || ''));
+  add('Traffic', socEndpoints(alert));
+  add('Protocol', e.protocol || e.proto || '');
+  add('Snort class', e.classification || '');
+  if (status !== 'new') add('Status by', [alert.status_by, alert.status_note].filter(Boolean).join(': '));
+  box.append(dl);
+
+  const techniques = (rule && rule.mitre_detail && rule.mitre_detail.length)
+    ? rule.mitre_detail : (alert.mitre || []).map((id) => ({ id, name: '', tactic: '' }));
+  box.append(el('h3', {}, 'MITRE ATT&CK'));
+  if (techniques.length) {
+    box.append(el('ul', { class: 'soc-mitre small' }, techniques.map((t) => el('li', {},
+      el('span', { class: 'mono' }, t.id), t.name ? ` ${t.name}` : '', t.tactic ? el('span', { class: 'muted' }, ` · ${t.tactic}`) : null))));
+  } else {
+    box.append(el('p', { class: 'small muted' }, 'No published technique for this alert.'));
+  }
+
+  const actions = [];
+  if (status === 'new') {
+    actions.push(el('button', { class: 'small', onclick: () => setAlertStatus(alert, { status: 'acknowledged' }, 'Acknowledged') }, 'Acknowledge'));
+  }
+  if (OPEN_STATUSES.includes(status)) {
+    actions.push(el('button', { class: 'primary small', onclick: () => setAlertStatus(alert, { status: 'resolved' }, 'Marked as resolved') }, 'Resolve'));
+    actions.push(el('button', { class: 'ghost small', onclick: () => dismissAlert(alert) }, 'Dismiss…'));
+  } else {
+    actions.push(el('button', { class: 'ghost small', onclick: () => setAlertStatus(alert, { status: 'new' }, 'Reopened') }, 'Reopen'));
+  }
+  if (alert.rule_id) {
+    actions.push(el('button', { class: 'ghost small', onclick: () => socFilterRule(alert.source, alert.rule_id, alert.title) }, 'All alerts from this rule'));
+  }
+  box.append(el('div', { class: 'row wrap' }, actions));
+
+  box.append(el('h3', {}, 'Evidence'));
+  box.append(el('pre', { class: 'pre' }, JSON.stringify(e, null, 2)));
+
+  const history = el('ol', { class: 'soc-history small' }, el('li', { class: 'muted' }, 'Loading history…'));
+  box.append(el('h3', {}, 'History'), history);
+  try {
+    const items = await api(`/api/v1/alerts/${encodeURIComponent(alert.alert_id)}/history`);
+    if (soc.selected !== alert) return;
+    history.innerHTML = '';
+    history.append(el('li', {}, el('span', { class: 'mono' }, socTime(alert.ts)), ' raised by ', SOC_ENGINES[alert.source] || alert.source));
+    for (const item of items.slice().reverse()) {
+      history.append(el('li', {}, el('span', { class: 'mono' }, socTime(item.ts)), ` ${item.action} by ${item.actor}`,
+        item.detail ? el('span', { class: 'muted' }, ` (${item.detail})`) : null,
+      ));
+    }
+  } catch {
+    history.innerHTML = '';
+    history.append(el('li', { class: 'muted' }, 'History could not be loaded.'));
+  }
+}
+
+/* ── rendering: rule catalogue ─────────────────────────────────── */
+
+function renderSocRules() {
+  const body = $('#soc-rule-rows');
+  body.innerHTML = '';
+  const engine = $('#soc-rule-engine').value;
+  const category = $('#soc-rule-category').value;
+  const rows = soc.rules
+    .filter((r) => (!engine || r.engine === engine) && (!category || r.category === category))
+    .sort((a, b) => (b.hits_24h - a.hits_24h) || (b.hits_7d - a.hits_7d)
+      || (SEVERITY[b.severity].rank - SEVERITY[a.severity].rank) || a.rule_id.localeCompare(b.rule_id));
+  const stateWord = { active: 'active', inert: 'waiting for data', off: 'Snort off' };
+  for (const r of rows) {
+    const meta = SEVERITY[r.severity] || SEVERITY.info;
+    body.append(el('tr', {
+      class: `sev-${r.severity}`,
+      tabindex: '0',
+      title: r.description,
+      onclick: () => socFilterRule(r.engine, r.rule_id, r.name),
+      onkeydown: (event) => { if (event.key === 'Enter') socFilterRule(r.engine, r.rule_id, r.name); },
+    },
+    el('td', { class: 'mono nowrap' }, r.rule_id),
+    el('td', {}, r.name, el('div', { class: 'small muted' }, r.engine === 'snort' ? 'Snort 3 signature' : 'Behaviour rule')),
+    el('td', {}, soc.categories[r.category] || r.category || '—'),
+    el('td', { class: 'nowrap' }, el('span', { class: 'sev' }, icon(meta.icon), ` ${meta.label}`)),
+    el('td', { class: 'mono small' }, (r.mitre || []).join(', ') || '—'),
+    el('td', { class: 'mono' }, String(r.hits_24h)),
+    el('td', { class: 'mono' }, String(r.hits_7d)),
+    el('td', { class: 'nowrap' }, r.last_hit ? ago(r.last_hit) : 'never'),
+    el('td', { title: r.state_detail || '' }, el('span', { class: `pill ${r.state === 'active' ? 'ok' : 'warn'}` }, stateWord[r.state] || r.state))));
+  }
+}
+
+/* ── wiring ────────────────────────────────────────────────────── */
+
+function socApplyMode(mode) {
+  const tab = $('.tab[data-tab="soc"]');
+  tab.hidden = mode !== 'pro';
+  if (mode !== 'pro' && tab.classList.contains('active')) selectTab('overview');
+}
+
+function socWire() {
+  let typing = null;
+  $('#soc-filters').addEventListener('submit', (event) => event.preventDefault());
+  $('#soc-filters').addEventListener('input', (event) => {
+    clearTimeout(typing);
+    const delay = event.target.name === 'q' ? 300 : 0;
+    typing = setTimeout(() => socRefreshAlerts().catch((e) => toast(e.message, 'error')), delay);
+  });
+  $('#soc-window').addEventListener('change', (event) => {
+    soc.window = event.target.value;
+    socRefreshOverview().catch((e) => toast(e.message, 'error'));
+  });
+  $('#soc-pause').addEventListener('click', socTogglePause);
+  $('#soc-rule-engine').addEventListener('change', renderSocRules);
+  $('#soc-rule-category').addEventListener('change', renderSocRules);
+
+  document.addEventListener('sentrypi:alert', socOnAlert);
+  document.addEventListener('sentrypi:mode', (event) => socApplyMode(event.detail.mode));
+  document.addEventListener('sentrypi:tab', (event) => { if (event.detail.tab === 'soc') socLoad(); });
+  document.addEventListener('sentrypi:stream', (event) => {
+    if (soc.paused) return;
+    const pill = $('#soc-stream-state');
+    pill.textContent = event.detail.live ? 'live' : 'reconnecting';
+    pill.className = `pill ${event.detail.live ? 'ok' : 'warn'}`;
+    if (event.detail.live && socPanelActive()) socLoad(); // catch up on anything missed
+  });
+  window.addEventListener('resize', () => { if (socPanelActive()) renderSocTimeline(); });
+  // Times read "12s ago"; counters drift as alerts age out of the window.
+  setInterval(() => {
+    if (!socPanelActive()) return;
+    socRefreshOverview().catch(() => {});
+    if (soc.rules.length) socRefreshRules().catch(() => {});
+  }, 30000);
+  socApplyMode(state.mode);
+}
+
+socWire();

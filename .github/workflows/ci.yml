@@ -113,6 +113,7 @@ jobs:
         run: |
           node --version
           node --check src/sentrypi/web/static/app.js
+          node --check src/sentrypi/web/static/soc.js
 
       # Workflow files are code too: actionlint catches syntax, expression and embedded
       # shell mistakes (the old "--title: command not found" class of bug); zizmor audits

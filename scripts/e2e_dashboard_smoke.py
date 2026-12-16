@@ -15,7 +15,8 @@ UI as a user would:
    a block request does nothing until confirmed
    (cancel executes nothing), and a confirmed block is executed and shown in the
    activity log with a verified audit chain;
-7. the System tab shows live diagnostics;
+7. the SOC tab appears only in Professional mode and shows live alerts, an alert's
+   evidence and the detection rules; the System tab shows live diagnostics;
    the network map draws countries on the world outline (simulated on mock hardware);
 8. no JavaScript error, failed request, or CSP violation occurs throughout.
 
@@ -254,6 +255,19 @@ def main() -> int:
             expect(page.locator("#audit-rows tr", has_text="block_mac").filter(has_text="executed")
                    ).to_be_visible(timeout=10_000)
             expect(page.locator("#audit-integrity")).to_contain_text("chain verified", timeout=10_000)
+
+            print("==> SOC tab: only in Professional mode; live alerts, detail, rule catalogue")
+            page.click(".tab[data-tab=soc]")
+            expect(page.locator("#soc-kpis .soc-kpi")).to_have_count(6, timeout=10_000)
+            expect(page.locator("#soc-rows tr[data-alert-id]").first).to_be_visible(timeout=15_000)
+            page.locator("#soc-rows tr[data-alert-id]").first.click()
+            expect(page.locator("#soc-detail h3", has_text="Evidence")).to_be_visible(timeout=5_000)
+            page.select_option("#soc-rule-engine", "snort")
+            expect(page.locator("#soc-rule-rows tr").first).to_contain_text("1:1000", timeout=5_000)
+            page.click(".mode-toggle button[data-mode=layman]")
+            expect(page.locator(".tab[data-tab=soc]")).to_be_hidden()
+            expect(page.locator(".tab-panel[data-panel=overview]")).to_have_class(re.compile(r"\bactive\b"))
+            page.click(".mode-toggle button[data-mode=pro]")
 
             print("==> System tab shows diagnostics")
             page.click(".tab[data-tab=system]")

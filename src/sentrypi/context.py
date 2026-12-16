@@ -55,6 +55,7 @@ from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
+from sentrypi.services.soc.catalog import DetectionCatalog
 from sentrypi.services.suricata.adapter import SuricataAdapter
 from sentrypi.services.threatintel import ThreatIntelManager
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
@@ -182,6 +183,9 @@ class Application:
             [s.id for s in self.rules.specs],
             {s.id: list(s.mitre) for s in self.rules.specs},
         )
+        self.soc_catalog = DetectionCatalog.load(
+            self.rules, settings.config_dir / "snort" / "rules" / "sentrypi.rules"
+        )
         self.aggregator = MetricAggregator(bus=self.bus, mac_to_device=self._device_id_for_mac)
         self.anomaly = AnomalyService(
             self.metrics,
@@ -222,6 +226,7 @@ class Application:
             translator=self.llm,
             notifier=self.notifier,
             mutes=self.alert_mutes,
+            catalog=self.soc_catalog,
         )
 
         # --- optional Snort IDS -----------------------------------------
