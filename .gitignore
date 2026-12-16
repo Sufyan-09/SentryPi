@@ -24,12 +24,6 @@ junit*.xml
 .tox/
 .nox/
 
-# --- Node / frontend --------------------------------------------------------
-node_modules/
-frontend/out/
-frontend/.next/
-npm-debug.log*
-
 # --- Runtime data (never commit) -------------------------------------------
 /data/
 *.db

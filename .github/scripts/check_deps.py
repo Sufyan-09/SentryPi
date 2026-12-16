@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Fail if requirements.txt or requirements.lock drift from pyproject.toml.
+"""Fail if requirements.lock drifts from pyproject.toml.
 
-* Every runtime dependency in ``[project.dependencies]`` must appear in
-  ``requirements.txt`` (and nothing else may: it is a mirror, not a second source).
-* Every runtime dependency and every dependency of the locked extras must be pinned
-  (``==``) in ``requirements.lock``.
-
-Before this check existed, ``cryptography`` (a runtime import) was missing from
-``requirements.txt``, and ``flask-limiter`` and ``cryptography`` were missing from the
-lock, so the dependency audit never saw them.
+Every runtime dependency and every dependency of the locked extras must be pinned
+(``==``) in ``requirements.lock``. Before this check existed, ``flask-limiter`` and
+``cryptography`` were missing from the lock, so the dependency audit never saw them.
 """
 
 from __future__ import annotations
@@ -44,17 +39,12 @@ def main() -> int:
     runtime = {req_name(d) for d in project["dependencies"]}
     extras = {req_name(d) for e in LOCKED_EXTRAS for d in project["optional-dependencies"][e]}
 
-    mirror = {req_name(line) for line in lines(ROOT / "requirements.txt")}
     locked = {}
     for line in lines(ROOT / "requirements.lock"):
         if "==" in line:
             locked[req_name(line)] = line
 
     errors = []
-    if missing := sorted(runtime - mirror):
-        errors.append(f"requirements.txt is missing runtime dependencies: {missing}")
-    if extra := sorted(mirror - runtime):
-        errors.append(f"requirements.txt lists packages not in [project.dependencies]: {extra}")
     if unlocked := sorted((runtime | extras) - set(locked)):
         errors.append(f"requirements.lock does not pin: {unlocked}")
 

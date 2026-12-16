@@ -37,4 +37,4 @@
       - any-glob-to-any-file: ["docs/**", "*.md"]
 "dependencies":
   - changed-files:
-      - any-glob-to-any-file: ["pyproject.toml", "requirements.txt", "requirements.lock"]
+      - any-glob-to-any-file: ["pyproject.toml", "requirements.lock"]
