@@ -14,7 +14,11 @@ safely.
   The stripping happens in the API, not in CSS.
 * **Local-first.** Detection, storage, the dashboard and alert translation run on the
   device. The only outbound requests are:
-  * threat-feed downloads, made only when a refresh is triggered;
+  * threat-feed downloads (Tor, FireHOL, Hagezi): daily when `SENTRYPI_FEEDS_AUTO_REFRESH`
+    is on (the default in prod), or when a refresh is requested. Nothing is sent with them;
+  * the single-address lookup `GET /api/v1/geoip/<ip>`: when no GeoLite2 database is
+    installed, a public address asked about there is sent to ip-api.com. The network map
+    never does this; it uses local data only;
   * CVE lookups to NVD, made when a vulnerability scan runs. These carry only a product
     name and version, such as `lighttpd 1.4.59`;
   * notification pushes for high and critical alerts (off in dev). These carry a device
@@ -64,6 +68,8 @@ Status legend:
 | Static detection rules SR-01…SR-21, with MITRE mapping | Verified | `services/rules`. All 8 built-in scenarios are checked against exact expected rule sets |
 | Per-device anomaly detection (Isolation Forest) with contamination guard | Verified | `services/anomaly`; needs the `ml` extra |
 | Alert pipeline: deduplication, cooldowns, Layman/Pro filtering | Verified | `services/alerts`, `api/routes.py` |
+| Alert lifecycle: acknowledge, resolve, dismiss, reopen, and time-limited mutes | Verified | Every change is recorded with who, when and an optional note. Muted alerts are still stored, arrive closed and send no notification |
+| Network map: internet traffic by country (last 24 h) | Verified (simulated locations on the mock HAL) | Needs `GeoLite2-Country.mmdb` in `SENTRYPI_DATA_DIR` on a real install; without it traffic shows as "location unknown". Never looked up online |
 | Authentication | Verified | One account; bcrypt; JWT sessions; idle timeout; TOTP; single-use recovery key; login rate limit; CSRF; forced first-login password change |
 | Two-phase remediation with hash-chained audit log and rollback | Verified | `services/remediation`. The audit log is append-only by SQLite trigger |
 | Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned. The owner can rename a device, label it and set or clear its fragile flag |
@@ -144,6 +150,7 @@ All integrations are **off by default**:
 | Pi-hole / AdGuard Home | `SENTRYPI_DNS_SECURITY_ENABLED=1` | Query log |
 | Netdata / Uptime Kuma | `SENTRYPI_MONITORING_ENABLED=1` | Metrics endpoint |
 | ntfy / WhatsApp | `SENTRYPI_NTFY_*`, `SENTRYPI_WHATSAPP_*` | Push only |
+| GeoLite2 country database (network map) | Copy `GeoLite2-Country.mmdb` (free MaxMind account) into `SENTRYPI_DATA_DIR`; needs the `capture` extra (`maxminddb`) | Local file only |
 
 SentryPi never launches, configures or controls these tools. It only reads their output.
 
@@ -159,8 +166,8 @@ take the home network offline if misconfigured, and that is why it has a watchdo
 ## Security and privacy
 
 * Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
-* No telemetry. GeoIP is resolved locally. The outbound requests are listed at the top of
-  this file.
+* No telemetry. The network map resolves countries locally. The outbound requests are
+  listed at the top of this file.
 * Production mode (`SENTRYPI_ENV=prod`) refuses the development secret key; production
   serving requires secure cookies.
 * Network-impacting actions (blocking, rollback) require explicit confirmation and are

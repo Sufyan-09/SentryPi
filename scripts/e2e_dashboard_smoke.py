@@ -8,12 +8,15 @@ UI as a user would:
 2. the forced first-login password change appears (T-AU-01) and works;
 3. the main view loads and live alerts arrive in the feed;
 4. Home (Layman) mode shows no rule IDs; Professional mode shows them (T-UI-02);
-5. monitoring consent is recorded, and an alert can be acknowledged;
+5. monitoring consent is recorded; an alert can be acknowledged, another resolved
+   (it leaves the open list), and another dismissed with a 24-hour mute, which then
+   shows in the System tab and can be lifted;
 6. a device opens in the drawer and the owner renames it and marks it fragile;
    a block request does nothing until confirmed
    (cancel executes nothing), and a confirmed block is executed and shown in the
    activity log with a verified audit chain;
 7. the System tab shows live diagnostics;
+   the network map draws countries on the world outline (simulated on mock hardware);
 8. no JavaScript error, failed request, or CSP violation occurs throughout.
 
 A wrong password is refused first, so the login error path is covered too.
@@ -175,6 +178,38 @@ def main() -> int:
                 problems.append(f"acknowledge returned HTTP {ack_response.value.status}")
             expect(page.locator("#alert-feed", has_text="acknowledged")).to_be_visible(timeout=10_000)
 
+            print("==> an alert can be resolved and leaves the open list")
+            # Track the alert by id: new alerts keep arriving while the scenario runs.
+            target = page.locator("#alert-feed > li[data-alert-id]").filter(
+                has=page.locator("button", has_text="Resolve")).first
+            alert_id = target.get_attribute("data-alert-id")
+            with page.expect_response(lambda r: r.url.endswith("/status")) as resolved:
+                target.locator("button", has_text="Resolve").click()
+            if resolved.value.status != 200:
+                problems.append(f"resolve returned HTTP {resolved.value.status} {resolved.value.text()}")
+            expect(page.locator(f'#alert-feed > li[data-alert-id="{alert_id}"]')).to_have_count(
+                0, timeout=10_000)
+            page.select_option("#alert-filter", "all")
+            expect(page.locator("#alert-feed", has_text="resolved")).to_be_visible(timeout=10_000)
+            page.select_option("#alert-filter", "open")
+
+            print("==> an alert can be dismissed with a 24-hour mute, and the mute lifted")
+            page.locator("#alert-feed button", has_text="Dismiss").first.click()
+            expect(page.locator("#modal")).to_be_visible(timeout=10_000)
+            page.select_option("#modal-body select[name=mute]", "24")
+            page.fill("#modal-body input[name=note]", "e2e test")
+            with page.expect_response(lambda r: r.url.endswith("/status")) as dismissed:
+                page.click("#modal-confirm")
+            if dismissed.value.status != 200 or not dismissed.value.json().get("mute"):
+                problems.append(f"dismiss with mute failed: HTTP {dismissed.value.status} {dismissed.value.text()}")
+            expect(page.locator("#modal")).to_be_hidden(timeout=10_000)
+            page.click(".tab[data-tab=system]")
+            unmute = page.locator("#mutes-list button", has_text="Unmute")
+            expect(unmute).to_have_count(1, timeout=10_000)
+            unmute.click()
+            expect(page.locator("#mutes-list", has_text="Nothing is muted")).to_be_visible(timeout=10_000)
+            page.click(".tab[data-tab=overview]")
+
             print("==> device drawer; a block does nothing until confirmed")
             page.click(".tab[data-tab=devices]")
             card = page.locator("#device-grid .device-card").first
@@ -229,9 +264,12 @@ def main() -> int:
 
             print("==> traffic map markers are positioned (no CSP-blocked inline style)")
             page.click(".tab[data-tab=overview]") if page.locator(".tab[data-tab=overview]").count() else None
+            expect(page.locator("#map img.world")).to_have_count(1, timeout=10_000)
             markers = page.locator("#map .marker")
-            if markers.count() and not (markers.first.evaluate("e => e.style.left") or "").endswith("%"):
+            expect(markers.first).to_be_visible(timeout=20_000)
+            if not (markers.first.evaluate("e => e.style.left") or "").endswith("%"):
                 problems.append("traffic map marker has no position")
+            expect(page.locator("#map-note")).to_contain_text("Simulated locations", timeout=10_000)
 
             if args.screenshot:
                 page.screenshot(path=str(args.screenshot), full_page=False)

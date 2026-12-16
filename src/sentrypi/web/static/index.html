@@ -81,7 +81,13 @@
         <div class="card col-span-2">
           <div class="card-head">
             <h2>Recent activity</h2>
-            <span id="stream-state" class="pill ok">live</span>
+            <div class="row">
+              <select id="alert-filter" class="compact" aria-label="Which alerts to show">
+                <option value="open">Open</option>
+                <option value="all">All</option>
+              </select>
+              <span id="stream-state" class="pill ok">live</span>
+            </div>
           </div>
           <ul id="alert-feed" class="feed" aria-live="polite"></ul>
         </div>
@@ -95,8 +101,10 @@
 
         <div class="card">
           <h2>Network map</h2>
-          <p class="muted small">Destinations contacted by devices on this network. Marker size follows data volume.</p>
-          <div id="map" class="map" role="img" aria-label="Outbound destinations"></div>
+          <p class="muted small">Countries that devices on this network sent data to in the last 24 hours. Marker size follows data volume.</p>
+          <div id="map" class="map" role="img" aria-label="Map of countries this network sent data to"></div>
+          <p id="map-note" class="muted small"></p>
+          <ol id="map-list" class="map-list small"></ol>
         </div>
 
         <div class="card col-span-2">
@@ -144,6 +152,11 @@
           <h2>Rules</h2>
           <p class="muted small">All rules run continuously. A rule marked "inert" is waiting for a data set.</p>
           <ul id="rules-list" class="feed compact"></ul>
+        </div>
+        <div class="card">
+          <h2>Muted alerts</h2>
+          <p class="muted small">Alerts of these kinds are still recorded, but arrive closed and send no notification until the mute ends.</p>
+          <ul id="mutes-list" class="feed compact"></ul>
         </div>
         <div class="card">
           <h2>Privacy</h2>

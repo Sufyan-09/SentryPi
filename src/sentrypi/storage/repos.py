@@ -19,10 +19,12 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from sentrypi.core.ids import new_id, new_token, normalise_mac, stable_id
 from sentrypi.core.models import (
+    ALERT_STATUSES,
     Alert,
     Device,
     DeviceClass,
@@ -364,14 +366,15 @@ class AlertRepo:
             """
             INSERT OR REPLACE INTO alerts (alert_id, ts, severity, title, description, source,
                 device_id, device_name, rule_id, mitre, evidence, translation, translation_status,
-                acknowledged, dedup_key)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                acknowledged, dedup_key, status, status_ts, status_by, status_note)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 alert.alert_id, alert.ts, alert.severity.value, alert.title, alert.description,
                 alert.source, alert.device_id, alert.device_name, alert.rule_id, _j(alert.mitre),
                 _j(alert.evidence), alert.translation, alert.translation_status,
-                int(alert.acknowledged), alert.dedup_key,
+                int(alert.acknowledged), alert.dedup_key, alert.status, alert.status_ts,
+                alert.status_by, alert.status_note,
             ),
         )
         return True
@@ -381,12 +384,17 @@ class AlertRepo:
         return None if row is None else self._row(row)
 
     def list(self, *, limit: int = 100, severity: str | None = None,
-             device_id: str | None = None) -> builtins.list[Alert]:
+             device_id: str | None = None,
+             statuses: Sequence[str] | None = None) -> builtins.list[Alert]:
         sql = "SELECT * FROM alerts WHERE 1=1"
         params: list[Any] = []
         if severity:
             sql += " AND severity=?"
             params.append(severity)
+        if statuses:
+            # Only "?" placeholders are formatted in; the values are bound parameters.
+            sql += f" AND status IN ({','.join('?' for _ in statuses)})"  # nosec B608
+            params.extend(statuses)
         if device_id:
             sql += " AND device_id=?"
             params.append(device_id)
@@ -406,8 +414,39 @@ class AlertRepo:
             (text, status, alert_id),
         )
 
-    def acknowledge(self, alert_id: str, value: bool = True) -> None:
-        self.db.execute("UPDATE alerts SET acknowledged=? WHERE alert_id=?", (int(value), alert_id))
+    def acknowledge(self, alert_id: str, value: bool = True, *, actor: str = "system",
+                    ts: float | None = None) -> None:
+        self.set_status(alert_id, "acknowledged" if value else "new", actor=actor, ts=ts)
+
+    def set_status(self, alert_id: str, status: str, *, actor: str, note: str | None = None,
+                   ts: float | None = None, detail: str = "") -> None:
+        """Change an alert's lifecycle status and record who did it (blueprint 8.3)."""
+        if status not in ALERT_STATUSES:
+            raise ValueError(f"unknown alert status {status!r}")
+        now = ts if ts is not None else _now()
+        acknowledged = status in {"acknowledged", "resolved", "dismissed"}
+        self.db.execute(
+            "UPDATE alerts SET status=?, acknowledged=?, status_ts=?, status_by=?, status_note=? "
+            "WHERE alert_id=?",
+            (status, int(acknowledged), now, actor, note, alert_id),
+        )
+        self.add_history(alert_id, action=status, actor=actor, ts=now,
+                         detail="; ".join(part for part in (note, detail) if part))
+
+    def add_history(self, alert_id: str, *, action: str, actor: str, ts: float | None = None,
+                    detail: str = "") -> None:
+        self.db.execute(
+            "INSERT INTO alert_history (alert_id, ts, actor, action, detail) VALUES (?,?,?,?,?)",
+            (alert_id, ts if ts is not None else _now(), actor, action, detail),
+        )
+
+    def history(self, alert_id: str, limit: int = 50) -> builtins.list[dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT ts, actor, action, detail FROM alert_history WHERE alert_id=? "
+            "ORDER BY ts DESC, id DESC LIMIT ?",
+            (alert_id, limit),
+        )
+        return [dict(r) for r in rows]
 
     def count(self) -> int:
         return int(self.db.scalar("SELECT COUNT(*) FROM alerts") or 0)
@@ -419,6 +458,11 @@ class AlertRepo:
         return {r["severity"]: int(r["n"]) for r in rows}
 
     def purge_before(self, cutoff_ts: float) -> int:
+        self.db.execute(
+            "DELETE FROM alert_history WHERE alert_id IN (SELECT alert_id FROM alerts WHERE ts < ?)",
+            (cutoff_ts,),
+        )
+        self.db.execute("DELETE FROM alert_mutes WHERE expires_ts < ?", (cutoff_ts,))
         return int(self.db.execute("DELETE FROM alerts WHERE ts < ?", (cutoff_ts,)).rowcount or 0)
 
     @staticmethod
@@ -439,7 +483,63 @@ class AlertRepo:
             translation_status=row["translation_status"],
             acknowledged=bool(row["acknowledged"]),
             dedup_key=row["dedup_key"],
+            status=row["status"],
+            status_ts=row["status_ts"],
+            status_by=row["status_by"],
+            status_note=row["status_note"],
         )
+
+
+class AlertMuteRepo:
+    """Owner mutes: alerts matching (source, rule, device) are stored as suppressed."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def add(self, *, source: str, rule_id: str, device_id: str | None, created_ts: float,
+            expires_ts: float, created_by: str, reason: str = "", from_alert_id: str | None = None,
+            title: str = "", device_name: str | None = None) -> dict[str, Any]:
+        mute_id = new_id("mu-")
+        self.db.execute(
+            """
+            INSERT INTO alert_mutes (mute_id, source, rule_id, device_id, created_ts, expires_ts,
+                created_by, reason, from_alert_id, title, device_name)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (mute_id, source, rule_id, device_id, created_ts, expires_ts, created_by, reason,
+             from_alert_id, title, device_name),
+        )
+        return self.get(mute_id) or {}
+
+    def get(self, mute_id: str) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT * FROM alert_mutes WHERE mute_id=?", (mute_id,))
+        return None if row is None else dict(row)
+
+    def active(self, now: float) -> builtins.list[dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT * FROM alert_mutes WHERE lifted_ts IS NULL AND expires_ts > ? "
+            "ORDER BY expires_ts ASC",
+            (now,),
+        )
+        return [dict(r) for r in rows]
+
+    def match(self, *, source: str, rule_id: str | None, device_id: str | None,
+              now: float) -> dict[str, Any] | None:
+        if not rule_id:
+            return None
+        row = self.db.query_one(
+            "SELECT * FROM alert_mutes WHERE source=? AND rule_id=? AND device_id IS ? "
+            "AND lifted_ts IS NULL AND expires_ts > ? ORDER BY expires_ts DESC LIMIT 1",
+            (source, rule_id, device_id, now),
+        )
+        return None if row is None else dict(row)
+
+    def lift(self, mute_id: str, *, actor: str, ts: float) -> bool:
+        cursor = self.db.execute(
+            "UPDATE alert_mutes SET lifted_ts=?, lifted_by=? WHERE mute_id=? AND lifted_ts IS NULL",
+            (ts, actor, mute_id),
+        )
+        return bool(cursor.rowcount)
 
 
 # ---------------------------------------------------------------------------

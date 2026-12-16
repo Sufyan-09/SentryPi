@@ -170,6 +170,11 @@ class Alert:
     translation_status: str = "pending"   # pending | done | failed | disabled
     acknowledged: bool = False
     dedup_key: str | None = None
+    # Lifecycle (blueprint 5.1): new | acknowledged | resolved | dismissed | suppressed.
+    status: str = "new"
+    status_ts: float | None = None
+    status_by: str | None = None
+    status_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -178,6 +183,13 @@ class Alert:
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), default=str)
+
+
+ALERT_STATUSES = ("new", "acknowledged", "resolved", "dismissed", "suppressed")
+# Statuses still waiting for the owner; the dashboard feed shows these by default.
+OPEN_ALERT_STATUSES = ("new", "acknowledged")
+# What the owner may set by hand. "suppressed" is only ever set by a mute.
+OWNER_ALERT_STATUSES = ("new", "acknowledged", "resolved", "dismissed")
 
 
 @dataclass(slots=True)

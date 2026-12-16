@@ -274,6 +274,8 @@ class GeoIpResolver:
         self.timeout_s = timeout_s
         self.enabled = enabled
         self.reader: Any = None
+        # Mock HAL only: gives simulated destinations a made-up country for the map.
+        self.simulated_country: Any = None
         self.external_lookups = 0
         self.blocked_lookups = 0
         if mmdb_path and Path(mmdb_path).exists():
@@ -336,6 +338,35 @@ class GeoIpResolver:
         if self.cache is not None:
             self.cache.set(cache_key, result, ttl_s=86400)
         return result
+
+    def country_local(self, ip: str) -> str | None:
+        """ISO country code from local data only; never contacts a lookup service.
+
+        Used by the network map, which looks up every destination the household
+        talks to: sending that list to an online service would leak it.
+        """
+        if not self.is_public(ip):
+            return None
+        if self.reader is not None:
+            try:
+                record = self.reader.get(ip) or {}
+                code = (record.get("country") or {}).get("iso_code")
+                if code:
+                    return str(code)
+            except Exception:  # noqa: BLE001
+                log.debug("GeoLite2 lookup failed for %s", ip, exc_info=True)
+            return None
+        if self.simulated_country is not None:
+            return self.simulated_country(ip)
+        return None
+
+    def local_source(self) -> str:
+        """Where ``country_local`` answers come from: geolite2, simulated or none."""
+        if self.reader is not None:
+            return "geolite2"
+        if self.simulated_country is not None:
+            return "simulated"
+        return "none"
 
     def _ip_api(self, ip: str) -> dict[str, Any]:
         self.external_lookups += 1
