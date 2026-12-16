@@ -24,7 +24,7 @@ import logging
 import re
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -343,10 +343,3 @@ class GeoIpResolver:
             "private_addresses_blocked": self.blocked_lookups,
             "policy": "private, loopback, link-local and multicast addresses are never sent externally",
         }
-
-
-@dataclass
-class FeedServiceReport:
-    feeds: list[dict[str, Any]] = field(default_factory=list)
-    geoip: dict[str, Any] = field(default_factory=dict)
-    refreshed_at: float = 0.0

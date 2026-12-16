@@ -30,7 +30,7 @@ in place with its justification, like the three `# nosec B608` lines.
 
 | Job | Runner | What it checks |
 |---|---|---|
-| `hygiene` | ubuntu-24.04 | No tracked `.env`, keys, SQLite files, `.audit_keys/` or `data/`, and no private-key headers. No tracked file matches `.gitignore`. **`check_deps.py`**: `pyproject.toml`, `requirements.txt` and `requirements.lock` agree. **`check_docs_links.py`**: Markdown links resolve. `bash -n` and `shellcheck --severity=warning` on `deploy/install.sh`, `scripts/*.sh` and `scripts/lab/*.sh`. `node --check` on the dashboard's `app.js`. **actionlint** (pinned, checksum-verified) over every workflow, and **zizmor** (pinned) auditing the workflows and Dependabot config for security problems at low severity and above. |
+| `hygiene` | ubuntu-24.04 | No tracked `.env`, keys, SQLite files, `.audit_keys/` or `data/`, and no private-key headers. No tracked file matches `.gitignore`. **`check_deps.py`**: `requirements.lock` pins every dependency of `pyproject.toml`. **`check_docs_links.py`**: Markdown links resolve. `bash -n` and `shellcheck --severity=warning` on `deploy/install.sh`, `scripts/*.sh` and `scripts/lab/*.sh`. `node --check` on the dashboard's `app.js`. **actionlint** (pinned, checksum-verified) over every workflow, and **zizmor** (pinned) auditing the workflows and Dependabot config for security problems at low severity and above. |
 | `ruleset` | ubuntu-24.04 | `nft -c -f deploy/nftables/sentrypi.nft`, as root in a throwaway network namespace (`unshare --net`), plus a negative control proving `nft -c` rejects a broken ruleset. |
 | `lint` | ubuntu-24.04, Python 3.11 | `ruff check .` over the whole repository and `mypy src`: **zero findings required**. |
 | `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. The primary cell (Python 3.11) installs with `-c requirements.lock`, so it tests the exact versions pip-audit and the SBOM vouch for; the other cells take the newest versions `pyproject.toml` allows, to catch upstream breakage early. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
@@ -226,7 +226,7 @@ scripts when it is installed).
 |---|---|
 | `skip budget exceeded` | A test started skipping on that platform. The summary lists each skip and its reason. Fix the cause, or raise the budget deliberately in the same PR. |
 | `ruff` / `mypy` job red | Any finding fails. Each is annotated in the PR's "Files changed" view. Fix it. Use a per-line `noqa`/`type: ignore` only with a reason. |
-| `check_deps.py` fails | A dependency was added to or removed from `pyproject.toml` without updating `requirements.txt` and regenerating `requirements.lock` (the command is in the lock's header). |
+| `check_deps.py` fails | A dependency was added to or removed from `pyproject.toml` without regenerating `requirements.lock` (the command is in the lock's header). |
 | `pip-audit` fails | A pinned dependency has a published vulnerability. Bump it in `pyproject.toml` if needed, regenerate the lock, and re-run. |
 | Bandit fails | A new medium or high finding in `src/`. Fix it. Use `# nosec BXXX` only for a verified false positive, with the justification on the line above. |
 | Gitleaks fails | A secret is in a tracked file or in history. Rotate it first, then remove it. History rewriting needs the owner's approval. |
