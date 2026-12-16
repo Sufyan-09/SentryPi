@@ -1,9 +1,27 @@
 # SentryPi — Backup and Restore
 
-> **Status: implemented and unit-tested as a Python library
-> (`sentrypi.services.backup`). It is not exposed through the HTTP API, the dashboard,
-> or a CLI yet.** Run it from a Python shell on the appliance, as shown below. It has
-> not been validated on Raspberry Pi hardware.
+> **Status: wired into the appliance.** The dashboard's System tab lists backups and
+> has *Back up now*, *Check* and *Restore…* buttons; the same actions are in the HTTP API
+> (below). A daily backup runs after `SENTRYPI_BACKUP_HOUR` (default 03:00 local) when
+> `SENTRYPI_BACKUP_SCHEDULE_ENABLED` is on (default: on when `env=prod`). The library
+> (`sentrypi.services.backup`) can still be used from a Python shell, as shown below. It
+> has not been validated on Raspberry Pi hardware.
+
+## From the dashboard and the API
+
+| Action | Endpoint | Notes |
+|--------|----------|-------|
+| List backups and the schedule | `GET /api/v1/backups` | Server paths are not returned |
+| Back up now | `POST /api/v1/backups` | Optional `{"notes": "..."}` (200 characters) |
+| Check a backup | `POST /api/v1/backups/<id>/verify` | Checksum, schema and audit chain |
+| Preview a restore | `POST /api/v1/backups/<id>/restore` with `{}` | Verifies only; changes nothing |
+| Restore | `POST /api/v1/backups/<id>/restore` with `{"confirm": true, "password": "..."}` | The owner's password is required. A safety backup of the current database is taken first |
+
+Backups are kept for `SENTRYPI_BACKUP_RETENTION_DAYS` (default 14) in `SENTRYPI_BACKUP_DIR`
+(default `<data dir>/backups`). The daily backup catches up: an appliance that was off at
+03:00 takes that day's backup when it is next running after that hour, and the day of the
+last scheduled backup is stored, so a restart does not take a second one. After a restore,
+sessions are those in the restored database, so the owner may need to sign in again.
 
 ## What a backup is
 
@@ -123,9 +141,9 @@ print(done.success, done.warnings, done.pre_restore_backup.backup_id)
 
 ## Limitations
 
-* **Library only.** There is no API endpoint, dashboard screen or CLI yet. Any future
-  endpoint must keep the two-phase preview/confirm flow and require an authenticated,
-  CSRF-protected session.
+* **No CLI.** Backups are taken and restored from the dashboard, the API or a Python shell.
+* **Backups stay on the appliance's own disk.** Copy them elsewhere (with their `.json`
+  sidecars) to survive a failed SD card or SSD.
 * **No hardware validation** on a Raspberry Pi 5 (SD/NVMe write behaviour, timing).
 * Restoring rolls the remediation audit log back to the backup's state, and then
   appends the restore entry. Entries made after the backup survive only in the safety

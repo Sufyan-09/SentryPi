@@ -43,12 +43,17 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/auth/totp/begin` | session | default | Start TOTP enrolment; returns the provisioning URI |
 | `POST` | `/auth/totp/confirm` | session | default | Confirm enrolment with a current TOTP code |
 | `POST` | `/auth/totp/disable` | session | default | Disable TOTP (requires the password) |
+| `GET` | `/backups` | session | default | Backups on disk, newest first, and the daily schedule |
+| `POST` | `/backups` | session | 10 per minute | Take a backup of the database now |
+| `POST` | `/backups/<backup_id>/restore` | session | 10 per minute | Check a backup, or with confirm and the password, restore it |
+| `POST` | `/backups/<backup_id>/verify` | session | default | Check a backup's checksum, schema and audit chain |
 | `GET` | `/bridge` | session | default | Transparent-bridge state |
 | `POST` | `/bridge/activate` | session | default | Activate the bridge and nftables ruleset (watchdog rolls back if unverified). **Changes host networking on the real HAL** |
 | `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge |
 | `GET` | `/devices` | session | default | Device inventory with grace-period state and recent events |
 | `GET` | `/devices/<device_id>` | session | default | One device |
 | `PATCH` | `/devices/<device_id>` | session | default | Owner edit: `name` (null clears), `labels`, `fragile` (true/false; the owner's choice overrides the classifier and the 72 h default) |
+| `POST` | `/devices/<device_id>/portscan` | session | 10 per minute | Ask to port-scan one device; returns a token to confirm |
 | `POST` | `/devices/<device_id>/verify` | session | default | Mark a device trusted or untrusted |
 | `GET` | `/devices/queue` | session | default | Devices awaiting owner verification |
 | `GET` | `/diagnostics` | session | default | Diagnostic snapshot for troubleshooting |
@@ -64,6 +69,9 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/onboarding/consent` | session | default | Record network-ownership consent; monitoring never starts without it (T-OB-01) |
 | `GET` | `/onboarding/state` | public | default | Onboarding progress (minimal before login) |
 | `GET` | `/ota/history` | session | default | Recorded OTA update attempts |
+| `GET` | `/portscans` | session | default | Recent port scans, newest first |
+| `GET` | `/portscans/<scan_id>` | session | default | Progress and result of one port scan |
+| `POST` | `/portscans/<scan_id>/confirm` | session | 10 per minute | Confirm a requested port scan; it runs in the background |
 | `GET` | `/remediation/actions` | session | default | Which remediation actions this HAL can perform |
 | `GET` | `/remediation/audit-verify` | session | default | Recompute the audit hash chain |
 | `POST` | `/remediation/confirm` | session | 10 per minute | Phase 2: confirm with the token; executes and writes the audit log |
@@ -77,5 +85,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/settings/mode` | session | default | Switch this session between Layman and Professional mode |
 | `GET` | `/snort/status` | session | default | Snort adapter status |
 | `GET` | `/status` | session | default | Appliance status: HAL, bridge, counts, health, feeds, audit, IDS adapters |
+| `GET` | `/threatintel/lookup/<ip>` | session | 10 per minute | Reputation of one public address (cached for a day) |
+| `GET` | `/threatintel/status` | session | default | Threat-intelligence providers, lookup counts and daily budget |
 
-53 endpoints.
+63 endpoints.

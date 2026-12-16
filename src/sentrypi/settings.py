@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     # scan_schedule_enabled: the 02:00 vulnerability scan of eligible devices.
     feeds_auto_refresh: bool | None = None
     scan_schedule_enabled: bool | None = None
+    # backup_schedule_enabled: a daily database backup after backup_hour (local time),
+    #   kept for backup_retention_days. Set SENTRYPI_BACKUP_KEY to encrypt backups.
+    backup_schedule_enabled: bool | None = None
+    backup_hour: int = 3
+    backup_retention_days: int = 14
+    backup_dir: Path | None = None  # default: <data_dir>/backups
 
     llm_enabled: bool = True
     llm_mode: Literal["template", "llama"] = "template"
@@ -144,6 +150,8 @@ class Settings(BaseSettings):
     abuseipdb_enabled: bool = False
     abuseipdb_api_key: str = ""                    # AbuseIPDB API key
     abuseipdb_api_url: str = "https://api.abuseipdb.com/api/v2"
+    # Most provider lookups per UTC day across all providers (alert enrichment).
+    threat_intel_daily_limit: int = 500
 
     # --- DNS security sidecar (optional) ---
     # Pi-hole or AdGuard Home query log ingestion. Only one should be enabled.
@@ -212,6 +220,17 @@ class Settings(BaseSettings):
     @property
     def scan_schedule_on(self) -> bool:
         return self.env == "prod" if self.scan_schedule_enabled is None else self.scan_schedule_enabled
+
+    @property
+    def backup_schedule_on(self) -> bool:
+        return self.env == "prod" if self.backup_schedule_enabled is None else self.backup_schedule_enabled
+
+    @field_validator("backup_hour")
+    @classmethod
+    def _valid_hour(cls, v: int) -> int:
+        if not 0 <= v <= 23:
+            raise ValueError("backup_hour must be between 0 and 23")
+        return v
 
     @field_validator("timezone")
     @classmethod
