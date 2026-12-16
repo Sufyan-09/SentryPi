@@ -695,3 +695,140 @@ class TestDeviceEdit:
             headers={**headers, "Origin": "https://evil.example"},
         )
         assert resp.status_code == 403
+
+
+def _store_alert(ctx, alert_id: str = "al-x", **kwargs) -> Alert:
+    base = dict(alert_id=alert_id, ts=ctx.clock.now(), severity=Severity.HIGH,
+                title="Outbound volume high", source="rules", device_id="dev-1",
+                device_name="hallway-bulb", rule_id="SR-01", dedup_key=f"k-{alert_id}")
+    base.update(kwargs)
+    item = Alert(**base)
+    ctx.alerts.insert(item)
+    return item
+
+
+class TestAlertLifecycle:
+    """POST /alerts/<id>/status, mutes, and the status filter (blueprint 8.3)."""
+
+    def test_resolve_closes_it_and_records_the_owner(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _store_alert(ctx)
+        resp = client.post("/api/v1/alerts/al-x/status",
+                           json={"status": "resolved", "note": "patched it"}, headers=headers)
+        assert resp.status_code == 200, resp.get_json()
+        stored = ctx.alerts.get("al-x")
+        assert (stored.status, stored.status_by, stored.status_note) == ("resolved", "admin", "patched it")
+        open_ids = [a["alert_id"] for a in
+                    client.get("/api/v1/alerts?status=open", headers=headers).get_json()]
+        assert "al-x" not in open_ids
+        history = client.get("/api/v1/alerts/al-x/history", headers=headers).get_json()
+        assert history[0]["action"] == "resolved"
+
+    def test_dismiss_with_a_mute_suppresses_the_next_one(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _store_alert(ctx)
+        resp = client.post("/api/v1/alerts/al-x/status",
+                           json={"status": "dismissed", "mute_hours": 24}, headers=headers)
+        assert resp.status_code == 200, resp.get_json()
+        mute = resp.get_json()["mute"]
+        assert mute["expires_ts"] == pytest.approx(ctx.clock.now() + 24 * 3600)
+
+        from sentrypi.core.models import Detection
+
+        # The next alert of the same kind on the same device arrives already closed.
+        repeat = Alert(alert_id="al-z", ts=ctx.clock.now(), severity=Severity.HIGH,
+                       title="Outbound volume high", source="rules", device_id="dev-1",
+                       rule_id="SR-01", dedup_key="k-z")
+        ctx.pipeline.submit(Detection(alert=repeat, dedup_key="k-z"), now=ctx.clock.now())
+        assert ctx.alerts.get("al-z").status == "suppressed"
+
+        mutes = client.get("/api/v1/alerts/mutes", headers=headers).get_json()
+        assert [m["mute_id"] for m in mutes] == [mute["mute_id"]]
+        lifted = client.delete(f"/api/v1/alerts/mutes/{mute['mute_id']}", headers=headers)
+        assert lifted.status_code == 200
+        assert client.get("/api/v1/alerts/mutes", headers=headers).get_json() == []
+        assert client.delete(f"/api/v1/alerts/mutes/{mute['mute_id']}", headers=headers).status_code == 404
+
+    def test_reopen(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _store_alert(ctx)
+        client.post("/api/v1/alerts/al-x/status", json={"status": "dismissed"}, headers=headers)
+        resp = client.post("/api/v1/alerts/al-x/status", json={"status": "new"}, headers=headers)
+        assert resp.status_code == 200
+        assert ctx.alerts.get("al-x").status == "new"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {},
+            {"status": "suppressed"},
+            {"status": "deleted"},
+            {"status": "resolved", "mute_hours": 5},
+            {"status": "dismissed", "mute_hours": -1},
+            {"status": "dismissed", "mute_hours": 721},
+            {"status": "dismissed", "mute_hours": "24"},
+            {"status": "dismissed", "mute_hours": True},
+            {"status": "resolved", "note": "x" * 201},
+            {"status": "resolved", "extra": 1},
+        ],
+    )
+    def test_bad_input_is_refused(self, api, body):
+        client, ctx = api
+        headers = full_access(client)
+        _store_alert(ctx)
+        resp = client.post("/api/v1/alerts/al-x/status", json=body, headers=headers)
+        assert resp.status_code == 400, resp.get_json()
+        assert ctx.alerts.get("al-x").status == "new"
+        assert ctx.alert_mutes.active(ctx.clock.now()) == []
+
+    def test_an_alert_without_a_rule_cannot_be_muted(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _store_alert(ctx, rule_id=None)
+        resp = client.post("/api/v1/alerts/al-x/status",
+                           json={"status": "dismissed", "mute_hours": 1}, headers=headers)
+        assert resp.status_code == 400
+
+    def test_unknown_alert_is_404(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        resp = client.post("/api/v1/alerts/nope/status", json={"status": "resolved"}, headers=headers)
+        assert resp.status_code == 404
+
+    def test_a_bad_status_filter_is_refused(self, api):
+        client, _ctx = api
+        headers = full_access(client)
+        assert client.get("/api/v1/alerts?status=bogus", headers=headers).status_code == 400
+
+    def test_home_mode_still_knows_whether_it_can_mute(self, api):
+        client, ctx = api
+        headers = full_access(client)
+        _store_alert(ctx)
+        item = next(a for a in client.get("/api/v1/alerts", headers=headers).get_json()
+                    if a["alert_id"] == "al-x")
+        assert "rule_id" not in item and item["can_mute"] is True
+
+
+class TestNetworkMap:
+    def test_the_map_groups_simulated_destinations_by_country(self, api):
+        from sentrypi.hal.interfaces import PacketMeta
+
+        client, ctx = api
+        headers = full_access(client)
+        ctx.destinations.observe(
+            PacketMeta(ts=ctx.clock.now(), src_mac="aa", dst_mac="bb", src_ip="192.168.1.2",
+                       dst_ip="8.8.8.8", length=500, is_outbound=True),
+            None,
+        )
+        data = client.get("/api/v1/map", headers=headers).get_json()
+        assert data["source"] == "simulated"
+        assert data["total_bytes"] == 500
+        assert len(data["countries"]) == 1 and data["countries"][0]["bytes"] == 500
+        assert "top_destinations" not in data  # Home mode: no addresses
+
+        client.post("/api/v1/settings/mode", json={"mode": "pro"}, headers=headers)
+        pro = client.get("/api/v1/map", headers=headers).get_json()
+        assert pro["top_destinations"][0]["ip"] == "8.8.8.8"

@@ -16,6 +16,7 @@ const state = {
   lastActivity: Date.now(),
   mode: 'layman',
   alerts: [],
+  alertFilter: 'open', // open | all
   devices: [],
   limits: {},
   lastEventId: 0,
@@ -214,7 +215,8 @@ function connectStream() {
   stream.addEventListener('alert.new', (event) => {
     const alert = JSON.parse(event.data);
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
-    if (!exists) {
+    const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
+    if (!exists && !hidden) {
       state.alerts.unshift(alert);
       state.alerts = state.alerts.slice(0, 200);
       renderFeed(state.alerts);
@@ -224,6 +226,7 @@ function connectStream() {
     }
   });
   stream.addEventListener('alert.translated', () => refreshAlerts());
+  stream.addEventListener('alert.updated', () => refreshAlerts());
   stream.addEventListener('device.updated', () => refreshDevices());
   stream.addEventListener('system.status', (event) => renderVitals(JSON.parse(event.data)));
   stream.addEventListener('error', () => {
@@ -277,7 +280,7 @@ function renderFeed(alerts) {
 
 function alertItem(alert) {
   const meta = SEVERITY[alert.severity] || SEVERITY.info;
-  const item = el('li', { class: `sev-${alert.severity}` });
+  const item = el('li', { class: `sev-${alert.severity}`, 'data-alert-id': alert.alert_id });
   item.append(
     el('div', { class: 'title' },
       el('strong', {}, alert.title),
@@ -303,25 +306,147 @@ function alertItem(alert) {
   if (alert.device_name) bits.push(alert.device_name);
   if (state.mode === 'pro' && alert.rule_id) bits.push(alert.rule_id);
   if (state.mode === 'pro' && alert.mitre && alert.mitre.length) bits.push(alert.mitre.join(', '));
-  if (alert.acknowledged) bits.push('acknowledged');
+  const status = alertStatus(alert);
+  if (status !== 'new') bits.push(STATUS_LABEL[status] || status);
   item.append(el('div', { class: 'meta' }, bits.map((b) => el('span', {}, b))));
+  if (status !== 'new' && alert.status_note && status !== 'suppressed') {
+    item.append(el('p', { class: 'muted small' }, `Note: ${alert.status_note}`));
+  }
 
   if (state.mode === 'pro' && alert.translation && alert.translation.includes('Technical detail:')) {
     item.append(el('p', { class: 'technical' },
       alert.translation.split('Technical detail:')[1].trim()));
   }
-  if (!alert.acknowledged) {
-    item.append(el('div', { class: 'row end' },
-      el('button', {
+  const buttons = [];
+  if (status === 'new') {
+    buttons.push(el('button', {
+      class: 'ghost small',
+      onclick: async () => {
+        await api(`/api/v1/alerts/${alert.alert_id}/acknowledge`, { method: 'POST', body: '{}' });
+        alert.acknowledged = true;
+        alert.status = 'acknowledged';
+        renderFeed(state.alerts);
+      },
+    }, 'Acknowledge'));
+  }
+  if (OPEN_STATUSES.includes(status)) {
+    buttons.push(el('button', {
+      class: 'ghost small',
+      onclick: () => setAlertStatus(alert, { status: 'resolved' }, 'Marked as resolved'),
+    }, 'Resolve'));
+    buttons.push(el('button', { class: 'ghost small', onclick: () => dismissAlert(alert) }, 'Dismiss…'));
+  } else {
+    buttons.push(el('button', {
+      class: 'ghost small',
+      onclick: () => setAlertStatus(alert, { status: 'new' }, 'Reopened'),
+    }, 'Reopen'));
+  }
+  item.append(el('div', { class: 'row end' }, buttons));
+  return item;
+}
+
+/* ── alert lifecycle: acknowledge, resolve, dismiss (and mute), reopen ── */
+
+const OPEN_STATUSES = ['new', 'acknowledged'];
+const STATUS_LABEL = {
+  acknowledged: 'acknowledged',
+  resolved: 'resolved',
+  dismissed: 'dismissed',
+  suppressed: 'muted',
+};
+
+function alertStatus(alert) {
+  return alert.status || (alert.acknowledged ? 'acknowledged' : 'new');
+}
+
+function alertsUrl() {
+  return `/api/v1/alerts?limit=100&status=${state.alertFilter}`;
+}
+
+async function setAlertStatus(alert, body, message) {
+  try {
+    await api(`/api/v1/alerts/${alert.alert_id}/status`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    toast(message, 'ok');
+    await Promise.all([refreshAlerts(), refreshMutes()]);
+    return true;
+  } catch (error) {
+    toast(error.message, 'error');
+    return false;
+  }
+}
+
+function dismissAlert(alert) {
+  const mute = el('select', { name: 'mute', 'aria-label': 'Mute similar alerts' },
+    el('option', { value: '0' }, 'Just this alert'),
+    el('option', { value: '1' }, 'Also mute this kind for 1 hour'),
+    el('option', { value: '24' }, 'Also mute this kind for 24 hours'),
+    el('option', { value: '168' }, 'Also mute this kind for 7 days'));
+  const note = el('input', { name: 'note', maxlength: '200', placeholder: 'e.g. that was me testing' });
+
+  $('#modal-title').textContent = 'Dismiss this alert';
+  $('#modal-body').innerHTML = '';
+  $('#modal-body').append(
+    el('p', {}, alert.title),
+    el('p', { class: 'muted small' },
+      'Dismissing closes the alert but keeps it on record. A mute applies to the same kind of '
+      + 'alert from the same device; those are still recorded, arrive closed, and send no notification.'),
+    alert.can_mute === false ? null : el('label', {}, 'Similar alerts', mute),
+    el('label', {}, 'Note (optional)', note),
+  );
+  const confirmButton = $('#modal-confirm');
+  confirmButton.textContent = 'Dismiss';
+  // Dismissing changes nothing on the network, so it is not styled as destructive.
+  confirmButton.className = 'primary';
+  confirmButton.disabled = false;
+  const close = () => { $('#modal').hidden = true; confirmButton.className = 'danger'; };
+  $('#modal-cancel').onclick = close;
+  confirmButton.onclick = async () => {
+    confirmButton.disabled = true;
+    const hours = Number(mute.value) || 0;
+    const ok = await setAlertStatus(alert, {
+      status: 'dismissed',
+      note: note.value.trim() || null,
+      mute_hours: hours,
+    }, hours ? 'Dismissed, and similar alerts are muted' : 'Dismissed');
+    confirmButton.disabled = false;
+    if (ok) close();
+  };
+  $('#modal').hidden = false;
+}
+
+async function refreshMutes() {
+  const list = $('#mutes-list');
+  if (!list) return;
+  const mutes = await api('/api/v1/alerts/mutes');
+  list.innerHTML = '';
+  if (!mutes.length) {
+    list.append(el('li', { class: 'empty' }, 'Nothing is muted.'));
+    return;
+  }
+  for (const mute of mutes) {
+    const what = [mute.title || 'Alert', mute.device_name].filter(Boolean).join(' on ');
+    list.append(el('li', {},
+      el('div', { class: 'title' }, el('strong', {}, what)),
+      el('div', { class: 'meta' },
+        el('span', {}, `until ${new Date(mute.expires_ts * 1000).toLocaleString()}`),
+        el('span', {}, `by ${mute.created_by}`),
+        mute.reason ? el('span', {}, mute.reason) : null),
+      el('div', { class: 'row end' }, el('button', {
         class: 'ghost small',
         onclick: async () => {
-          await api(`/api/v1/alerts/${alert.alert_id}/acknowledge`, { method: 'POST', body: '{}' });
-          alert.acknowledged = true;
-          renderFeed(state.alerts);
+          try {
+            await api(`/api/v1/alerts/mutes/${mute.mute_id}`, { method: 'DELETE' });
+            toast('Mute lifted', 'ok');
+            await refreshMutes();
+          } catch (error) {
+            toast(error.message, 'error');
+          }
         },
-      }, 'Acknowledge')));
+      }, 'Unmute'))));
   }
-  return item;
 }
 
 function sparkline(series) {
@@ -710,7 +835,7 @@ async function refreshSystem() {
     privacy.append(
       el('dt', {}, 'Private addresses sent out'), el('dd', {}, 'never'),
       el('dt', {}, 'Blocked lookups'), el('dd', {}, String(p.private_addresses_blocked ?? 0)),
-      el('dt', {}, 'GeoLite2 database'), el('dd', {}, p.geolite2_loaded ? 'loaded' : 'not installed (using the online fallback for public addresses only)'),
+      el('dt', {}, 'GeoLite2 database'), el('dd', {}, p.geolite2_loaded ? 'loaded' : 'not installed (locations show as unknown; nothing is looked up online)'),
       el('dt', {}, 'LLM'), el('dd', {}, (diagnostics.llm && diagnostics.llm.enabled) ? 'enabled' : 'disabled — templates in use'),
     );
 
@@ -730,8 +855,16 @@ async function refreshSystem() {
 
 /* ── refresh ────────────────────────────────────────────────────── */
 
+// Several things refresh the feed (the stream, timers, a status change). Responses can
+// arrive out of order, so only the newest request may render: an older one would put
+// back an alert that was just resolved.
+let alertsGeneration = 0;
+
 async function refreshAlerts() {
-  state.alerts = await api('/api/v1/alerts?limit=100');
+  const generation = ++alertsGeneration;
+  const alerts = await api(alertsUrl());
+  if (generation !== alertsGeneration) return;
+  state.alerts = alerts;
   renderFeed(state.alerts);
 }
 
@@ -743,26 +876,28 @@ async function refreshDevices() {
 
 async function refreshAll() {
   try {
+    const generation = ++alertsGeneration;
     const [status, alerts, devices, counts, onboarding] = await Promise.all([
       api('/api/v1/status'),
-      api('/api/v1/alerts?limit=100'),
+      api(alertsUrl()),
       api('/api/v1/devices'),
       api('/api/v1/alerts/summary'),
       api('/api/v1/onboarding/state'),
     ]);
-    state.alerts = alerts;
+    if (generation === alertsGeneration) state.alerts = alerts;
     state.devices = devices;
     state.counts = counts;
     state.status = status;
 
     $('#env-pill').textContent = status.env;
     $('#hal-pill').textContent = status.hal;
-    renderFeed(alerts);
+    renderFeed(state.alerts);
     renderDevices();
     renderCounts();
     renderQueue();
     renderVitals({ health: status.health && status.health.reading });
-    renderMap(status);
+    refreshMap().catch(() => {});
+    refreshMutes().catch(() => {});
 
     if (!onboarding.consent) {
       const banner = $('#consent-banner');
@@ -796,40 +931,66 @@ async function refreshAll() {
   }
 }
 
-function renderMap(status) {
+/* Network map (blueprint 12.1): countries this network sent data to, placed on an
+   equirectangular world outline (/world.svg covers 90N to 60S). Countries come from
+   the appliance's local GeoIP data only; nothing is looked up online. */
+const MAP_SOUTH = -60;
+
+async function refreshMap() {
+  const data = await api('/api/v1/map');
   const map = $('#map');
+  const note = $('#map-note');
+  const list = $('#map-list');
   map.innerHTML = '';
-  const rng = (seed) => {
-    let x = Math.sin(seed) * 10000;
-    return x - Math.floor(x);
-  };
-  const entries = Object.entries((status.geoip && status.geoip.by_country) || {});
-  const fallback = state.devices.slice(0, 8).map((d, i) => [
-    d.display_name, (d.traffic && d.traffic.series)
-      ? d.traffic.series.reduce((sum, p) => sum + Number(p.bytes_out), 0) : 1000 + i * 500,
-  ]);
-  const items = entries.length ? entries : fallback;
-  if (!items.length) {
-    map.append(el('div', { class: 'legend' }, 'No outbound traffic recorded yet.'));
-    return;
-  }
-  const max = Math.max(...items.map(([, v]) => Number(v) || 1), 1);
-  items.slice(0, 14).forEach(([label, value], index) => {
-    const size = 22 + Math.sqrt((Number(value) || 1) / max) * 46;
-    const marker = el('div', {
+  list.innerHTML = '';
+  map.append(el('img', { src: '/world.svg', alt: '', class: 'world' }));
+
+  const countries = data.countries || [];
+  const max = Math.max(...countries.map((c) => Number(c.bytes) || 0), 1);
+  for (const country of countries.slice(0, 40)) {
+    const lat = Math.max(Number(country.lat), MAP_SOUTH);
+    const size = 10 + Math.sqrt((Number(country.bytes) || 0) / max) * 30;
+    const devices = `${country.device_count} device${country.device_count === 1 ? '' : 's'}`;
+    map.append(el('div', {
       class: 'marker',
-      title: `${label} — ${bytes(value)}`,
+      title: `${country.name}: ${bytes(country.bytes)} from ${devices}`,
       style: {
-        left: `${(8 + rng(index + 1) * 84).toFixed(1)}%`,
-        top: `${(12 + rng(index + 7) * 72).toFixed(1)}%`,
-        width: `${size}px`,
-        height: `${size}px`,
+        left: `${(((Number(country.lon) + 180) / 360) * 100).toFixed(2)}%`,
+        top: `${(((90 - lat) / (90 - MAP_SOUTH)) * 100).toFixed(2)}%`,
+        width: `${size.toFixed(0)}px`,
+        height: `${size.toFixed(0)}px`,
       },
-    }, size > 34 ? label.slice(0, 3) : '');
-    map.append(marker);
-  });
-  map.append(el('div', { class: 'legend' },
-    'Marker size follows outbound volume. Coordinates are illustrative; no address leaves this network.'));
+    }, size > 26 ? country.code : ''));
+  }
+
+  const total = Number(data.total_bytes) || 0;
+  for (const country of countries.slice(0, 6)) {
+    const share = total ? Math.round((Number(country.bytes) / total) * 100) : 0;
+    list.append(el('li', {}, `${country.name}: ${bytes(country.bytes)} (${share}%)`));
+  }
+  const unknown = data.unknown || {};
+  const notes = [];
+  if (!total) notes.push('No traffic to the internet recorded yet.');
+  if (data.source === 'simulated') notes.push('Simulated locations: this appliance runs on mock hardware.');
+  if (data.source === 'none' && total) {
+    notes.push('Locations need the free GeoLite2 country database on the appliance (see the docs).');
+  }
+  if (Number(unknown.bytes) > 0 && total) {
+    notes.push(`${bytes(unknown.bytes)} went to ${unknown.destinations} address${unknown.destinations === 1 ? '' : 'es'} with no known location.`);
+  }
+  note.textContent = notes.join(' ');
+
+  if (state.mode === 'pro' && (data.top_destinations || []).length) {
+    const rows = data.top_destinations.slice(0, 8).map((d) => el('tr', {},
+      el('td', {}, el('code', {}, d.ip)),
+      el('td', {}, d.country || '—'),
+      el('td', {}, bytes(d.bytes)),
+      el('td', {}, (d.devices || []).join(', '))));
+    list.append(el('li', { class: 'map-table' }, el('table', { class: 'table compact' },
+      el('thead', {}, el('tr', {}, el('th', {}, 'Address'), el('th', {}, 'Country'),
+        el('th', {}, 'Data'), el('th', {}, 'Devices'))),
+      el('tbody', {}, rows))));
+  }
 }
 
 /* ── wiring ─────────────────────────────────────────────────────── */
@@ -857,7 +1018,9 @@ function applyMode(mode) {
 
 function setMode(mode) {
   applyMode(mode);
-  api('/api/v1/settings/mode', { method: 'POST', body: JSON.stringify({ mode }) }).catch(() => {});
+  api('/api/v1/settings/mode', { method: 'POST', body: JSON.stringify({ mode }) })
+    .then(() => refreshMap())
+    .catch(() => {});
 }
 
 function wire() {
@@ -871,6 +1034,10 @@ function wire() {
   });
   $('#recovery-btn').addEventListener('click', useRecoveryKey);
   $('#signout').addEventListener('click', () => signOut({ revoke: true }));
+  $('#alert-filter').addEventListener('change', (event) => {
+    state.alertFilter = event.target.value;
+    refreshAlerts().catch((error) => toast(error.message, 'error'));
+  });
   $$('.mode-toggle button').forEach((button) => {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   });
@@ -889,6 +1056,7 @@ function wire() {
   });
   setInterval(() => { if (state.authenticated) refreshDevices().catch(() => {}); }, 20000);
   setInterval(() => { if (state.authenticated) refreshAlerts().catch(() => {}); }, 45000);
+  setInterval(() => { if (state.authenticated) refreshMap().catch(() => {}); }, 60000);
   setInterval(refreshToken, 60000);
   const markActivity = () => { state.lastActivity = Date.now(); };
   document.addEventListener('pointerdown', markActivity, { passive: true });

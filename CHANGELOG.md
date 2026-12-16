@@ -12,6 +12,22 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **Alert lifecycle.** Alerts can be acknowledged, resolved, dismissed and reopened from the
+  dashboard (`POST /api/v1/alerts/<id>/status`), with an optional note. Every change is
+  recorded in `alert_history` (`GET /api/v1/alerts/<id>/history`). The feed shows open
+  alerts by default, with a switch to show all. Migration `003_alert_status.sql`.
+- **Alert mutes.** Dismissing an alert can mute the same rule on the same device for 1 hour,
+  24 hours or 7 days (at most 30 days). Muted alerts are still stored, arrive as
+  `suppressed`, and send no notification. Active mutes are listed in the System tab and can
+  be lifted early (`GET /api/v1/alerts/mutes`, `DELETE /api/v1/alerts/mutes/<id>`).
+- **Real network map.** The map used to plot device names at random positions because
+  nothing produced country data. Internet traffic is now counted per public destination
+  (last 24 h, capped at 5,000 destinations), grouped by country from the local GeoLite2
+  database, and drawn on a world outline (Natural Earth, public domain). Home mode shows
+  countries only; Pro mode adds the busiest addresses. Destinations are never looked up
+  online. On the mock HAL, simulated destinations get simulated countries, labelled so.
+  `GET /api/v1/map`. `maxminddb` is added to the `capture` extra: GeoLite2 support existed
+  but its reader was never installed.
 - **Blocklists refresh on their own.** The Tor, FireHOL level 1 and Hagezi lists are
   downloaded at startup when none are cached and then daily, on a background thread so the
   tick never waits on the network. A failed download keeps the previous list and is retried
@@ -55,6 +71,10 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that misreport the state of the project. They remain in git history.
 
 ### Security
+- **GeoIP no longer goes online.** Without a GeoLite2 file, `GET /api/v1/geoip/<ip>`
+  sent public addresses to ip-api.com over plain HTTP, revealing which hosts the household
+  talks to. All location lookups are now local only; without GeoLite2 they return
+  "unknown". The resolver's `session` and `enabled` arguments are removed.
 - **Nmap adapter:** the "LAN only" check used Python's `is_private`, which also accepts
   255.255.255.255, 240.0.0.0/4, 0.0.0.0/8, documentation ranges and the NAT64 local-use
   prefix 64:ff9b:1::/48 (which a NAT64 gateway translates to internet hosts). Targets now

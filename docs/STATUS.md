@@ -12,7 +12,7 @@ Last checked: **2026-12-16**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **662 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. Two
+* **704 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. Two
   more, marked `snort`, run the real Snort 3 binary and are deselected by default
   [`pytest -m snort`, after `deploy/snort/build-snort3.sh`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].

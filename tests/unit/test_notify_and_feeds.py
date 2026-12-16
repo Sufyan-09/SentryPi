@@ -268,7 +268,7 @@ class TestFeeds:
 
 class TestGeoIp:
     def test_t_ge_01_private_addresses_never_leave_the_lan(self, mock_http):
-        resolver = GeoIpResolver(session=mock_http)
+        resolver = GeoIpResolver()
         for ip in ("192.168.50.21", "10.0.0.5", "172.16.5.5", "127.0.0.1", "169.254.1.1", "224.0.0.1"):
             result = resolver.lookup(ip)
             assert result["scope"] == "private"
@@ -276,24 +276,26 @@ class TestGeoIp:
         assert mock_http.requests == [], "T-GE-01: no external lookup for a private address"
         assert resolver.privacy_report()["private_addresses_blocked"] == 6
 
-    def test_a_public_address_uses_the_online_fallback(self, mock_http):
-        mock_http.queue("ip-api.com", FakeResponse(200, {"status": "success",
-                                                         "countryCode": "NL", "city": "Amsterdam",
-                                                         "lat": 52.37, "lon": 4.89}))
-        resolver = GeoIpResolver(session=mock_http)
-        result = resolver.lookup("8.8.8.8")
-        assert result["country"] == "NL"
-        assert result["source"] == "ip-api"
-        assert resolver.external_lookups == 1
+    def test_a_public_address_is_never_looked_up_online(self, mock_http, monkeypatch):
+        """No GeoLite2 file means "unknown", not a query to an outside service."""
+        import requests
 
-    def test_a_public_lookup_is_cached(self, mock_http):
+        def refuse(*_a, **_k):
+            raise AssertionError("GeoIP must not make network requests")
+
+        monkeypatch.setattr(requests.Session, "get", refuse)
+        monkeypatch.setattr(requests, "get", refuse)
+        resolver = GeoIpResolver()
+        result = resolver.lookup("8.8.8.8")
+        assert (result["scope"], result["country"], result["source"]) == ("public", None, "none")
+        assert resolver.privacy_report()["external_lookups"] == 0
+
+    def test_a_public_lookup_is_cached(self):
         from sentrypi.storage.cache import MemoryCache
 
-        mock_http.queue("ip-api.com", FakeResponse(200, {"status": "success", "countryCode": "DE"}))
-        resolver = GeoIpResolver(session=mock_http, cache=MemoryCache())
-        resolver.lookup("1.1.1.1")
-        resolver.lookup("1.1.1.1")
-        assert resolver.external_lookups == 1
+        cache = MemoryCache()
+        GeoIpResolver(cache=cache).lookup("1.1.1.1")
+        assert cache.get("geoip:1.1.1.1")["ip"] == "1.1.1.1"
 
     def test_t_ge_03_a_local_database_is_preferred_when_present(self, tmp_path):
         resolver = GeoIpResolver(mmdb_path=tmp_path / "absent.mmdb")
@@ -301,10 +303,11 @@ class TestGeoIp:
         assert resolver.privacy_report()["geolite2_loaded"] is False
 
     def test_a_malformed_address_is_treated_as_non_public(self, mock_http):
-        resolver = GeoIpResolver(session=mock_http)
+        resolver = GeoIpResolver()
         assert resolver.lookup("not-an-ip")["scope"] == "private"
         assert mock_http.requests == []
 
     def test_privacy_report_states_the_policy(self, mock_http):
-        report = GeoIpResolver(session=mock_http).privacy_report()
+        report = GeoIpResolver().privacy_report()
         assert "never sent externally" in report["policy"]
+        assert report["external_lookups"] == 0
