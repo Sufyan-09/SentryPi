@@ -25,7 +25,6 @@ const soc = {
   ruleFilter: null, // { source, rule_id, label }
   loaded: false,
   generation: 0,
-  overviewTimer: null,
 };
 
 const SOC_LIMIT = 300;
@@ -115,18 +114,27 @@ function socMatches(alert) {
 
 /* ── loading ───────────────────────────────────────────────────── */
 
-async function socRefreshAlerts() {
+async function socRefreshAlerts({ highlightNew = false } = {}) {
   const generation = ++soc.generation;
   const alerts = await api(`/api/v1/soc/alerts?${socQuery()}`);
   if (generation !== soc.generation) return; // a newer filter change won
+  const before = new Set(soc.alerts.map((a) => a.alert_id));
+  const fresh = highlightNew ? new Set(alerts.filter((a) => !before.has(a.alert_id)).map((a) => a.alert_id)) : new Set();
   soc.alerts = alerts;
   soc.queued = [];
   if (soc.selected) {
     soc.selected = alerts.find((a) => a.alert_id === soc.selected.alert_id) || soc.selected;
   }
-  renderSocRows();
+  renderSocRows(fresh);
   renderSocQueued();
 }
+
+/* Live alerts trigger a reload rather than inserting the event's copy: an alert.new event
+ * can arrive after the alert was resolved, and its stale "new" status would put a closed
+ * alert back in the list. Bursts are coalesced into one reload. */
+const socReloadSoon = throttle(() => {
+  if (socPanelActive()) socRefreshAlerts({ highlightNew: true }).catch(() => {});
+}, 3000);
 
 async function socRefreshOverview() {
   soc.overview = await api(`/api/v1/soc/overview?window=${soc.window}`);
@@ -159,16 +167,12 @@ async function socLoad() {
   }
 }
 
-/* Counters change with every alert; one refresh per burst is enough. */
-function socScheduleOverview(delay = 1500) {
-  if (soc.overviewTimer) return;
-  soc.overviewTimer = setTimeout(() => {
-    soc.overviewTimer = null;
-    if (!socPanelActive()) return;
-    socRefreshOverview().catch(() => {});
-    socRefreshRules().catch(() => {}); // hit counts
-  }, delay);
-}
+/* Counters change with every alert; a refresh every 10 s at most is enough. */
+const socScheduleOverview = throttle(() => {
+  if (!socPanelActive()) return;
+  socRefreshOverview().catch(() => {});
+  socRefreshRules().catch(() => {}); // hit counts
+}, 10000);
 
 /* ── rendering: header numbers ─────────────────────────────────── */
 
@@ -434,9 +438,7 @@ function socOnAlert(event) {
   if (type === 'new') {
     if (!socMatches(alert) || soc.alerts.some((a) => a.alert_id === alert.alert_id)) return;
     if (soc.paused) { soc.queued.unshift(alert); renderSocQueued(); return; }
-    soc.alerts.unshift(alert);
-    soc.alerts = soc.alerts.slice(0, SOC_LIMIT);
-    renderSocRows(new Set([alert.alert_id]));
+    socReloadSoon();
     return;
   }
   // updated: replace in place, or drop when it no longer matches (e.g. resolved under "Open")
@@ -464,11 +466,7 @@ function socTogglePause() {
   } else {
     pill.textContent = 'live';
     pill.className = 'pill ok';
-    const fresh = new Set(soc.queued.map((a) => a.alert_id));
-    soc.alerts = [...soc.queued, ...soc.alerts].slice(0, SOC_LIMIT);
-    soc.queued = [];
-    renderSocQueued();
-    renderSocRows(fresh);
+    socRefreshAlerts({ highlightNew: true }).catch((e) => toast(e.message, 'error'));
   }
 }
 

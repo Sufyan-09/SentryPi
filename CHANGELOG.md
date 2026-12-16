@@ -89,6 +89,14 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   alerts showed no rule ID or evidence until the page was reloaded. The stream now
   reconnects on a mode change. A burst of serious alerts now shows one counting toast
   instead of one toast each.
+- Reloading the feed for every live alert (see below) sent one request per alert, so a
+  scan of a few dozen alerts hit the API rate limit and showed "Too many requests". Feed
+  and SOC reloads are now limited to one every 3 seconds, the SOC counters to one every
+  10 seconds.
+- The dashboard inserted the copy of an alert carried by a live `alert.new` event. When the
+  event arrived after the owner had resolved that alert, its stale "new" status put the
+  closed alert back in the open list (seen as an intermittent browser-test failure). The
+  feed now reloads from the server on a new alert.
 - Threat-intel lookups refused private addresses with a deny-list that let CGNAT
   (`100.64.0.0/10`), reserved and IPv4-mapped LAN addresses through. Only globally routable
   unicast addresses are sent now.

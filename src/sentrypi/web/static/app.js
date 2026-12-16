@@ -108,6 +108,23 @@ function alertToast(alert) {
   alertToastNode = toast(alert.title);
 }
 
+/* Run `fn` at most once per `ms`, always once more after the last call (trailing).
+ * Live events can arrive many per second during a scan; reloading for each one ran
+ * into the API's per-client rate limit (30 requests a minute) and showed 429 errors. */
+function throttle(fn, ms) {
+  let last = 0;
+  let timer = null;
+  return () => {
+    if (timer) return;
+    const wait = Math.max(0, last + ms - Date.now());
+    timer = setTimeout(() => {
+      timer = null;
+      last = Date.now();
+      fn();
+    }, wait);
+  };
+}
+
 /* ── API ────────────────────────────────────────────────────────── */
 
 // The session lives in the HttpOnly `sentrypi_session` cookie set at login, so script
@@ -233,19 +250,17 @@ function connectStream() {
     announce('alert', { type: 'new', alert });
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
     const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
-    if (!exists && !hidden) {
-      state.alerts.unshift(alert);
-      state.alerts = state.alerts.slice(0, 200);
-      renderFeed(state.alerts);
-      if (alert.severity === 'high' || alert.severity === 'critical') {
-        alertToast(alert);
-      }
-    }
+    if (exists || hidden) return;
+    if (alert.severity === 'high' || alert.severity === 'critical') alertToast(alert);
+    // Ask the server rather than inserting the event's copy: the event can arrive after
+    // the owner has already resolved that alert, and its stale "new" status would put a
+    // closed alert back in the open list.
+    refreshAlertsSoon();
   });
-  stream.addEventListener('alert.translated', () => refreshAlerts());
+  stream.addEventListener('alert.translated', () => refreshAlertsSoon());
   stream.addEventListener('alert.updated', (event) => {
     announce('alert', { type: 'updated', alert: JSON.parse(event.data) });
-    refreshAlerts();
+    refreshAlertsSoon();
   });
   stream.addEventListener('device.updated', () => refreshDevices());
   stream.addEventListener('system.status', (event) => renderVitals(JSON.parse(event.data)));
@@ -1114,6 +1129,8 @@ async function refreshAlerts() {
   state.alerts = alerts;
   renderFeed(state.alerts);
 }
+
+const refreshAlertsSoon = throttle(() => refreshAlerts().catch(() => {}), 3000);
 
 async function refreshDevices() {
   state.devices = await api('/api/v1/devices');
