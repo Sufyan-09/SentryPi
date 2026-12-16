@@ -102,10 +102,14 @@ def main() -> int:
             # 401 is the expected "not signed in" answer, so only it is tolerated.
             expected_401 = {f"{base}/api/v1/auth/session"}
             seen_401: set[str] = set()
+            # A port scan of a scan-sensitive device is refused with 409 on purpose.
+            unexpected_409: list[str] = []
 
             def on_response(r) -> None:
                 if r.status == 401:
                     seen_401.add(r.url)
+                if r.status == 409 and not r.url.endswith("/portscan"):
+                    unexpected_409.append(r.url)
                 if r.status >= 500:
                     problems.append(f"HTTP {r.status}: {r.url}")
 
@@ -113,6 +117,8 @@ def main() -> int:
                 if m.type != "error":
                     return
                 if "status of 401" in m.text and seen_401 <= expected_401:
+                    return
+                if "status of 409" in m.text and not unexpected_409:
                     return
                 problems.append(f"console: {m.text}")
 
@@ -217,6 +223,11 @@ def main() -> int:
             card.click()
             expect(page.locator("#device-drawer")).to_be_visible(timeout=10_000)
 
+            print("==> a port scan of a scan-sensitive device is refused, with the reason")
+            page.click("#drawer-body button:has-text('Check open ports')")
+            expect(page.locator("#scan-status")).to_contain_text("will not be scanned", timeout=10_000)
+            expect(page.locator("#modal")).to_be_hidden()
+
             print("==> the owner renames the device and marks it fragile")
             page.fill("#drawer-body input[name=name]", "E2E renamed")
             page.check("#drawer-body input[name=fragile]")
@@ -261,6 +272,31 @@ def main() -> int:
                 "() => document.querySelector('#diagnostics').textContent.trim().startsWith('{')",
                 timeout=10_000,
             )
+
+            print("==> a backup is taken, checked and restored")
+            with page.expect_response(lambda r: r.url.endswith("/api/v1/backups") and r.request.method == "POST") as made:
+                page.click("#backup-now")
+            if made.value.status != 201:
+                problems.append(f"backup returned HTTP {made.value.status} {made.value.text()}")
+            backups = page.locator("#backups-list li[data-backup-id]")
+            expect(backups).to_have_count(1, timeout=10_000)
+            expect(page.locator("#backup-note")).to_contain_text("not encrypted")
+            with page.expect_response(lambda r: r.url.endswith("/verify")) as checked:
+                backups.first.locator("button", has_text="Check").click()
+            if not checked.value.json().get("ok"):
+                problems.append(f"backup check failed: {checked.value.text()}")
+            backups.first.locator("button", has_text="Restore").click()
+            expect(page.locator("#modal")).to_be_visible(timeout=10_000)
+            page.fill("#modal-body input[name=password]", NEW)
+            with page.expect_response(lambda r: r.url.endswith("/restore")) as restored:
+                page.click("#modal-confirm")
+            if restored.value.status != 200:
+                problems.append(f"restore returned HTTP {restored.value.status} {restored.value.text()}")
+            expect(page.locator("#modal")).to_be_hidden(timeout=10_000)
+            # The restore took a safety backup of the state it replaced.
+            page.click(".tab[data-tab=overview]")
+            page.click(".tab[data-tab=system]")
+            expect(backups).to_have_count(2, timeout=10_000)
 
             print("==> traffic map markers are positioned (no CSP-blocked inline style)")
             page.click(".tab[data-tab=overview]") if page.locator(".tab[data-tab=overview]").count() else None

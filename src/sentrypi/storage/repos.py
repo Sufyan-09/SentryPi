@@ -408,6 +408,13 @@ class AlertRepo:
         )
         return [self._row(r) for r in rows]
 
+    def merge_evidence(self, alert_id: str, extra: dict[str, Any]) -> None:
+        """Add or replace top-level evidence keys in one statement (no read-modify-write)."""
+        self.db.execute(
+            "UPDATE alerts SET evidence=json_patch(COALESCE(evidence, '{}'), ?) WHERE alert_id=?",
+            (_j(extra), alert_id),
+        )
+
     def set_translation(self, alert_id: str, text: str, status: str = "done") -> None:
         self.db.execute(
             "UPDATE alerts SET translation=?, translation_status=? WHERE alert_id=?",

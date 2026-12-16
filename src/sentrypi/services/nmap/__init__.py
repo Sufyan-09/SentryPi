@@ -22,6 +22,10 @@ appliance needs:
 
 Results are submitted to the alert pipeline as an informational ``scan`` detection.
 
+:class:`PortScanRuns` is the dashboard's way in: the owner asks for a scan of one
+device, sees what it will do, confirms, and the scan runs on a background thread.
+Each run is written to the audit log.
+
 History: the version added in ``31b3bb8`` requested and then immediately consumed its
 own consent token inside :meth:`scan`, so no operator was ever involved. It refused
 private addresses and accepted only public ones, which is the opposite of what a LAN
@@ -259,12 +263,18 @@ class NmapAdapter:
         )
         return reason if fragile else None
 
+    def refusal_reason(self, target_ip: str, ports: list[int]) -> str | None:
+        """Why a scan of ``target_ip`` on ``ports`` would be refused, or None if allowed."""
+        if not self._validate_target(target_ip):
+            return f"{target_ip} is not a private LAN address"
+        if not self._validate_ports(ports):
+            return f"ports must be 1 to {MAX_PORTS} values between 1 and 65535"
+        return self._refusal(self._device_for(target_ip), target_ip)
+
     def scan_request(self, target_ip: str, ports: list[int] | None = None, purpose: str = "") -> NmapConsentRequest | None:
         """Validate a scan and record a consent request for it, or return None if refused."""
         ports = list(ports) if ports is not None else list(DEFAULT_PORTS)
-        if not self._validate_target(target_ip) or not self._validate_ports(ports):
-            return None
-        refusal = self._refusal(self._device_for(target_ip), target_ip)
+        refusal = self.refusal_reason(target_ip, ports)
         if refusal is not None:
             log.info("nmap scan request refused: %s", refusal)
             return None
@@ -362,3 +372,192 @@ class NmapAdapter:
             except Exception:  # noqa: BLE001 - pipeline failure must not crash the scanner
                 log.exception("pipeline rejected nmap result for %s", result.host)
         return detection
+
+
+# ---------------------------------------------------------------------------
+# On-demand scans from the dashboard
+# ---------------------------------------------------------------------------
+
+
+class PortScanRefused(Exception):
+    """A port scan was refused; the message says why, in words for the owner."""
+
+
+def hal_scanner(scanner: Any) -> Scanner:
+    """Adapt a HAL ``NetworkScanner`` to the ``(ip, ports) -> dict`` shape used here.
+
+    The HAL reports open services under ``services``; the adapter expects ``ports``.
+    Only the ports that were asked about are kept (the mock HAL answers with a fixed
+    list whatever was asked).
+    """
+
+    def scan(ip: str, ports: list[int]) -> dict[str, Any]:
+        result = scanner.syn_scan(ip, list(ports))
+        wanted = set(ports)
+        found = [
+            dict(service) for service in result.get("services", []) or []
+            if int(service.get("port", 0) or 0) in wanted
+        ]
+        return {"state": result.get("state", "unknown"), "ports": found, "fingerprint": {}}
+
+    return scan
+
+
+class PortScanRuns:
+    """Request, confirm and run operator-approved scans of one device at a time.
+
+    ``request`` validates the target and returns a single-use confirmation token;
+    ``confirm`` approves it and starts the scan in the background; ``get`` reports
+    progress and the result. ``ready`` is consulted before every request so scans
+    can be refused until the owner has recorded that this is their network (FR-16).
+    """
+
+    def __init__(
+        self,
+        adapter: NmapAdapter,
+        *,
+        audit: Any = None,
+        ready: Callable[[], str | None] = lambda: None,
+        clock: Callable[[], float] = time.time,
+        keep: int = 20,
+    ) -> None:
+        self.adapter = adapter
+        self.audit = audit
+        self.ready = ready
+        self.clock = clock
+        self.keep = keep
+        self._runs: dict[str, dict[str, Any]] = {}
+        self._tokens: dict[str, str] = {}  # scan_id -> consent token (never returned by get)
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
+    def request(self, device: Device, ports: list[int] | None, *, actor: str) -> dict[str, Any]:
+        """Validate a scan of ``device`` and return what the owner must confirm."""
+        blocked = self.ready()
+        if blocked:
+            raise PortScanRefused(blocked)
+        if not device.ip:
+            raise PortScanRefused("This device has no IP address yet, so it cannot be scanned")
+        ports = sorted(set(ports)) if ports else list(DEFAULT_PORTS)
+        refusal = self.adapter.refusal_reason(device.ip, ports)
+        if refusal is not None:
+            raise PortScanRefused(f"This device will not be scanned: {refusal}")
+        consent = self.adapter.request_consent(
+            device.ip, _port_key(ports), f"Port scan of {device.display_name} requested by {actor}"
+        )
+        scan_id = f"ps-{secrets.token_hex(6)}"
+        now = self.clock()
+        run = {
+            "scan_id": scan_id,
+            "device_id": device.device_id,
+            "device_name": device.display_name,
+            "ip": device.ip,
+            "ports": ports,
+            "status": "awaiting_confirmation",
+            "requested_by": actor,
+            "requested_ts": now,
+            "expires_ts": now + consent.consent_expires_s,
+            "started_ts": None,
+            "finished_ts": None,
+            "open_ports": [],
+            "error": None,
+        }
+        with self._lock:
+            self._runs[scan_id] = run
+            self._tokens[scan_id] = consent.consent_token or ""
+            self._trim()
+        return {**run, "confirm_token": consent.consent_token}
+
+    def confirm(self, scan_id: str, token: str, *, actor: str) -> dict[str, Any]:
+        """Approve a requested scan and start it in the background."""
+        with self._lock:
+            run = self._runs.get(scan_id)
+            expected = self._tokens.get(scan_id)
+            if run is None or not expected or not secrets.compare_digest(expected, token or ""):
+                raise PortScanRefused("Unknown or already used scan request")
+            if self.running:
+                raise PortScanRefused("Another scan is still running; try again when it finishes")
+            # The token is spent here, under the lock, so two confirmations cannot both start.
+            self._tokens.pop(scan_id, None)
+            status = self.adapter.grant_consent(token)
+            if status is not NmapConsentStatus.GRANTED:
+                run["status"] = status.value
+                raise PortScanRefused(f"This scan request is {status.value}; request a new one")
+            run.update(status="running", started_ts=self.clock(), confirmed_by=actor)
+            snapshot = dict(run)  # taken before the thread can finish and change it
+            self._thread = threading.Thread(
+                target=self._run, args=(run, token, actor), name="sentrypi-port-scan", daemon=True
+            )
+            self._thread.start()
+            return snapshot
+
+    def _run(self, run: dict[str, Any], token: str, actor: str) -> None:
+        try:
+            result = self.adapter.scan(run["ip"], run["ports"], consent_token=token)
+        except Exception as exc:  # noqa: BLE001 - recorded on the run, never raised
+            result = None
+            run["error"] = f"{type(exc).__name__}: {exc}"
+        run["finished_ts"] = self.clock()
+        if result is None:
+            run["status"] = "failed"
+            run["error"] = run["error"] or "the scanner did not return a result (see the log)"
+        else:
+            run["status"] = "done"
+            run["state"] = result.state
+            run["duration_s"] = result.scan_duration_s
+            run["open_ports"] = [
+                {k: p.get(k) for k in ("port", "proto", "service", "product", "version")}
+                for p in result.ports or []
+            ]
+        if self.audit is not None:
+            try:
+                self.audit.append(
+                    action_id=run["scan_id"],
+                    action="port_scan",
+                    target=run["ip"],
+                    actor=actor,
+                    status="completed" if run["status"] == "done" else "failed",
+                    device_id=run["device_id"],
+                    params={"ports": run["ports"]},
+                    ts=run["finished_ts"],
+                    result=(
+                        f"{len(run['open_ports'])} open port(s)" if run["status"] == "done"
+                        else str(run["error"])
+                    ),
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("could not write port scan %s to the audit log", run["scan_id"])
+
+    def get(self, scan_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            run = self._runs.get(scan_id)
+            if run is not None and run["status"] == "awaiting_confirmation" and self.clock() > run["expires_ts"]:
+                run["status"] = "expired"
+                self._tokens.pop(scan_id, None)
+            return dict(run) if run is not None else None
+
+    def recent(self) -> list[dict[str, Any]]:
+        with self._lock:
+            runs = sorted(self._runs.values(), key=lambda r: r["requested_ts"], reverse=True)
+            return [dict(r) for r in runs]
+
+    def join(self, timeout: float | None = None) -> None:
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+
+    def _trim(self) -> None:
+        """Keep the newest ``keep`` runs. Caller holds the lock."""
+        if len(self._runs) <= self.keep:
+            return
+        ordered = sorted(self._runs.values(), key=lambda r: r["requested_ts"])
+        for run in ordered[: len(self._runs) - self.keep]:
+            if run["status"] == "running":
+                continue
+            self._runs.pop(run["scan_id"], None)
+            self._tokens.pop(run["scan_id"], None)

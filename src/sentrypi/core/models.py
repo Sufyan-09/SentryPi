@@ -179,6 +179,10 @@ class Alert:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["severity"] = self.severity.value
+        # Threat-intel verdict as a plain flag, so Home mode (which never sees the
+        # evidence) can still say the other end has a bad reputation.
+        intel = (self.evidence or {}).get("threat_intel") or []
+        d["known_bad_address"] = any(isinstance(r, dict) and r.get("malicious") for r in intel)
         return d
 
     def to_json(self) -> str:

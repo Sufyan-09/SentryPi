@@ -12,6 +12,26 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **Threat-intel enrichment.** The CrowdSec, AlienVault OTX and AbuseIPDB connectors were
+  built but never called. New alerts that name a public address (`src_ip`, `dst_ip`,
+  `dest_ip`, `remote_ip`) are now looked up on a background thread, and a short summary
+  (score, severity, provider categories; no raw responses) is added to the alert's evidence
+  under `threat_intel` and to its history. A score of 75 or more sets `known_bad_address`,
+  which the feed shows in both modes. Answers, including "unknown", are cached for a day,
+  and lookups are capped per UTC day (`SENTRYPI_THREAT_INTEL_DAILY_LIMIT`, default 500).
+  Nothing is looked up unless a provider is enabled with a key.
+  `GET /api/v1/threatintel/status`, `GET /api/v1/threatintel/lookup/<ip>`.
+- **Port scans from the dashboard.** *Check open ports* in the device drawer asks for a scan
+  (`POST /api/v1/devices/<id>/portscan`), shows what will happen, and only scans after the
+  owner confirms (`POST /api/v1/portscans/<id>/confirm`, single-use token, five-minute
+  expiry). The scan runs in the background (`GET /api/v1/portscans/<id>`), is written to
+  the audit log, and open services become an informational alert. Refused before ownership
+  consent is recorded, and for fragile, scan-sensitive or undiscovered devices.
+- **Backups in the appliance.** The System tab lists backups and can take, check and restore
+  one; restoring needs the owner's password and takes a safety backup first
+  (`/api/v1/backups`). A daily backup runs after `SENTRYPI_BACKUP_HOUR` (default 3) when
+  `SENTRYPI_BACKUP_SCHEDULE_ENABLED` is on (default on in prod), kept for
+  `SENTRYPI_BACKUP_RETENTION_DAYS` (default 14).
 - **Alert lifecycle.** Alerts can be acknowledged, resolved, dismissed and reopened from the
   dashboard (`POST /api/v1/alerts/<id>/status`), with an optional note. Every change is
   recorded in `alert_history` (`GET /api/v1/alerts/<id>/history`). The feed shows open
@@ -55,6 +75,17 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Fixed
+- The dashboard inserted the copy of an alert carried by a live `alert.new` event. When the
+  event arrived after the owner had resolved that alert, its stale "new" status put the
+  closed alert back in the open list (seen as an intermittent browser-test failure). The
+  feed now reloads from the server on a new alert.
+- Threat-intel lookups refused private addresses with a deny-list that let CGNAT
+  (`100.64.0.0/10`), reserved and IPv4-mapped LAN addresses through. Only globally routable
+  unicast addresses are sent now.
+- The OTX connector appended the last pulse's tag list as a single tag, and raised
+  `NameError` for an address with no pulses.
+- The Nmap adapter read open ports from `ports`, but the HAL scanner reports them under
+  `services`, so a scan never produced a finding.
 - **SR-07 (FireHOL) never matched at runtime.** Blocklists were installed with
   `rules.blocklists.update()`, which skipped the network index, and FireHOL is almost all
   CIDR ranges. They now go through `RuleEngine.load_blocklists`, which indexes them.
