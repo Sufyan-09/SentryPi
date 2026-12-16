@@ -171,7 +171,11 @@ class DeviceRepo:
             args.append(trust.value)
         if not sets:
             return
-        self.db.execute(f"UPDATE devices SET {', '.join(sets)} WHERE device_id=?", (*args, device_id))
+        # Every column name above is a literal in this method; values are bound parameters.
+        columns = ", ".join(sets)
+        self.db.execute(
+            f"UPDATE devices SET {columns} WHERE device_id=?", (*args, device_id)  # nosec B608
+        )
 
     # ``list`` shadows the builtin inside the class body, so the return annotation
     # must name it explicitly or mypy reads it as the method itself.
