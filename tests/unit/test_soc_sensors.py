@@ -91,3 +91,23 @@ def test_sensor_off_and_simulated(tmp_path: Path):
     row = snort_sensor(settings, _status(), shipped, 23, simulated=True)
     assert row["simulated"] is True and row["state"] == "ok"
     assert row["detail"].startswith("simulated")
+
+
+def test_zeek_sensor_states():
+    from types import SimpleNamespace
+
+    from sentrypi.services.soc.sensors import zeek_sensor
+
+    def status(**kw):
+        return SimpleNamespace(**{"enabled": True, "errors": 0, "last_error": "", "log_dir": "/z", **kw})
+
+    off = zeek_sensor(status(enabled=False), events_5m=0, last_event_ts=None, now=1000.0)
+    assert off["state"] == "off" and "setup-zeek.sh" in off["detail"]
+    ok = zeek_sensor(status(), events_5m=1234, last_event_ts=990.0, now=1000.0, running=True)
+    assert ok["state"] == "ok" and ok["detail"] == "1,234 network events in the last 5 minutes"
+    stale = zeek_sensor(status(), events_5m=0, last_event_ts=None, now=1000.0, running=True)
+    assert stale["state"] == "warn" and "is Zeek capturing" in stale["detail"]
+    dead = zeek_sensor(status(), events_5m=0, last_event_ts=990.0, now=1000.0, running=False)
+    assert dead["state"] == "crit"
+    sim = zeek_sensor(status(), events_5m=5, last_event_ts=None, now=1000.0, simulated=True)
+    assert sim["state"] == "ok" and sim["detail"].startswith("simulated")

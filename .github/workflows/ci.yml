@@ -105,7 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           shellcheck --version | head -2
-          files=(deploy/install.sh deploy/snort/*.sh scripts/*.sh scripts/lab/*.sh)
+          files=(deploy/install.sh deploy/snort/*.sh deploy/suricata/*.sh deploy/zeek/*.sh scripts/*.sh scripts/lab/*.sh)
           for f in "${files[@]}"; do bash -n "$f"; done
           shellcheck --severity=warning "${files[@]}"
 
@@ -386,10 +386,96 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # Snort 3 is the primary IDS. Build it from the pinned sources (deploy/snort/), cache the
-  # install keyed on the build script (which pins the versions and commits), and run the
-  # real-Snort tests: SentryPi's config and rules must load in Snort, and Snort's alerts
-  # must reach the adapter as expected. Zero skips are allowed here.
+  # Suricata is the signature engine (decided 2026-12-20). Install it from Ubuntu (7.0),
+  # and run the real-Suricata tests: SentryPi's include file and rules must load, every
+  # signature must fire on its attack capture and normal traffic on none, and the EVE
+  # records must become the expected alerts. Zero skips are allowed here.
+  suricata:
+    name: Real Suricata (config, rules, alerts end to end)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Suricata
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q suricata
+          suricata -V
+
+      - name: Install project
+        run: python -m pip install -e ".[dev]"
+
+      - name: pytest -m suricata
+        run: >-
+          python -m pytest -m suricata -ra -o addopts=""
+          --junitxml=reports/junit-suricata.xml
+
+      - name: setup-suricata.sh installs and validates (no systemd)
+        run: sudo NO_SYSTEMD=1 ET_OPEN=0 bash deploy/suricata/setup-suricata.sh
+
+      - name: Suricata test report (no skips allowed)
+        if: ${{ !cancelled() }}
+        run: >-
+          python .github/scripts/junit_report.py reports/junit-suricata.xml
+          --title "Real Suricata" --max-skips 0
+
+  # Zeek is SentryPi's record of traffic. Install it from the Zeek project's packages,
+  # check that SentryPi's policy loads, and that the logs Zeek writes for each attack
+  # capture and for ordinary traffic become the expected network events. Zero skips.
+  zeek:
+    name: Real Zeek (policy, logs, network events end to end)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Zeek and check SentryPi's policy (setup-zeek.sh, no systemd)
+        run: |
+          set -euo pipefail
+          sudo NO_SYSTEMD=1 bash deploy/zeek/setup-zeek.sh
+          echo /opt/zeek/bin >> "$GITHUB_PATH"
+
+      - name: Install project
+        run: python -m pip install -e ".[dev]"
+
+      - name: pytest -m zeek
+        run: >-
+          python -m pytest -m zeek -ra -o addopts=""
+          --junitxml=reports/junit-zeek.xml
+
+      - name: Zeek test report (no skips allowed)
+        if: ${{ !cancelled() }}
+        run: >-
+          python .github/scripts/junit_report.py reports/junit-zeek.xml
+          --title "Real Zeek" --max-skips 0
+
+  # Snort 3 is an optional second engine running the same signatures. Build it from the
+  # pinned sources (deploy/snort/), cache the install keyed on the build script (which
+  # pins the versions and commits), and run the real-Snort tests: SentryPi's config and
+  # rules must load in Snort, and Snort's alerts must reach the adapter as expected.
+  # Zero skips are allowed here.
   snort:
     name: Real Snort 3 (config, rules, alerts end to end)
     runs-on: ubuntu-24.04
@@ -526,7 +612,7 @@ jobs:
     # matrix cells are added or renamed.
     name: CI result
     if: ${{ always() }}
-    needs: [hygiene, ruleset, lint, test, package, e2e, snort, security]
+    needs: [hygiene, ruleset, lint, test, package, e2e, suricata, zeek, snort, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

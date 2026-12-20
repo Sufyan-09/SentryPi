@@ -1,0 +1,97 @@
+# SentryPi rules for Suricata (7.0 and later).
+#
+# Suricata is SentryPi's signature engine (decided 2026-12-20). deploy/suricata/
+# setup-suricata.sh installs this file next to the Emerging Threats Open ruleset, and
+# config/suricata/sentrypi.yaml loads both. Local rules use SIDs 1000001 and up.
+# Suricata rule syntax: https://docs.suricata.io/en/latest/rules/
+#
+# This is SentryPi's own detection set for a home network of IoT devices. Broader
+# coverage comes from Emerging Threats Open (deploy/suricata/README.md, "Rules").
+#
+# Every rule is preceded by one "# @soc" line that Suricata ignores and SentryPi reads
+# (sentrypi.services.soc.catalog): the rule's category and its MITRE ATT&CK
+# techniques, which become the alert's MITRE mapping and the SOC view's rule list.
+# Format:   # @soc category=<category> mitre=<id>[,<id>...]
+# Categories: reconnaissance, brute-force, exploitation, malware, command-and-control,
+# exfiltration, lateral-movement, policy.
+# Priority sets severity: 1 critical, 2 high, 3 medium, 4 low.
+#
+# The same SIDs, messages and @soc lines are in config/snort/rules/sentrypi.rules for
+# the optional Snort 3 engine; tests/unit/test_soc_catalog.py keeps the two in step.
+# tests/integration/test_suricata_real.py runs real Suricata and checks that each rule
+# fires on a packet capture built to trigger it, and that normal traffic triggers none.
+# Each rule is one line: Suricata does not allow a rule to span lines.
+
+# ---------------------------------------------------------------- IoT botnets
+# Telnet is how Mirai-style botnets spread. A home device should never open it.
+# @soc category=malware mitre=T0885,T1021
+alert tcp $HOME_NET any -> !$HOME_NET [23,2323] (msg:"SENTRYPI Telnet connection attempt from a home device"; flow:to_server; flags:S; classtype:attempted-admin; priority:1; sid:1000001; rev:2;)
+# @soc category=brute-force mitre=T1110,T1021
+alert tcp !$HOME_NET any -> $HOME_NET [23,2323] (msg:"SENTRYPI Telnet connection attempt from outside to a home device"; flow:to_server; flags:S; classtype:attempted-admin; priority:1; sid:1000002; rev:2;)
+# The download-and-run step of most IoT malware droppers.
+# @soc category=malware mitre=T0843,T1105
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI IoT malware dropper command sent to a home device"; flow:to_server,established; content:"/bin/busybox"; nocase; classtype:trojan-activity; priority:1; sid:1000004; rev:1;)
+
+# ---------------------------------------------------------- command and control
+# Looking up a Tor hidden-service name through ordinary DNS.
+# @soc category=command-and-control mitre=T0884,T1090.003
+alert udp $HOME_NET any -> any 53 (msg:"SENTRYPI DNS lookup of a Tor .onion name"; content:"|05|onion|00|"; nocase; classtype:policy-violation; priority:3; sid:1000003; rev:2;)
+# Ports used by remote-access trojans, IRC botnets and Metasploit's default listener.
+# @soc category=command-and-control mitre=T0885,T1571
+alert tcp $HOME_NET any -> !$HOME_NET [4444,6667,6697,31337] (msg:"SENTRYPI Home device connecting to a known backdoor or botnet port"; flow:to_server; flags:S; classtype:trojan-activity; priority:1; sid:1000005; rev:1;)
+# Tor relays listen on 9001 and 9030. Tor on a smart plug is never the owner's doing.
+# @soc category=command-and-control mitre=T0884,T1090.003
+alert tcp $HOME_NET any -> !$HOME_NET [9001,9030] (msg:"SENTRYPI Home device connecting to a Tor relay port"; flow:to_server; flags:S; classtype:policy-violation; priority:2; sid:1000006; rev:1;)
+# Large ICMP echo requests leaving the network: the usual shape of an ICMP tunnel.
+# @soc category=exfiltration mitre=T1095,T1041
+alert icmp $HOME_NET any -> !$HOME_NET any (msg:"SENTRYPI Oversized ping leaving the network (possible ICMP tunnel)"; itype:8; dsize:>800; detection_filter:track by_src, count 5, seconds 60; classtype:policy-violation; priority:2; sid:1000007; rev:1;)
+# Cryptocurrency miners speak the Stratum protocol to their pool.
+# @soc category=malware mitre=T1496
+alert tcp $HOME_NET any -> !$HOME_NET any (msg:"SENTRYPI Cryptocurrency mining traffic from a home device"; flow:to_server,established; content:"mining.subscribe"; fast_pattern; classtype:policy-violation; priority:2; sid:1000008; rev:1;)
+
+# ---------------------------------------------------------------- reconnaissance
+# Scanners send TCP packets with no flags (NULL) or FIN+PSH+URG (Xmas). Real stacks never do.
+# @soc category=reconnaissance mitre=T1046,T0846
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI TCP NULL scan against a home device"; flags:0; detection_filter:track by_src, count 5, seconds 60; classtype:attempted-recon; priority:3; sid:1000010; rev:1;)
+# @soc category=reconnaissance mitre=T1046,T0846
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI TCP Xmas scan against a home device"; flags:FPU; detection_filter:track by_src, count 5, seconds 60; classtype:attempted-recon; priority:3; sid:1000011; rev:1;)
+# Many connection attempts from one outside address in a short time.
+# @soc category=reconnaissance mitre=T1046,T0846
+alert tcp !$HOME_NET any -> $HOME_NET any (msg:"SENTRYPI Port scan from outside the network"; flow:to_server; flags:S; detection_filter:track by_src, count 25, seconds 10; classtype:attempted-recon; priority:2; sid:1000012; rev:1;)
+# A home device sweeping other home devices: a compromised device looking for its next victim.
+# @soc category=lateral-movement mitre=T0846,T0840
+alert tcp $HOME_NET any -> $HOME_NET any (msg:"SENTRYPI Home device scanning other home devices"; flow:to_server; flags:S; detection_filter:track by_src, count 40, seconds 10; classtype:attempted-recon; priority:2; sid:1000013; rev:1;)
+
+# ---------------------------------------------------------------- brute force
+# @soc category=brute-force mitre=T1110,T1021
+alert tcp any any -> $HOME_NET 22 (msg:"SENTRYPI Repeated SSH logins to a home device (brute force)"; flow:to_server; flags:S; detection_filter:track by_src, count 10, seconds 60; classtype:attempted-admin; priority:2; sid:1000020; rev:1;)
+# A home device hammering SSH on the internet is usually a botnet member.
+# @soc category=malware mitre=T1110,T0885
+alert tcp $HOME_NET any -> !$HOME_NET 22 (msg:"SENTRYPI Home device brute-forcing SSH on the internet"; flow:to_server; flags:S; detection_filter:track by_src, count 20, seconds 60; classtype:trojan-activity; priority:1; sid:1000021; rev:1;)
+# Factory-default web login admin:admin (Basic auth "YWRtaW46YWRtaW4=").
+# @soc category=brute-force mitre=T1078.001
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI Login to a home device with the default admin password"; flow:to_server,established; content:"Authorization|3a| Basic YWRtaW46YWRtaW4="; nocase; classtype:default-login-attempt; priority:2; sid:1000022; rev:1;)
+# @soc category=brute-force mitre=T1110,T1021
+alert tcp !$HOME_NET any -> $HOME_NET 3389 (msg:"SENTRYPI Remote desktop connection attempt from the internet"; flow:to_server; flags:S; classtype:attempted-admin; priority:2; sid:1000023; rev:1;)
+
+# ---------------------------------------------------------------- exploitation
+# @soc category=exploitation mitre=T1190
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI Log4Shell exploit attempt (jndi lookup)"; flow:to_server,established; content:"${jndi|3a|"; nocase; classtype:attempted-admin; priority:1; sid:1000030; rev:1;)
+# @soc category=exploitation mitre=T1190
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI Shellshock exploit attempt"; flow:to_server,established; content:"() {"; content:"|3b|"; within:20; classtype:attempted-admin; priority:1; sid:1000031; rev:1;)
+# @soc category=exploitation mitre=T1190,T1083
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI Directory traversal attempt against a home device"; flow:to_server,established; content:"../../"; content:"etc/passwd"; distance:0; classtype:web-application-attack; priority:2; sid:1000032; rev:1;)
+# Command injection through a web form or URL: the router and camera exploit staple.
+# @soc category=exploitation mitre=T1190,T1059.004
+alert tcp any any -> $HOME_NET any (msg:"SENTRYPI Command injection attempt against a home device"; flow:to_server,established; content:"GET "; depth:4; pcre:"/[\x3b\x7c\x60]\s*(wget|curl|tftp)\s/i"; classtype:web-application-attack; priority:1; sid:1000033; rev:1;)
+
+# ---------------------------------------------------------------- exposure and policy
+# SMB to the internet: how WannaCry-style worms spread, and never needed at home.
+# @soc category=lateral-movement mitre=T1021.002,T0885
+alert tcp $HOME_NET any -> !$HOME_NET 445 (msg:"SENTRYPI Windows file sharing (SMB) to the internet"; flow:to_server; flags:S; classtype:policy-violation; priority:2; sid:1000040; rev:1;)
+# UPnP discovery from the internet: the device is exposed and usable for DDoS reflection.
+# @soc category=reconnaissance mitre=T1046,T0814
+alert udp !$HOME_NET any -> $HOME_NET 1900 (msg:"SENTRYPI UPnP discovery request from the internet"; content:"M-SEARCH"; depth:8; classtype:attempted-recon; priority:3; sid:1000041; rev:1;)
+# A password typed into plain FTP can be read by anyone on the path.
+# @soc category=policy mitre=T0869
+alert tcp $HOME_NET any -> any 21 (msg:"SENTRYPI Password sent over unencrypted FTP"; flow:to_server,established; content:"PASS "; depth:5; classtype:policy-violation; priority:3; sid:1000042; rev:1;)

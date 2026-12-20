@@ -77,9 +77,9 @@ Status legend:
 | Dashboard (static HTML/CSS/vanilla JS) with Home and Professional modes | Verified | A headless-Chrome test in CI covers login, the forced password change, live alerts, both modes and sign-out. The first-login flow was broken until 0.2.0 |
 | Live events over SSE and Socket.IO | Verified | The opt-in SSE ticket flow was fixed in 0.2.0 |
 | Snort IDS ingestion (JSON alert log) | Verified | Opt-in; Snort runs as its own service. 23 SentryPi signatures, each tested against the real Snort 3 binary in CI |
-| SOC view: live alerts, timeline, filters, alert evidence, detection-rule catalogue with hit counts | Verified | Professional mode only ([doc](docs/architecture/SOC.md)). Every Snort and behaviour rule carries a kind and MITRE techniques |
-| Suricata IDS ingestion (`eve.json`) | Verified (with fixtures) | Opt-in (`SENTRYPI_SURICATA_ENABLED`). Wired in 0.2.0 |
-| Zeek log ingestion | Verified (with fixtures) | Opt-in |
+| SOC view: live alerts, timeline, filters, alert evidence, detection-rule catalogue with hit counts | Verified | Professional mode only ([doc](docs/architecture/SOC.md)). Every signature and behaviour rule carries a kind and MITRE techniques; offline MITRE ATT&CK library (Enterprise + ICS) with a coverage matrix |
+| Suricata IDS: SentryPi's signature engine | Verified (real Suricata 7 in CI) | Opt-in (`SENTRYPI_SURICATA_ENABLED`); set up with `deploy/suricata/setup-suricata.sh` |
+| Zeek: network activity and alert evidence | Verified (real Zeek in CI) | Opt-in (`SENTRYPI_ZEEK_ENABLED`); set up with `deploy/zeek/setup-zeek.sh` |
 | DNS-security log ingestion (Pi-hole / AdGuard Home) | Partial | Opt-in; 62% coverage |
 | Operational monitoring (Netdata / Uptime Kuma) | Partial | Opt-in; 33% coverage |
 | Vulnerability scanning with CVE lookup (NVD) | Partial | Nightly at 02:00 (on in prod) and on demand (`POST /scan/run`); fragile, ignored and listen-only devices skipped. Scan history and a findings view are not built yet |
@@ -148,7 +148,7 @@ All integrations are **off by default**:
 |---|---|---|
 | Snort | `SENTRYPI_SNORT_ENABLED=1` | `SENTRYPI_SNORT_ALERT_LOG` (JSON) |
 | Suricata | `SENTRYPI_SURICATA_ENABLED=1` | `SENTRYPI_SURICATA_EVE_LOG` (`eve.json`, `alert` records) |
-| Zeek | `SENTRYPI_ZEEK_ENABLED=1` | `SENTRYPI_ZEEK_LOG_DIR` (JSON logs) |
+| Zeek | `SENTRYPI_ZEEK_ENABLED=1` | `SENTRYPI_ZEEK_LOG_DIR` (JSON logs: notices become alerts; conn/dns/http/ssl become network events) |
 | Pi-hole / AdGuard Home | `SENTRYPI_DNS_SECURITY_ENABLED=1` | Query log |
 | Netdata / Uptime Kuma | `SENTRYPI_MONITORING_ENABLED=1` | Metrics endpoint |
 | ntfy / WhatsApp | `SENTRYPI_NTFY_*`, `SENTRYPI_WHATSAPP_*` | Push only |

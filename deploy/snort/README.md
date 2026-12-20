@@ -1,7 +1,12 @@
-# Snort 3 on the appliance
+# Snort 3 on the appliance (optional second engine)
 
-Snort 3 is SentryPi's primary IDS (decided 2026-12-15; see
-[`../../docs/architecture/TOOL_INTEGRATION_AUDIT.md`](../../docs/architecture/TOOL_INTEGRATION_AUDIT.md)).
+Suricata is SentryPi's signature engine since 2026-12-20 (see
+[`../suricata/README.md`](../suricata/README.md)). Snort 3 can still run beside it, with the
+same signatures under the same SIDs (`config/snort/rules/sentrypi.rules`, kept in step with
+the Suricata file by `tests/unit/test_soc_catalog.py`). Snort 3 was the primary IDS from
+2026-12-15 to 2026-12-20 ([audit](../../docs/architecture/TOOL_INTEGRATION_AUDIT.md#primary-ids-decision)).
+Running both roughly doubles the CPU load on a Pi 5.
+
 It runs as its own systemd unit and writes JSON alerts; SentryPi follows that file and
 never starts, stops or configures Snort.
 

@@ -127,16 +127,22 @@ class Settings(BaseSettings):
     suricata_binary: str = "suricata"
     suricata_config: str = "/etc/suricata/suricata.yaml"
     suricata_interface: str | None = None        # e.g. "br0"; None = use config file
+    # Where Suricata loads rules from (default-rule-path in config/suricata/sentrypi.yaml):
+    # the SOC checks that the installed sentrypi.rules matches SentryPi's copy there.
+    suricata_rules_dir: str = "/var/lib/suricata/rules"
 
     # --- Zeek protocol-level network visibility (optional sidecar) ---
     # Zeek writes JSON logs (conn.log, dns.log, http.log, ssl.log, files.log) when
-    # LogAsJSON::use_json = T is set in zeek/local.zeek. SentryPi tails these files
-    # and normalizes them into the alert pipeline. Disabled by default.
+    # config/zeek/sentrypi.zeek turns on JSON logs. SentryPi tails these files: notices
+    # become alerts, conn/dns/http/ssl become network events. Disabled by default.
     zeek_enabled: bool = False
     zeek_log_dir: str = "/opt/zeek/logs/current"   # default Zeek install log dir
     zeek_log_files: list[str] = dataclasses.field(
-        default_factory=lambda: ["notice.log"]   # only notices become alerts
+        # notice.log becomes alerts; the others become the SOC's network events.
+        default_factory=lambda: ["notice.log", "conn.log", "dns.log", "http.log", "ssl.log"]
     )
+    # Network events (Zeek conn/dns/http/ssl records) are many; keep them for a week.
+    zeek_retention_days: int = 7
     zeek_poll_interval_s: float = 5.0
 
     # --- Threat intelligence connectors (optional, opt-in) ---

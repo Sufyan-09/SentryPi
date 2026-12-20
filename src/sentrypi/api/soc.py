@@ -12,6 +12,7 @@ its content stripped out. Live updates come over the existing event stream
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Callable
 from typing import Any
@@ -20,11 +21,15 @@ from flask import g, jsonify, request
 
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES
 from sentrypi.services.soc.catalog import CATEGORIES
-from sentrypi.services.soc.sensors import snort_sensor
+from sentrypi.services.soc.sensors import snort_sensor, suricata_sensor, zeek_sensor
 from sentrypi.services.soc.stats import SEVERITY_ORDER, WINDOWS, SocStats
+from sentrypi.storage.repos import NETWORK_EVENT_KINDS
 
 SEARCH_TEXT_MAX = 100
 TECHNIQUE_ID = re.compile(r"T\d{4}(\.\d{3})?")
+ZEEK_UID = re.compile(r"[A-Za-z0-9]{6,32}")
+# How far either side of an alert to look for the network events behind it.
+PIVOT_MINUTES = 5.0
 
 
 ATTACK_DOMAINS = ("enterprise", "ics")
@@ -146,7 +151,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
         if domain not in ATTACK_DOMAINS:
             return _error("bad_request", f"domain must be one of {', '.join(ATTACK_DOMAINS)}", 400)
         now = ctx.clock.now()
-        rules = ctx.soc_catalog.describe({}, snort_enabled=bool(ctx.snort.status().enabled))
+        rules = ctx.soc_catalog.describe({}, engines=_engines(ctx))
         hits = stats.technique_hits(now)
         covered: dict[str, dict[str, Any]] = {}
         for rule in rules:
@@ -188,7 +193,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
         if detail is None:
             return _error("not_found", f"{technique_id} is not in ATT&CK {library.version}", 404)
         ids = {technique_id, detail["id"]}
-        rules = ctx.soc_catalog.describe({}, snort_enabled=bool(ctx.snort.status().enabled))
+        rules = ctx.soc_catalog.describe({}, engines=_engines(ctx))
         detail["rules"] = [
             {"engine": r["engine"], "rule_id": r["rule_id"], "name": r["name"], "severity": r["severity"]}
             for r in rules if ids & ({library.canonical(t) for t in r["mitre"]} | set(r["mitre"]))
@@ -205,6 +210,84 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
         detail["version"] = library.version
         return jsonify(detail)
 
+    @get("/api/v1/soc/network")
+    def soc_network():
+        """Zeek's network events (connections, DNS, HTTP, TLS): search by kind, address, device, text and time (Professional mode)."""
+        refused = _pro_only()
+        if refused:
+            return refused
+        try:
+            limit = int(request.args.get("limit", 200))
+            if not 1 <= limit <= 500:
+                raise ValueError("limit must be between 1 and 500")
+            kinds = _csv("kind", NETWORK_EVENT_KINDS)
+            ip = (request.args.get("ip") or "").strip() or None
+            if ip is not None:
+                ip = str(ipaddress.ip_address(ip))
+            uid = (request.args.get("uid") or "").strip() or None
+            if uid is not None and not ZEEK_UID.fullmatch(uid):
+                raise ValueError("uid must be a Zeek connection uid")
+            text = (request.args.get("q") or "").strip()[:SEARCH_TEXT_MAX] or None
+            events = ctx.network_events.search(
+                kinds=kinds, ip=ip, uid=uid, device_id=(request.args.get("device_id") or None),
+                text=text, since=_float("since"), before=_float("before"), limit=limit,
+            )
+        except ValueError as exc:
+            return _error("bad_request", str(exc), 400)
+        _name_devices(ctx, events)
+        now = ctx.clock.now()
+        return jsonify({
+            "enabled": bool(ctx.zeek.status().enabled),
+            "counts_1h": ctx.network_events.counts_since(now - 3600),
+            "events": events,
+        })
+
+    @get("/api/v1/soc/alerts/<alert_id>/network")
+    def soc_alert_network(alert_id: str):
+        """What Zeek saw around an alert: network events on its addresses within a few minutes (Professional mode)."""
+        refused = _pro_only()
+        if refused:
+            return refused
+        alert = ctx.alerts.get(alert_id)
+        if alert is None:
+            return _error("not_found", "no such alert", 404)
+        try:
+            minutes = float(request.args.get("minutes", PIVOT_MINUTES))
+            if not 0 < minutes <= 60:
+                raise ValueError("minutes must be between 0 and 60")
+        except ValueError as exc:
+            return _error("bad_request", str(exc), 400)
+        evidence = alert.evidence or {}
+        ips: list[str] = []
+        for key in ("src_ip", "dst_ip", "dest_ip"):
+            value = evidence.get(key)
+            if isinstance(value, str) and value and value not in ips:
+                ips.append(value)
+        if not ips and alert.device_id:
+            device = ctx.devices.get(alert.device_id)
+            if device is not None and device.ip:
+                ips.append(device.ip)
+        payload: dict[str, Any] = {
+            "alert_id": alert.alert_id, "ips": ips, "since": alert.ts - minutes * 60,
+            "before": alert.ts + minutes * 60, "enabled": bool(ctx.zeek.status().enabled), "events": [],
+        }
+        if not ips:
+            return jsonify(payload)
+        events = ctx.network_events.search(ips=ips, since=payload["since"], before=payload["before"], limit=200)
+        ports = {p for p in (evidence.get("src_port"), evidence.get("dst_port"), evidence.get("dest_port"))
+                 if isinstance(p, int)}
+        pair = set(ips[:2])
+        for event in events:
+            # The same connection as the alert: both addresses match, and a port too when known.
+            same_pair = {event["src_ip"], event["dst_ip"]} == pair if len(pair) == 2 else True
+            event["matches_alert"] = bool(
+                same_pair and (not ports or event["src_port"] in ports or event["dst_port"] in ports)
+            )
+        events.sort(key=lambda e: (not e["matches_alert"], abs(e["ts"] - alert.ts)))
+        _name_devices(ctx, events)
+        payload["events"] = events
+        return jsonify(payload)
+
     @get("/api/v1/soc/rules")
     def soc_rules():
         """Every detection rule (Snort 3 and behaviour) with its hit counts (Professional mode)."""
@@ -213,21 +296,39 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
             return refused
         now = ctx.clock.now()
         rules = ctx.soc_catalog.describe(
-            stats.rule_hits(now), snort_enabled=bool(ctx.snort.status().enabled)
+            stats.rule_hits(now), engines=_engines(ctx)
         )
         for rule in rules:
             rule["mitre_detail"] = ctx.mitre.describe(rule["mitre"])
         return jsonify({"rules": rules, "categories": CATEGORIES})
 
 
-def _snort_process(ctx: Any, wanted: bool) -> bool | None:
-    """Is a Snort process visible? Asked only when Snort ingestion is really on."""
+def _name_devices(ctx: Any, events: list[dict[str, Any]]) -> None:
+    """Add each event's device name, as the dashboard shows devices by name."""
+    names: dict[str, str | None] = {}
+    for event in events:
+        device_id = event.get("device_id")
+        if device_id and device_id not in names:
+            device = ctx.devices.get(device_id)
+            names[device_id] = device.display_name if device is not None else None
+        event["device_name"] = names.get(device_id) if device_id else None
+
+
+def _process(ctx: Any, wanted: bool, *names: str) -> bool | None:
+    """Is a process with one of these names visible? Asked only when ingestion is really on."""
     if not wanted:
         return None
     try:
-        return ctx.hal.health.process_running("snort")
+        answers = [ctx.hal.health.process_running(name) for name in names]
     except Exception:  # noqa: BLE001 - a sensor check must never break the overview
         return None
+    if any(a is True for a in answers):
+        return True
+    return False if any(a is False for a in answers) else None
+
+
+def _engines(ctx: Any) -> dict[str, bool]:
+    return {"suricata": bool(ctx.suricata.status().enabled), "snort": bool(ctx.snort.status().enabled)}
 
 
 def _sensors(ctx: Any) -> list[dict[str, Any]]:
@@ -235,6 +336,7 @@ def _sensors(ctx: Any) -> list[dict[str, Any]]:
     snort = ctx.snort.status()
     suricata = ctx.suricata.status()
     zeek = ctx.zeek.status()
+    now = ctx.clock.now()
     inert = len(ctx.rules.skipped)
     total = len(ctx.rules.specs)
     return [
@@ -245,24 +347,25 @@ def _sensors(ctx: Any) -> list[dict[str, Any]]:
             "detail": f"{total - inert} of {total} rules active"
             + (f", {inert} waiting for a data set" if inert else ""),
         },
-        snort_sensor(
-            ctx.snort.settings, snort, ctx.soc_catalog.rules_path,
-            len(ctx.soc_catalog.snort_rules),
-            running=_snort_process(ctx, snort.enabled and ctx.sim_ids is None),
+        suricata_sensor(
+            ctx.suricata.settings, suricata, ctx.soc_catalog.rules_path, len(ctx.soc_catalog.signatures),
+            # Suricata names its main thread, and so its /proc comm, "Suricata-Main".
+            running=_process(ctx, suricata.enabled and ctx.sim_ids is None, "Suricata-Main", "suricata"),
             simulated=ctx.sim_ids is not None,
         ),
-        {
-            "id": "suricata",
-            "name": "Suricata IDS",
-            "state": "ok" if suricata.enabled and suricata.eve_present else ("warn" if suricata.enabled else "off"),
-            "detail": "reading " + suricata.eve_log if suricata.enabled else "optional, not enabled",
-        },
-        {
-            "id": "zeek",
-            "name": "Zeek",
-            "state": "ok" if zeek.enabled else "off",
-            "detail": "reading " + str(zeek.log_dir) if zeek.enabled else "optional, not enabled",
-        },
+        snort_sensor(
+            ctx.snort.settings, snort,
+            ctx.settings.config_dir / "snort" / "rules" / "sentrypi.rules", len(ctx.soc_catalog.signatures),
+            running=_process(ctx, snort.enabled, "snort"),
+        ),
+        zeek_sensor(
+            zeek,
+            events_5m=sum(ctx.network_events.counts_since(now - 300).values()),
+            last_event_ts=ctx.network_events.latest_ts(),
+            now=now,
+            running=_process(ctx, zeek.enabled and ctx.sim_ids is None, "zeek"),
+            simulated=ctx.sim_ids is not None and zeek.enabled,
+        ),
         {
             "id": "anomaly",
             "name": "Behaviour learning",

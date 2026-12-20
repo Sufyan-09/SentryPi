@@ -12,9 +12,10 @@ Last checked: **2026-12-16**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **784 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 27
-  more, marked `snort`, run the real Snort 3 binary and are deselected by default
-  [`pytest -m snort`, after `deploy/snort/build-snort3.sh`].
+* **800 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
+  more run the real engines and are deselected by default: 27 `suricata`
+  [`pytest -m suricata`], 26 `zeek` [`pytest -m zeek`] and 27 `snort` [`pytest -m snort`,
+  after `deploy/snort/build-snort3.sh`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
 * **A clean install works**: `cryptography` is declared in `pyproject.toml` and pinned in
   `requirements.lock` [`pip install -r requirements.lock`, then `pytest`].
@@ -42,9 +43,9 @@ How each line was checked is given in brackets. Re-run these after any change.
   vulnerability scan, the daily blocklist refresh and the daily backup run from the tick
   (on by default only when `env=prod`).
 * **Tool adapters were checked against real tool output** in PR #21 and fixed where they
-  failed (Snort 3, Zeek, Pi-hole/AdGuard, Suricata). Snort 3 is tested against the real
-  Snort binary on every pull request (CI job `snort`, `tests/integration/test_snort_real.py`),
-  but not yet on a Pi or live traffic. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
+  failed (Snort 3, Zeek, Pi-hole/AdGuard, Suricata). Suricata, Zeek and Snort 3 are each
+  tested against the real binary on every pull request (CI jobs `suricata`, `zeek`,
+  `snort`; `tests/integration/test_*_real.py`), but not yet on a Pi or live traffic. Details and evidence: [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md).
 * **IDS integrations only read logs.** Snort 3, Suricata and Zeek must be installed and run
   as their own services. SentryPi tails their JSON output (`SENTRYPI_*_ENABLED=1`).
 * **Log followers resume where they stopped.** Snort, Suricata, Zeek and Pi-hole followers
@@ -60,7 +61,7 @@ These need the project supervisor. They block the work listed next to them.
 
 | Decision | Options | Blocks |
 |---|---|---|
-| Primary IDS | **Decided 2026-12-15: Snort 3.** Suricata stays optional. See the [audit](architecture/TOOL_INTEGRATION_AUDIT.md#primary-ids-decision) | SOC alert pipeline, rule management, dashboards |
+| Primary IDS | **Decided 2026-12-20: Suricata** (signatures); Zeek records traffic; Snort 3 optional. Replaces the 2026-12-15 Snort decision. See the [audit](architecture/TOOL_INTEGRATION_AUDIT.md#primary-ids-decision) | SOC alert pipeline, rule management, dashboards |
 | Frontend stack | Keep the vanilla JS dashboard, or port to Next.js as the FYP report specifies | Any large UI work |
 
 ## Plan
@@ -71,15 +72,19 @@ These need the project supervisor. They block the work listed next to them.
    against real tool output. Still to do: run Snort 3 on the Pi alongside SentryPi.
 4. **QA automation.** Mostly done: CI runs ruff, mypy, the 8 scenarios, the real Snort 3
    tests (Snort built from pinned sources, cached), and a browser test that covers login,
-   alerts, acknowledging, the device drawer, a two-step block and the audit log. Still to
-   add: Suricata and Zeek run for real in CI.
+   alerts, acknowledging, the device drawer, a two-step block, the audit log and the SOC
+   tab. Suricata and Zeek also run for real in CI (since 2026-12-20).
 5. **SOC features.** Started: the SOC tab (live alerts, timeline, filters, evidence, rule
    catalogue) and a defined detection rule set of 23 Snort 3 signatures and 21 behaviour
    rules, each with a kind and MITRE techniques ([`architecture/SOC.md`](architecture/SOC.md)).
    Since then: response actions (isolate device, block address), Snort sensor health
    (process, installed rules, community ruleset), classification of community/Suricata/Zeek
-   alerts, one-step `deploy/snort/setup-snort.sh`, and a simulated Snort feed (recorded real
-   alerts) on mock hardware. Still to do: tune thresholds on live traffic on the Pi.
+   alerts, one-step `deploy/snort/setup-snort.sh`. 2026-12-20: Suricata replaces Snort as the
+   signature engine (Snort optional), Zeek records traffic (network activity view and
+   network evidence beside each alert), the MITRE ATT&CK library (Enterprise + ICS) with a
+   coverage matrix, and a simulated feed of recorded real Suricata alerts and Zeek logs on
+   mock hardware. Still to do: run Suricata and Zeek on the Pi and tune on live traffic.
+   Later (not started): AI-assisted triage and report generation.
 
 ## Where things are
 

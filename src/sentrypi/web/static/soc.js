@@ -7,7 +7,9 @@
  * `sentrypi:tab` / `sentrypi:mode`.
  *
  * Data: /api/v1/soc/overview (counters, timeline, sensors), /api/v1/soc/alerts
- * (filtered history), /api/v1/soc/rules (the detection catalogue with hit counts).
+ * (filtered history), /api/v1/soc/rules (the detection catalogue with hit counts),
+ * /api/v1/soc/attack (ATT&CK coverage), /api/v1/soc/network (Zeek's network events)
+ * and /api/v1/soc/alerts/<id>/network (what Zeek saw around one alert).
  * New alerts arrive live and are inserted at the top when they match the filters.
  */
 'use strict';
@@ -27,6 +29,7 @@ const soc = {
   generation: 0,
   attack: null,
   attackDomain: 'enterprise',
+  network: null,
 };
 
 const SOC_LIMIT = 300;
@@ -168,10 +171,82 @@ async function socRefreshAttack() {
   renderSocAttack();
 }
 
+const SOC_NET_KINDS = { conn: 'Connection', dns: 'DNS', http: 'Web', ssl: 'TLS' };
+
+async function socRefreshNetwork() {
+  const form = new FormData($('#soc-network-filters'));
+  const params = new URLSearchParams({ limit: '100' });
+  for (const name of ['q', 'ip', 'kind']) {
+    const value = String(form.get(name) || '').trim();
+    if (value) params.set(name, value);
+  }
+  try {
+    soc.network = await api(`/api/v1/soc/network?${params}`);
+  } catch (error) {
+    soc.network = { error: error.message, events: [], counts_1h: {} };
+  }
+  renderSocNetwork();
+}
+
+function socNetEndpoints(event) {
+  const side = (ip, port) => (ip ? `${ip}${port !== null && port !== undefined ? `:${port}` : ''}` : '?');
+  return `${side(event.src_ip, event.src_port)} → ${side(event.dst_ip, event.dst_port)}`;
+}
+
+function socNetRow(event, highlight = false) {
+  return el('tr', { class: highlight ? 'soc-net-match' : '' },
+    el('td', { class: 'mono' }, socTime(event.ts)),
+    el('td', {}, el('span', { class: 'pill' }, SOC_NET_KINDS[event.kind] || event.kind)),
+    el('td', { class: 'soc-net-summary', title: JSON.stringify(event.data || {}, null, 1) }, event.summary || ''),
+    el('td', {}, event.device_id
+      ? el('button', { class: 'link', onclick: () => openDevice(event.device_id) }, event.device_name || event.device_id) : ''),
+    el('td', { class: 'mono small' }, socNetEndpoints(event)));
+}
+
+function renderSocNetwork() {
+  const body = $('#soc-network-rows');
+  const note = $('#soc-network-note');
+  const n = soc.network;
+  body.innerHTML = '';
+  if (!n) return;
+  const counts = n.counts_1h || {};
+  $('#soc-network-counts').textContent = Object.keys(SOC_NET_KINDS)
+    .map((k) => `${(counts[k] || 0).toLocaleString()} ${SOC_NET_KINDS[k].toLowerCase()}`).join(' · ') + ' in the last hour';
+  if (n.error) { note.textContent = n.error; return; }
+  for (const event of n.events) body.append(socNetRow(event));
+  if (!n.enabled) note.textContent = 'Zeek is not enabled, so no network activity is recorded. deploy/zeek/setup-zeek.sh sets it up.';
+  else if (!n.events.length) note.textContent = 'No network activity matches.';
+  else note.textContent = `Newest ${n.events.length} records. Zeek keeps them for a few days; alerts keep their own evidence.`;
+}
+
+async function socAlertNetwork(alert, holder) {
+  let body;
+  try {
+    body = await api(`/api/v1/soc/alerts/${encodeURIComponent(alert.alert_id)}/network`);
+  } catch {
+    if (soc.selected === alert) holder.replaceChildren(el('p', { class: 'small muted' }, 'Network evidence could not be loaded.'));
+    return;
+  }
+  if (soc.selected !== alert) return;
+  if (!body.events.length) {
+    const why = !body.enabled ? 'Zeek is not enabled.'
+      : body.ips.length ? 'Zeek recorded nothing on these addresses within 5 minutes.' : 'The alert names no address.';
+    holder.replaceChildren(el('p', { class: 'small muted' }, why));
+    return;
+  }
+  const matches = body.events.filter((e) => e.matches_alert).length;
+  holder.replaceChildren(
+    el('p', { class: 'small muted' }, `${body.events.length} records within 5 minutes on ${body.ips.join(', ')}`
+      + (matches ? `; ${matches} from the same connection (highlighted).` : '.')),
+    el('div', { class: 'soc-table-wrap' }, el('table', { class: 'table soc-table soc-net-evidence' },
+      el('tbody', {}, body.events.slice(0, 25).map((e) => socNetRow(e, e.matches_alert))))),
+  );
+}
+
 async function socLoad() {
   if (state.mode !== 'pro') return;
   try {
-    await Promise.all([socRefreshOverview(), socRefreshRules(), socRefreshAlerts(), socRefreshAttack()]);
+    await Promise.all([socRefreshOverview(), socRefreshRules(), socRefreshAlerts(), socRefreshAttack(), socRefreshNetwork()]);
     soc.loaded = true;
     if (soc.selected) renderSocDetail();
   } catch (error) {
@@ -185,6 +260,7 @@ const socScheduleOverview = throttle(() => {
   socRefreshOverview().catch(() => {});
   socRefreshRules().catch(() => {}); // hit counts
   socRefreshAttack();
+  socRefreshNetwork();
 }, 10000);
 
 /* ── rendering: header numbers ─────────────────────────────────── */
@@ -329,7 +405,7 @@ function renderSocSensors() {
         el('strong', {}, sensor.name),
         el('span', { class: `pill ${sensor.state === 'ok' ? 'ok' : sensor.state === 'warn' ? 'warn' : ''}` }, words[sensor.state] || sensor.state)),
       el('span', { class: 'small muted' }, sensor.detail,
-        sensor.last_alert_ts ? `, last alert ${ago(sensor.last_alert_ts)}` : '')));
+        sensor.last_alert_ts ? `, last ${sensor.id === 'zeek' ? 'record' : 'alert'} ${ago(sensor.last_alert_ts)}` : '')));
   }
 }
 
@@ -505,7 +581,8 @@ async function renderSocDetail() {
   if (!alert) { box.append(el('p', { class: 'muted' }, 'Select an alert to see its evidence, rule and history.')); return; }
   const meta = SEVERITY[alert.severity] || SEVERITY.info;
   const status = alertStatus(alert);
-  const rule = soc.rulesById[`${alert.source}|${alert.rule_id}`];
+  const rule = soc.rulesById[`${alert.source}|${alert.rule_id}`]
+    || (['suricata', 'snort'].includes(alert.source) ? soc.rulesById[`signature|${alert.rule_id}`] : undefined);
   const category = alertCategory(alert) || (rule && rule.category);
   const e = alert.evidence || {};
 
@@ -530,7 +607,7 @@ async function renderSocDetail() {
     : (alert.device_name || ''));
   add('Traffic', socEndpoints(alert));
   add('Protocol', e.protocol || e.proto || '');
-  add('Snort class', e.classification || '');
+  add('Classification', e.classification || '');
   if (status !== 'new') add('Status by', [alert.status_by, alert.status_note].filter(Boolean).join(': '));
   box.append(dl);
 
@@ -580,6 +657,10 @@ async function renderSocDetail() {
   box.append(el('h3', {}, 'Evidence'));
   box.append(el('pre', { class: 'pre' }, JSON.stringify(e, null, 2)));
 
+  const network = el('div', { class: 'soc-net-holder' }, el('p', { class: 'small muted' }, 'Loading network evidence…'));
+  box.append(el('h3', {}, 'Network evidence (Zeek)'), network);
+  socAlertNetwork(alert, network);
+
   const history = el('ol', { class: 'soc-history small' }, el('li', { class: 'muted' }, 'Loading history…'));
   box.append(el('h3', {}, 'History'), history);
   try {
@@ -600,6 +681,11 @@ async function renderSocDetail() {
 
 /* ── rendering: rule catalogue ─────────────────────────────────── */
 
+/** Alerts of a catalogue row come from these sources (a signature from either IDS). */
+function socRuleSource(engine) {
+  return engine === 'signature' ? 'suricata,snort' : engine;
+}
+
 function renderSocRules() {
   const body = $('#soc-rule-rows');
   body.innerHTML = '';
@@ -609,18 +695,18 @@ function renderSocRules() {
     .filter((r) => (!engine || r.engine === engine) && (!category || r.category === category))
     .sort((a, b) => (b.hits_24h - a.hits_24h) || (b.hits_7d - a.hits_7d)
       || (SEVERITY[b.severity].rank - SEVERITY[a.severity].rank) || a.rule_id.localeCompare(b.rule_id));
-  const stateWord = { active: 'active', inert: 'waiting for data', off: 'Snort off' };
+  const stateWord = { active: 'active', inert: 'waiting for data', off: 'IDS off' };
   for (const r of rows) {
     const meta = SEVERITY[r.severity] || SEVERITY.info;
     body.append(el('tr', {
       class: `sev-${r.severity}`,
       tabindex: '0',
       title: r.description,
-      onclick: () => socFilterRule(r.engine, r.rule_id, r.name),
-      onkeydown: (event) => { if (event.key === 'Enter') socFilterRule(r.engine, r.rule_id, r.name); },
+      onclick: () => socFilterRule(socRuleSource(r.engine), r.rule_id, r.name),
+      onkeydown: (event) => { if (event.key === 'Enter') socFilterRule(socRuleSource(r.engine), r.rule_id, r.name); },
     },
     el('td', { class: 'mono nowrap' }, r.rule_id),
-    el('td', {}, r.name, el('div', { class: 'small muted' }, r.engine === 'snort' ? 'Snort 3 signature' : 'Behaviour rule')),
+    el('td', {}, r.name, el('div', { class: 'small muted' }, r.engine === 'signature' ? `Signature${(r.engines || []).length ? ` · ${r.engines.map((n) => SOC_ENGINES[n] || n).join(', ')}` : ''}` : 'Behaviour rule')),
     el('td', {}, soc.categories[r.category] || r.category || '—'),
     el('td', { class: 'nowrap' }, el('span', { class: 'sev' }, icon(meta.icon), ` ${meta.label}`)),
     el('td', { class: 'mono small' }, (r.mitre || []).join(', ') || '—'),
@@ -679,7 +765,7 @@ async function socOpenTechnique(id, scroll = false) {
   box.append(el('h3', {}, 'SentryPi rules that detect it'));
   box.append(t.rules.length
     ? el('ul', { class: 'small' }, t.rules.map((r) => el('li', {},
-      el('button', { class: 'soc-link', onclick: () => socFilterRule(r.engine, r.rule_id, r.name) }, el('span', { class: 'mono' }, r.rule_id), ` ${r.name}`))))
+      el('button', { class: 'soc-link', onclick: () => socFilterRule(socRuleSource(r.engine), r.rule_id, r.name) }, el('span', { class: 'mono' }, r.rule_id), ` ${r.name}`))))
     : el('p', { class: 'small muted' }, 'No SentryPi rule maps to this technique.'));
   box.append(el('h3', {}, 'Recent alerts'));
   box.append(t.recent_alerts.length
@@ -717,6 +803,12 @@ function socWire() {
     socRefreshOverview().catch((e) => toast(e.message, 'error'));
   });
   $('#soc-pause').addEventListener('click', socTogglePause);
+  let netTyping = null;
+  $('#soc-network-filters').addEventListener('submit', (event) => event.preventDefault());
+  $('#soc-network-filters').addEventListener('input', (event) => {
+    clearTimeout(netTyping);
+    netTyping = setTimeout(socRefreshNetwork, event.target.tagName === 'SELECT' ? 0 : 400);
+  });
   $('#soc-rule-engine').addEventListener('change', renderSocRules);
   $('#soc-rule-category').addEventListener('change', renderSocRules);
   $('#soc-attack-domain').addEventListener('change', (event) => {

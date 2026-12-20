@@ -1,0 +1,30 @@
+%YAML 1.1
+---
+# SentryPi's Suricata settings, loaded on top of the stock configuration:
+#
+#   suricata -c /etc/suricata/suricata.yaml --include /etc/suricata/sentrypi.yaml ...
+#
+# deploy/suricata/setup-suricata.sh installs this file and the systemd unit that passes
+# --include (Suricata 7.0 or later). It changes only what SentryPi depends on:
+#
+# * the rules: SentryPi's own signatures, plus the Emerging Threats Open ruleset that
+#   suricata-update writes to suricata.rules (a missing file is skipped with a warning);
+# * the EVE output: alert records only, in eve.json, which SentryPi follows
+#   (SENTRYPI_SURICATA_EVE_LOG). Zeek, not Suricata, records connections and protocols.
+#
+# HOME_NET stays the stock private ranges; the unit narrows it to your LAN with
+# --set vars.address-groups.HOME_NET=... (HOME_NET in setup-suricata.sh).
+
+default-rule-path: /var/lib/suricata/rules
+rule-files:
+  - sentrypi.rules
+  - suricata.rules
+
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      types:
+        - alert:
+            tagged-packets: no

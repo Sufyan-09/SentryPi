@@ -10,7 +10,12 @@ from sentrypi.core.models import Alert, Detection, Severity
 from sentrypi.services.alerts.mitre import MitreMapper
 from sentrypi.services.alerts.pipeline import AlertPipeline
 from sentrypi.services.rules.engine import RuleEngine, load_rules
-from sentrypi.services.soc.catalog import CATEGORIES, DetectionCatalog, parse_snort_rules
+from sentrypi.services.soc.catalog import (
+    CATEGORIES,
+    DetectionCatalog,
+    parse_signature_rules,
+    parse_snort_rules,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SNORT_RULES = ROOT / "config" / "snort" / "rules" / "sentrypi.rules"
@@ -88,24 +93,28 @@ def test_multiline_rule_with_parentheses_in_content(tmp_path):
 
 def test_lookup_by_adapter_rule_id(engine, snort_rules):
     catalog = DetectionCatalog(engine, snort_rules)
-    assert catalog.snort_rule("1:1000001").sid == 1000001
-    assert catalog.snort_rule("1000030").category == "exploitation"
-    assert catalog.snort_rule("3:1000001") is None  # another generator's SID space
-    assert catalog.snort_rule("1:42") is None
+    assert catalog.signature("1:1000001").sid == 1000001
+    assert catalog.signature("1000030").category == "exploitation"
+    assert catalog.signature("3:1000001") is None  # another generator's SID space
+    assert catalog.signature("1:42") is None
     assert catalog.category_for("rules", "SR-09") == "reconnaissance"
     assert catalog.mitre_for("snort", "1:1000030") == ["T1190"]
+    assert catalog.mitre_for("suricata", "1:1000030") == ["T1190"]
 
 
 def test_describe_lists_both_engines_with_hits(engine, snort_rules):
     catalog = DetectionCatalog(engine, snort_rules)
     rows = catalog.describe(
-        {("snort", "1:1000005"): {"hits_24h": 2, "hits_7d": 5, "last_hit": 10.0}}, snort_enabled=False
+        {("snort", "1:1000005"): {"hits_24h": 2, "hits_7d": 5, "last_hit": 10.0},
+         ("suricata", "1:1000005"): {"hits_24h": 1, "hits_7d": 1, "last_hit": 20.0}},
     )
     assert len(rows) == len(engine.specs) + len(snort_rules)
     backdoor = next(r for r in rows if r["rule_id"] == "1:1000005")
-    assert backdoor["engine"] == "snort"
-    assert backdoor["hits_24h"] == 2 and backdoor["hits_7d"] == 5
+    assert backdoor["engine"] == "signature"
+    assert backdoor["hits_24h"] == 3 and backdoor["hits_7d"] == 6 and backdoor["last_hit"] == 20.0
     assert backdoor["state"] == "off"
+    on = catalog.describe({}, engines={"suricata": True})
+    assert next(r for r in on if r["rule_id"] == "1:1000005")["engines"] == ["suricata"]
     assert backdoor["severity"] == "critical"
     sr = next(r for r in rows if r["rule_id"] == "SR-07")
     assert sr["category"] == "command-and-control"
@@ -169,3 +178,17 @@ def test_classify_suricata_and_zeek(engine, snort_rules):
     assert catalog.classify(_alert("zeek", None, note="SSH::Password_Guessing")) == ("brute-force", ["T1110"])
     for category, _mitre in [catalog.classify(_alert("zeek", None, note="Scan::Port_Scan"))]:
         assert category in CATEGORIES
+
+
+SURICATA_RULES = ROOT / "config" / "suricata" / "rules" / "sentrypi.rules"
+
+
+def test_suricata_and_snort_files_hold_the_same_signatures(snort_rules):
+    """Suricata is the signature engine; the optional Snort file must say the same thing."""
+    suricata = {r.sid: r for r in parse_signature_rules(SURICATA_RULES)}
+    snort = {r.sid: r for r in snort_rules}
+    assert set(suricata) == set(snort)
+    for sid, rule in suricata.items():
+        other = snort[sid]
+        assert (rule.msg, rule.rev, rule.priority, rule.classtype, rule.category, rule.mitre) == (
+            other.msg, other.rev, other.priority, other.classtype, other.category, other.mitre), sid

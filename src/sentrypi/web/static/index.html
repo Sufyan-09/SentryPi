@@ -166,10 +166,10 @@
             </select>
             <select name="source" class="compact" aria-label="Detection engine">
               <option value="">All engines</option>
-              <option value="snort">Snort 3</option>
-              <option value="rules">Behaviour rules</option>
               <option value="suricata">Suricata</option>
+              <option value="rules">Behaviour rules</option>
               <option value="zeek">Zeek</option>
+              <option value="snort">Snort 3 (optional)</option>
               <option value="anomaly">Behaviour learning</option>
               <option value="health,system,scan">System and scans</option>
             </select>
@@ -208,19 +208,45 @@
           </div>
         </div>
 
+        <div class="card soc-wide" id="soc-network-card">
+          <div class="card-head">
+            <h2>Network activity <span class="muted small">(Zeek)</span></h2>
+            <span id="soc-network-counts" class="muted small"></span>
+          </div>
+          <form id="soc-network-filters" class="soc-filters" role="search">
+            <label class="soc-search"><span class="visually-hidden">Search network activity</span>
+              <input name="q" type="search" maxlength="100" placeholder="Search host names, URLs, queries"></label>
+            <input name="ip" class="compact" maxlength="45" placeholder="Address" aria-label="Address" spellcheck="false">
+            <select name="kind" class="compact" aria-label="Kind of record">
+              <option value="">All records</option>
+              <option value="conn">Connections</option>
+              <option value="dns">DNS lookups</option>
+              <option value="http">Web requests</option>
+              <option value="ssl">TLS sessions</option>
+            </select>
+          </form>
+          <div class="soc-table-wrap">
+            <table class="table soc-table">
+              <thead><tr><th>Time</th><th>Kind</th><th>What happened</th><th>Device</th><th>Source → destination</th></tr></thead>
+              <tbody id="soc-network-rows"></tbody>
+            </table>
+          </div>
+          <p id="soc-network-note" class="muted small"></p>
+        </div>
+
         <div class="card soc-wide">
           <div class="card-head">
             <h2>Detection rules</h2>
             <div class="row">
               <select id="soc-rule-engine" class="compact" aria-label="Rule engine">
-                <option value="">Both engines</option>
-                <option value="snort">Snort 3 signatures</option>
+                <option value="">Both kinds</option>
+                <option value="signature">Signatures (Suricata)</option>
                 <option value="rules">Behaviour rules</option>
               </select>
               <select id="soc-rule-category" class="compact" aria-label="Kind of activity"><option value="">All kinds</option></select>
             </div>
           </div>
-          <p class="muted small">Snort 3 signatures match single packets and connections; behaviour rules watch each device over time. Click a rule to list its alerts.</p>
+          <p class="muted small">Signatures, run by Suricata, match single packets and connections; behaviour rules watch each device over time. Click a rule to list its alerts.</p>
           <div class="soc-table-wrap">
             <table class="table soc-table">
               <thead><tr><th>Rule</th><th>Name</th><th>Kind</th><th>Severity</th><th>MITRE ATT&amp;CK</th><th>24 h</th><th>7 days</th><th>Last hit</th><th>State</th></tr></thead>

@@ -1,0 +1,14 @@
+# Daily refresh of the Emerging Threats Open ruleset for Suricata (EXAMPLE).
+# Installed by deploy/suricata/setup-suricata.sh with suricata-update.timer.
+# suricata-update rewrites /var/lib/suricata/rules/suricata.rules and then asks Suricata
+# to reload its rules; SentryPi's own sentrypi.rules beside it is left alone.
+
+[Unit]
+Description=Update Suricata's Emerging Threats Open rules
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/suricata-update --quiet
+ExecStartPost=-/bin/systemctl reload suricata

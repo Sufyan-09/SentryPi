@@ -5,14 +5,16 @@ Two engines produce rule alerts:
 * the **static rules** (``config/static_rules.yaml``, evaluated by
   :class:`~sentrypi.services.rules.engine.RuleEngine`): behaviour over time windows,
   such as volume, fan-out, new devices and blocklisted contacts;
-* **Snort 3** (``config/snort/rules/sentrypi.rules``): signatures on single packets
-  and flows, such as exploits, scans, brute force and botnet traffic.
+* **signatures** (``config/suricata/rules/sentrypi.rules``) on single packets and
+  flows, such as exploits, scans, brute force and botnet traffic. Suricata is the
+  signature engine; the optional Snort 3 engine runs the same signatures under the
+  same SIDs (``config/snort/rules/sentrypi.rules``), so one catalogue serves both.
 
-Snort's ``alert_json`` output carries a rule's SID, message and priority but nothing
-about what kind of attack it is. Each SentryPi Snort rule is therefore preceded by a
-``# @soc category=... mitre=...`` comment, which Snort ignores and this module reads.
-The pipeline uses it to give Snort alerts their MITRE techniques and category, and
-the SOC view uses it to list the rules beside their hit counts.
+An IDS alert carries a rule's SID, message and priority but nothing about what kind of
+attack it is. Each SentryPi signature is therefore preceded by a
+``# @soc category=... mitre=...`` comment, which the engines ignore and this module
+reads. The pipeline uses it to give signature alerts their MITRE techniques and
+category, and the SOC view uses it to list the rules beside their hit counts.
 """
 
 from __future__ import annotations
@@ -121,7 +123,7 @@ _OPTION = re.compile(r"(?P<key>[a-z_]+)\s*:\s*(?P<value>\"(?:[^\"\\]|\\.)*\"|[^;
 
 
 @dataclass(slots=True)
-class SnortRuleInfo:
+class SignatureRule:
     sid: int
     gid: int
     rev: int
@@ -141,43 +143,45 @@ class SnortRuleInfo:
         return SNORT_PRIORITY_SEVERITY.get(self.priority or 3, Severity.MEDIUM)
 
 
-def parse_snort_rules(path: str | Path) -> list[SnortRuleInfo]:
-    """Read a Snort 3 rules file and the ``# @soc`` line above each rule.
+def parse_signature_rules(path: str | Path) -> list[SignatureRule]:
+    """Read a Suricata or Snort 3 rules file and the ``# @soc`` line above each rule.
+
+    Rules may be on one line (Suricata) or span lines inside their parentheses (Snort 3).
 
     Raises ``ValueError`` for a rule with no ``@soc`` line, an unknown category, a
     missing or duplicate SID: the catalogue is the SOC's definition of what each
     alert means, so a gap is a build error rather than a quietly unmapped alert.
     """
     text = Path(path).read_text(encoding="utf-8")
-    rules: list[SnortRuleInfo] = []
+    rules: list[SignatureRule] = []
     pending_meta: dict[str, str] | None = None
     buffer: list[str] = []
     seen: set[int] = set()
 
     def finish(rule_text: str, meta: dict[str, str] | None) -> None:
         if meta is None:
-            raise ValueError(f"Snort rule has no '# @soc' line above it: {rule_text[:80]!r}")
+            raise ValueError(f"signature rule has no '# @soc' line above it: {rule_text[:80]!r}")
         header, _, body = rule_text.partition("(")
         options: dict[str, str] = {}
         for match in _OPTION.finditer(body):
             options.setdefault(match["key"], match["value"].strip().strip('"'))
         if "sid" not in options:
-            raise ValueError(f"Snort rule without sid: {rule_text[:80]!r}")
+            raise ValueError(f"signature rule without sid: {rule_text[:80]!r}")
         sid = int(options["sid"])
         if sid in seen:
-            raise ValueError(f"duplicate Snort sid {sid}")
+            raise ValueError(f"duplicate sid {sid}")
         seen.add(sid)
         category = meta.get("category", "")
         if category not in CATEGORIES:
-            raise ValueError(f"Snort sid {sid}: unknown category {category!r}")
+            raise ValueError(f"sid {sid}: unknown category {category!r}")
         mitre = [m for m in meta.get("mitre", "").split(",") if m]
         priority = int(options["priority"]) if options.get("priority", "").isdigit() else None
         rules.append(
-            SnortRuleInfo(
+            SignatureRule(
                 sid=sid,
                 gid=int(options.get("gid", "1") or 1),
                 rev=int(options.get("rev", "1") or 1),
-                msg=options.get("msg", f"Snort rule {sid}"),
+                msg=options.get("msg", f"signature {sid}"),
                 classtype=options.get("classtype", ""),
                 priority=priority,
                 category=category,
@@ -206,7 +210,7 @@ def parse_snort_rules(path: str | Path) -> list[SnortRuleInfo]:
             finish(" ".join(buffer), pending_meta)
             buffer, pending_meta, depth = [], None, 0
     if buffer:
-        raise ValueError(f"unterminated Snort rule: {' '.join(buffer)[:80]!r}")
+        raise ValueError(f"unterminated signature rule: {' '.join(buffer)[:80]!r}")
     return rules
 
 
@@ -228,34 +232,37 @@ def _paren_delta(line: str) -> int:
     return delta
 
 
-class DetectionCatalog:
-    """Static rules and Snort rules, looked up by the alert that names them."""
+SIGNATURE_ENGINES = ("suricata", "snort")
 
-    def __init__(self, rules_engine: Any, snort_rules: list[SnortRuleInfo] | None = None,
+
+class DetectionCatalog:
+    """Static rules and SentryPi's signatures, looked up by the alert that names them."""
+
+    def __init__(self, rules_engine: Any, signatures: list[SignatureRule] | None = None,
                  rules_path: Path | None = None) -> None:
         self.rules_engine = rules_engine
         self.rules_path = rules_path or Path("sentrypi.rules")
-        self.snort_rules = list(snort_rules or [])
-        self._snort_by_sid = {r.sid: r for r in self.snort_rules}
+        self.signatures = list(signatures or [])
+        self._by_sid = {r.sid: r for r in self.signatures}
 
     @classmethod
-    def load(cls, rules_engine: Any, snort_rules_path: str | Path) -> DetectionCatalog:
-        path = Path(snort_rules_path)
-        snort: list[SnortRuleInfo] = []
+    def load(cls, rules_engine: Any, signatures_path: str | Path) -> DetectionCatalog:
+        path = Path(signatures_path)
+        signatures: list[SignatureRule] = []
         if path.exists():
-            snort = parse_snort_rules(path)
+            signatures = parse_signature_rules(path)
         else:  # pragma: no cover - the file ships with the package config
-            log.warning("Snort rules file %s not found; SOC catalogue lists static rules only", path)
-        return cls(rules_engine, snort, path)
+            log.warning("signature file %s not found; SOC catalogue lists static rules only", path)
+        return cls(rules_engine, signatures, path)
 
-    def snort_rule(self, rule_id: str | None) -> SnortRuleInfo | None:
-        """``rule_id`` as the Snort adapter writes it: ``gid:sid``, or a bare SID."""
+    def signature(self, rule_id: str | None) -> SignatureRule | None:
+        """``rule_id`` as the IDS adapters write it: ``gid:sid``, or a bare SID."""
         if not rule_id:
             return None
         sid_text = str(rule_id).rsplit(":", 1)[-1]
         if not sid_text.isdigit():
             return None
-        info = self._snort_by_sid.get(int(sid_text))
+        info = self._by_sid.get(int(sid_text))
         if info is None:
             return None
         if ":" in str(rule_id) and str(rule_id).split(":")[0] != str(info.gid):
@@ -263,8 +270,8 @@ class DetectionCatalog:
         return info
 
     def category_for(self, source: str, rule_id: str | None) -> str:
-        if source == "snort":
-            info = self.snort_rule(rule_id)
+        if source in SIGNATURE_ENGINES:
+            info = self.signature(rule_id)
             return info.category if info else ""
         if source == "rules" and rule_id:
             for spec in self.rules_engine.specs:
@@ -276,14 +283,14 @@ class DetectionCatalog:
         """(category, MITRE techniques) for an alert, or ("", []) when nothing is known.
 
         A SentryPi rule's own metadata wins. Otherwise the signature's classification
-        (Snort ``class``, Suricata ``category``) decides, with a default technique only
+        (Suricata ``category``, Snort ``class``) decides, with a default technique only
         where the kind has one clear technique.
         """
         category = self.category_for(alert.source, alert.rule_id)
         mitre = self.mitre_for(alert.source, alert.rule_id)
         if category:
             return category, mitre
-        if alert.source in ("snort", "suricata"):
+        if alert.source in SIGNATURE_ENGINES:
             evidence = alert.evidence or {}
             text = evidence.get("classification") or evidence.get("category") or ""
             category = CLASSIFICATION_CATEGORIES.get(str(text).strip(), "")
@@ -297,13 +304,20 @@ class DetectionCatalog:
         return "", mitre
 
     def mitre_for(self, source: str, rule_id: str | None) -> list[str]:
-        if source == "snort":
-            info = self.snort_rule(rule_id)
+        if source in SIGNATURE_ENGINES:
+            info = self.signature(rule_id)
             return list(info.mitre) if info else []
         return []
 
-    def describe(self, hits: dict[tuple[str, str], dict[str, Any]], *, snort_enabled: bool) -> list[dict[str, Any]]:
-        """Every rule with its hit counts. ``hits`` maps (source, rule_id) to counts."""
+    def describe(self, hits: dict[tuple[str, str], dict[str, Any]], *,
+                 engines: dict[str, bool] | None = None) -> list[dict[str, Any]]:
+        """Every rule with its hit counts. ``hits`` maps (source, rule_id) to counts.
+
+        ``engines`` says which signature engines are on (``{"suricata": True}``). A
+        signature's hits add up both engines, since they run the same rule.
+        """
+        engines = engines or {}
+        on = [name for name in SIGNATURE_ENGINES if engines.get(name)]
         out: list[dict[str, Any]] = []
         for rule in self.rules_engine.describe():
             stats = hits.get(("rules", rule["id"]), {})
@@ -321,25 +335,34 @@ class DetectionCatalog:
                     **_hit_fields(stats),
                 }
             )
-        for snort in self.snort_rules:
-            stats = hits.get(("snort", snort.rule_id), {})
+        for sig in self.signatures:
+            stats = _sum_hits([hits.get((name, sig.rule_id), {}) for name in SIGNATURE_ENGINES])
             out.append(
                 {
-                    "engine": "snort",
-                    "rule_id": snort.rule_id,
-                    "name": snort.msg.removeprefix("SENTRYPI ").strip(),
-                    "description": f"Snort 3 signature {snort.sid} ({snort.classtype or 'unclassified'}): "
-                                   f"{snort.header}",
-                    "category": snort.category,
-                    "severity": snort.severity.value,
-                    "mitre": list(snort.mitre),
-                    "state": "active" if snort_enabled else "off",
-                    "state_detail": "" if snort_enabled else
-                        "Snort is not enabled on this appliance (SENTRYPI_SNORT_ENABLED=1)",
+                    "engine": "signature",
+                    "rule_id": sig.rule_id,
+                    "name": sig.msg.removeprefix("SENTRYPI ").strip(),
+                    "description": f"Signature {sig.sid} ({sig.classtype or 'unclassified'}): {sig.header}",
+                    "category": sig.category,
+                    "severity": sig.severity.value,
+                    "mitre": list(sig.mitre),
+                    "engines": on,
+                    "state": "active" if on else "off",
+                    "state_detail": "" if on else
+                        "No signature engine is enabled (SENTRYPI_SURICATA_ENABLED=1)",
                     **_hit_fields(stats),
                 }
             )
         return out
+
+
+def _sum_hits(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    last = [p["last_hit"] for p in parts if p.get("last_hit")]
+    return {
+        "hits_24h": sum(int(p.get("hits_24h", 0)) for p in parts),
+        "hits_7d": sum(int(p.get("hits_7d", 0)) for p in parts),
+        "last_hit": max(last) if last else None,
+    }
 
 
 def _hit_fields(stats: dict[str, Any]) -> dict[str, Any]:
@@ -348,3 +371,8 @@ def _hit_fields(stats: dict[str, Any]) -> dict[str, Any]:
         "hits_7d": int(stats.get("hits_7d", 0)),
         "last_hit": stats.get("last_hit"),
     }
+
+
+# Names from before Suricata became the signature engine.
+SnortRuleInfo = SignatureRule
+parse_snort_rules = parse_signature_rules

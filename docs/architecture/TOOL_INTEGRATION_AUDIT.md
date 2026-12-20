@@ -139,8 +139,13 @@ That work does not depend on the IDS choice.
 
 ## Primary IDS: decision
 
-**Decided 2026-12-15: Snort 3 is the primary IDS.** The Suricata adapter stays as an
-optional second sensor. The recommendation below was Suricata; it is kept for the record.
+**Decided 2026-12-20: Suricata is the signature engine; Zeek records traffic.** This
+replaces the 2026-12-15 decision (Snort 3 primary). Snort 3 stays as an optional second
+engine running the same signatures (`deploy/snort/`). Suricata setup:
+[`deploy/suricata/README.md`](../../deploy/suricata/README.md).
+
+Earlier: **decided 2026-12-15: Snort 3 is the primary IDS.** The recommendation below was
+Suricata; it is kept for the record.
 
 **Recommendation was Suricata as the primary IDS.** Keep the Snort adapter, fixed, as an optional second
 sensor if the FYP specification requires Snort.

@@ -34,6 +34,27 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   tunnels, crypto mining, SMB and UPnP exposure). Every Snort and behaviour rule now has a
   kind and MITRE techniques, and Snort alerts carry them. Each signature is tested against
   the real Snort 3 binary: it fires on its attack, and ordinary traffic fires none.
+- **Suricata is the signature engine (decided 2026-12-20).** SentryPi's 23 signatures in
+  Suricata syntax (`config/suricata/rules/sentrypi.rules`, same SIDs, kinds and MITRE),
+  an include file (`config/suricata/sentrypi.yaml`), `deploy/suricata/setup-suricata.sh`
+  (installs, adds Emerging Threats Open, validates with `suricata -T` and restores on
+  failure, systemd unit and daily rules update), Suricata sensor health in the SOC, and a
+  CI job running every signature against the real Suricata. Snort 3 stays as an optional
+  second engine with the same signatures. The simulated feed now replays real Suricata
+  EVE alerts (`scripts/record_suricata_alerts.py`); `scripts/record_snort_alerts.py` and
+  its recording are gone.
+- **Zeek records the traffic.** Zeek's `conn`, `dns`, `http` and `ssl` logs become network
+  events (new `network_events` table, kept `SENTRYPI_ZEEK_RETENTION_DAYS`, default 7): a
+  searchable **Network activity** card in the SOC (`GET /api/v1/soc/network`) and **Network
+  evidence (Zeek)** beside each alert (`GET /api/v1/soc/alerts/<id>/network`, 5 minutes
+  either side, the same connection highlighted). `config/zeek/sentrypi.zeek` (JSON logs,
+  home networks as local, certificate notices), `deploy/zeek/setup-zeek.sh`, a Zeek sensor
+  row, real-Zeek tests in CI, and replayed Zeek logs on mock hardware.
+- **MITRE ATT&CK library.** An offline copy of ATT&CK 20.1 (Enterprise and ICS: 810
+  techniques, mitigations, groups, revoked IDs; `scripts/update_mitre_attack.py`, pinned by
+  SHA-256). The SOC shows a coverage matrix (what SentryPi detects, what fired in 7 days)
+  and each technique's description, mitigations, groups, rules and recent alerts
+  (`GET /api/v1/soc/attack`, `/soc/attack/<id>`); alerts can be filtered by technique.
 - **Threat-intel enrichment.** The CrowdSec, AlienVault OTX and AbuseIPDB connectors were
   built but never called. New alerts that name a public address (`src_ip`, `dst_ip`,
   `dest_ip`, `remote_ip`) are now looked up on a background thread, and a short summary
@@ -97,6 +118,8 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Fixed
+- **Revoked ATT&CK technique.** T0839 (Module Firmware) was revoked by MITRE; the four
+  behaviour rules that used it now name its replacement, T1693.002.
 - In simulation the dashboard said "0s ago" for alerts from earlier simulated minutes:
   relative times used the browser's clock, which the simulated clock runs ahead of. They
   now use the appliance's clock (`now` in `/api/v1/status` and the SOC overview).
