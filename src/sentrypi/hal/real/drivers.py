@@ -360,6 +360,28 @@ class PiHealth:
         self.vcgencmd = cfg.get("vcgencmd") or "/usr/bin/vcgencmd"
         self.data_dir = Path(data_dir)
 
+    def process_running(self, name: str, proc: Path = Path("/proc")) -> bool | None:
+        """Look for a process by command name in ``/proc/<pid>/comm``; no signals sent.
+
+        Returns None where ``/proc`` cannot be read (not Linux, or a restricted mount).
+        A process in another PID namespace (a container) is not visible from here.
+        """
+        if not proc.is_dir():
+            return None
+        try:
+            entries = list(proc.iterdir())
+        except OSError:
+            return None
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                if (entry / "comm").read_text(encoding="utf-8", errors="replace").strip() == name:
+                    return True
+            except OSError:
+                continue  # the process ended, or we may not read it
+        return False
+
     def _cpu_temp(self) -> float:
         try:
             return int(Path(self.thermal_path).read_text().strip()) / 1000.0

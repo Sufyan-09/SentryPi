@@ -40,7 +40,77 @@ CATEGORIES: dict[str, str] = {
     "new-device": "Unreviewed devices",
     "anomaly": "Unusual activity",
     "availability": "Device availability",
+    "denial-of-service": "Denial of service",
     "policy": "Risky configuration",
+}
+
+# Snort and Suricata classification text (classification.config / Snort 3's
+# default_classifications) -> category. Used for signatures that carry no "# @soc"
+# line: the Snort 3 community ruleset, and every Suricata alert.
+CLASSIFICATION_CATEGORIES: dict[str, str] = {
+    "Not Suspicious Traffic": "anomaly",
+    "Unknown Traffic": "anomaly",
+    "Potentially Bad Traffic": "anomaly",
+    "Attempted Information Leak": "reconnaissance",
+    "Information Leak": "reconnaissance",
+    "Large Scale Information Leak": "exfiltration",
+    "Attempted Denial of Service": "denial-of-service",
+    "Denial of Service": "denial-of-service",
+    "Detection of a Denial of Service Attack": "denial-of-service",
+    "Attempted User Privilege Gain": "exploitation",
+    "Unsuccessful User Privilege Gain": "exploitation",
+    "Successful User Privilege Gain": "exploitation",
+    "Attempted Administrator Privilege Gain": "exploitation",
+    "Successful Administrator Privilege Gain": "exploitation",
+    "Decode of an RPC Query": "reconnaissance",
+    "Executable code was detected": "exploitation",
+    "A suspicious string was detected": "anomaly",
+    "A suspicious filename was detected": "malware",
+    "An attempted login using a suspicious username was detected": "brute-force",
+    "A system call was detected": "exploitation",
+    "A TCP connection was detected": "anomaly",
+    "A Network Trojan was detected": "malware",
+    "A client was using an unusual port": "anomaly",
+    "Detection of a Network Scan": "reconnaissance",
+    "Detection of a non-standard protocol or event": "anomaly",
+    "Generic Protocol Command Decode": "anomaly",
+    "Access to a potentially vulnerable web application": "exploitation",
+    "Web Application Attack": "exploitation",
+    "Misc activity": "anomaly",
+    "Misc Attack": "exploitation",
+    "Generic ICMP event": "anomaly",
+    "Inappropriate Content was Detected": "policy",
+    "Potential Corporate Privacy Violation": "policy",
+    "Attempt to login by a default username and password": "brute-force",
+    "Sensitive Data": "policy",
+    "Known malicious file or file based exploit": "malware",
+    "Known malware command and control traffic": "command-and-control",
+    "Known client side exploit attempt": "exploitation",
+}
+
+# Zeek notice types (``note``), matched exactly, then by their "Module::" prefix.
+ZEEK_NOTE_CATEGORIES: dict[str, str] = {
+    "SSH::Password_Guessing": "brute-force",
+    "SSH::Login_By_Password_Guesser": "brute-force",
+    "FTP::Bruteforcing": "brute-force",
+    "HTTP::SQL_Injection_Attacker": "exploitation",
+    "HTTP::SQL_Injection_Victim": "exploitation",
+    "Software::Vulnerable_Version": "policy",
+    "Scan::": "reconnaissance",
+    "Traceroute::": "reconnaissance",
+    "SSL::": "policy",
+    "DNS::": "anomaly",
+    "Weird::": "anomaly",
+    "CaptureLoss::": "availability",
+}
+
+# MITRE technique for a classified signature that has no mapping of its own. Only the
+# kinds with one clear technique get one; the rest stay empty rather than guessed.
+CATEGORY_DEFAULT_MITRE: dict[str, list[str]] = {
+    "reconnaissance": ["T1046"],
+    "brute-force": ["T1110"],
+    "exploitation": ["T1190"],
+    "denial-of-service": ["T0814"],
 }
 
 SNORT_PRIORITY_SEVERITY = {1: Severity.CRITICAL, 2: Severity.HIGH, 3: Severity.MEDIUM, 4: Severity.LOW}
@@ -161,8 +231,10 @@ def _paren_delta(line: str) -> int:
 class DetectionCatalog:
     """Static rules and Snort rules, looked up by the alert that names them."""
 
-    def __init__(self, rules_engine: Any, snort_rules: list[SnortRuleInfo] | None = None) -> None:
+    def __init__(self, rules_engine: Any, snort_rules: list[SnortRuleInfo] | None = None,
+                 rules_path: Path | None = None) -> None:
         self.rules_engine = rules_engine
+        self.rules_path = rules_path or Path("sentrypi.rules")
         self.snort_rules = list(snort_rules or [])
         self._snort_by_sid = {r.sid: r for r in self.snort_rules}
 
@@ -174,7 +246,7 @@ class DetectionCatalog:
             snort = parse_snort_rules(path)
         else:  # pragma: no cover - the file ships with the package config
             log.warning("Snort rules file %s not found; SOC catalogue lists static rules only", path)
-        return cls(rules_engine, snort)
+        return cls(rules_engine, snort, path)
 
     def snort_rule(self, rule_id: str | None) -> SnortRuleInfo | None:
         """``rule_id`` as the Snort adapter writes it: ``gid:sid``, or a bare SID."""
@@ -199,6 +271,30 @@ class DetectionCatalog:
                 if spec.id == rule_id:
                     return str(spec.category)
         return ""
+
+    def classify(self, alert: Any) -> tuple[str, list[str]]:
+        """(category, MITRE techniques) for an alert, or ("", []) when nothing is known.
+
+        A SentryPi rule's own metadata wins. Otherwise the signature's classification
+        (Snort ``class``, Suricata ``category``) decides, with a default technique only
+        where the kind has one clear technique.
+        """
+        category = self.category_for(alert.source, alert.rule_id)
+        mitre = self.mitre_for(alert.source, alert.rule_id)
+        if category:
+            return category, mitre
+        if alert.source in ("snort", "suricata"):
+            evidence = alert.evidence or {}
+            text = evidence.get("classification") or evidence.get("category") or ""
+            category = CLASSIFICATION_CATEGORIES.get(str(text).strip(), "")
+        elif alert.source == "zeek":
+            note = str((alert.evidence or {}).get("note") or "")
+            category = ZEEK_NOTE_CATEGORIES.get(note) or ZEEK_NOTE_CATEGORIES.get(
+                note.split("::", 1)[0] + "::" if "::" in note else "", ""
+            )
+        if category:
+            return category, mitre or list(CATEGORY_DEFAULT_MITRE.get(category, []))
+        return "", mitre
 
     def mitre_for(self, source: str, rule_id: str | None) -> list[str]:
         if source == "snort":

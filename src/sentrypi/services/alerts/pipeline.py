@@ -89,10 +89,10 @@ class AlertPipeline:
                 # system alerts are resolved by category.
                 alert.mitre = self._resolve_mitre(alert)
 
-        if self.catalog is not None and alert.rule_id:
+        if self.catalog is not None:
+            category, techniques = self.catalog.classify(alert)
             if not alert.mitre:
-                alert.mitre = self.catalog.mitre_for(alert.source, alert.rule_id)
-            category = self.catalog.category_for(alert.source, alert.rule_id)
+                alert.mitre = techniques
             if category:
                 alert.evidence.setdefault("soc_category", category)
 

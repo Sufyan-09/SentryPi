@@ -112,6 +112,10 @@ class Settings(BaseSettings):
     snort_daq_dir: str | None = None
     snort_cpu_quota: str = "50%"              # informational; set CPUQuota in the unit
     snort_memory_max: str = "512M"            # informational; set MemoryMax in the unit
+    # Mock hardware only: replay alerts recorded from a real Snort 3 into a local
+    # alert log (sentrypi.sim.ids_replay), so the SOC view has data without Snort.
+    # The command line turns it on for HAL=mock unless SENTRYPI_SIM_IDS=0.
+    sim_ids: bool | None = None
 
     # --- Suricata optional IDS integration (M35 / FR-11) ---
     # Suricata runs as an independent, operator-managed process; SentryPi only reads

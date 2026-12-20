@@ -17,6 +17,18 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   history; most frequent rules and devices; and the full detection-rule catalogue with hit
   counts. New `GET /api/v1/soc/overview`, `/soc/alerts`, `/soc/rules` (Professional mode
   only). See `docs/architecture/SOC.md`.
+- **SOC end to end.** Response actions in the SOC alert detail (*Isolate device*, *Block
+  address*) through the confirm-and-audit flow, linked to the alert. Snort sensor health:
+  whether a Snort process is running (new `SystemHealth.process_running` in the HAL),
+  whether Snort's installed `sentrypi.rules` matches SentryPi's, and the community ruleset
+  size. Community Snort rules, Suricata and Zeek alerts get a kind (and a default MITRE
+  technique where one is clear) from their own classification. `deploy/snort/setup-snort.sh`
+  sets up an installed Snort in one step and validates before changing anything.
+- **Simulated Snort feed on mock hardware.** The command line replays alerts recorded from
+  the real Snort 3 binary (`config/snort/sim/recorded_alerts.jsonl`, produced by
+  `scripts/record_snort_alerts.py`) through the normal Snort adapter, so the SOC view has
+  live data without a Pi. Off with `--no-sim-ids` / `SENTRYPI_SIM_IDS=0`; never with lab
+  or real hardware.
 - **Detection rule set.** SentryPi's Snort 3 signatures grow from 3 to 23 (scans, brute
   force, default logins, exploit attempts, IoT malware, botnet and Tor traffic, ICMP
   tunnels, crypto mining, SMB and UPnP exposure). Every Snort and behaviour rule now has a
@@ -85,6 +97,9 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Fixed
+- In simulation the dashboard said "0s ago" for alerts from earlier simulated minutes:
+  relative times used the browser's clock, which the simulated clock runs ahead of. They
+  now use the appliance's clock (`now` in `/api/v1/status` and the SOC overview).
 - Switching to Professional mode left the live event stream filtered for Home mode, so new
   alerts showed no rule ID or evidence until the page was reloaded. The stream now
   reconnects on a mode change. A burst of serious alerts now shows one counting toast

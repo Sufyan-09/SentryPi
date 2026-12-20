@@ -65,6 +65,7 @@ server.
 | `SENTRYPI_SNORT_DAQ_DIR` | `str | None` | *(empty)* |
 | `SENTRYPI_SNORT_CPU_QUOTA` | `str` | `'50%'` |
 | `SENTRYPI_SNORT_MEMORY_MAX` | `str` | `'512M'` |
+| `SENTRYPI_SIM_IDS` | `bool | None` | *(empty)* |
 | `SENTRYPI_SURICATA_ENABLED` | `bool` | `False` |
 | `SENTRYPI_SURICATA_EVE_LOG` | `str` | `'/var/log/suricata/eve.json'` |
 | `SENTRYPI_SURICATA_BINARY` | `str` | `'suricata'` |
@@ -108,4 +109,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-95 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+96 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

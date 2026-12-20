@@ -21,6 +21,48 @@ Acknowledge, resolve, dismiss (with an optional mute) and reopen work from the d
 and use the same alert-lifecycle API as the Overview feed. Clicking a rule anywhere lists
 only that rule's alerts.
 
+**Respond** in the detail panel offers *Isolate device* (block its hardware address) when
+the alert names a device, and *Block &lt;address&gt;* when the traffic has an outside party
+(an IPv4 address that is not private, loopback, link-local or multicast). Both use the
+device drawer's REQUEST → CONFIRM → EXECUTE → AUDIT flow: nothing is applied until the
+confirmation dialog is accepted, and the activity log links the action to the alert.
+SentryPi still never blocks on its own.
+
+### Sensors
+
+| Sensor row | What it checks |
+|---|---|
+| Snort 3 IDS | ingestion on; alert log present; a `snort` process visible (asked of the HAL; `crit` if Snort is not running); the installed `sentrypi.rules` is byte-identical to SentryPi's copy (`warn` if outdated or missing: rerun `deploy/snort/setup-snort.sh`); size of the community ruleset when installed |
+| Suricata, Zeek | ingestion on and log present |
+| Behaviour rules, learning | rules active vs. waiting for a data set; device models |
+
+### Without Snort: the simulated feed
+
+On mock hardware the command line (`sentrypi`, `python -m sentrypi.app`) replays alerts
+recorded from the real Snort 3 binary, so the SOC view can be developed and demonstrated
+without a Pi or an attack. `sentrypi.sim.ids_replay` appends lines from
+`config/snort/sim/recorded_alerts.jsonl` to `data/sim/snort/alert_json.txt` at random
+intervals of simulated time (about one attack every 10 simulated minutes; scans and
+brute force arrive as short bursts), with the time set to the simulated clock and the
+recording's home addresses replaced by known devices. The ordinary Snort adapter follows
+that file, so everything after it is the production path. The sensor row says
+"simulated".
+
+* Turn it off with `--no-sim-ids` or `SENTRYPI_SIM_IDS=0`. Tests and `create_app()` leave it
+  off unless asked. It refuses to start with lab or real hardware.
+* The recording has one alert per signature and is produced, not written:
+  `python scripts/record_snort_alerts.py` runs Snort on each rule's test pcap.
+  `tests/unit/test_ids_replay.py` fails when a rule changes and the recording does not.
+
+### Alerts from rules SentryPi did not write
+
+Community-ruleset Snort alerts, Suricata alerts and Zeek notices carry no `# @soc` line.
+They get a kind from the engine's own classification (Snort `class`, Suricata
+`category`, Zeek `note` such as `SSH::Password_Guessing` or any `Scan::` notice), and a
+default MITRE technique only where the kind has one clear technique (scanning T1046,
+password guessing T1110, exploits T1190, denial of service T0814). Unknown
+classifications are left without a kind rather than guessed.
+
 The view reuses the dashboard's single event stream (no second connection). Changing mode
 now reconnects the stream, because the server filters it by the mode the session had when
 it connected: before this, alerts arriving after a switch to Professional mode had no
@@ -80,7 +122,11 @@ never quietly left without a kind.
 3. Run `pytest -m snort` (needs Snort 3, `deploy/snort/build-snort3.sh`). It checks that
    Snort accepts the file, that the new rule fires on its packets and on nothing else, and
    that ordinary home traffic fires no rule. CI runs the same tests in the `snort` job.
-4. Copy the file to the Pi's rule directory and reload Snort (`deploy/snort/README.md`).
+4. Run `python scripts/record_snort_alerts.py` to refresh the simulated feed's recording.
+5. On the Pi, rerun `sudo bash deploy/snort/setup-snort.sh`: it installs the new file,
+   validates it with `snort -T` (putting the old file back if Snort rejects it) and
+   restarts Snort. Until then the SOC's Snort sensor reports the installed rules as
+   outdated.
 
 A behaviour rule is a YAML entry in `config/static_rules.yaml`; give it a `category`.
 
@@ -89,5 +135,9 @@ A behaviour rule is a YAML entry in `config/static_rules.yaml`; give it a `categ
 * Snort signatures are tested against crafted packets, not yet against live traffic on a
   Pi. Thresholds (`detection_filter`) may need tuning for a busy network.
 * Rule thresholds are edited in the files, not from the dashboard.
-* Snort reports the rule file SentryPi ships in `config/`; if the Pi's installed copy is
-  older, the catalogue can name rules Snort is not running.
+* The catalogue lists the rule file SentryPi ships in `config/`; when the Pi's installed
+  copy differs, the Snort sensor row says so (see Sensors), but the catalogue still lists
+  SentryPi's version.
+* The Snort process check sees processes in SentryPi's own PID namespace only; Snort in a
+  container shows as "process not visible from here".
+* Response actions block IPv4 addresses only (the remediation service's limit).

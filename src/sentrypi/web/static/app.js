@@ -77,9 +77,20 @@ function bytes(value) {
   return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
 }
 
+/* The appliance's clock, in epoch seconds. In simulation it runs ahead of the browser's
+ * (--speed), so "how long ago" must be measured against the server's now, not the
+ * browser's. noteServerNow() records the difference from any response that carries it. */
+let serverClockOffset = 0;
+function noteServerNow(now) {
+  if (Number.isFinite(Number(now))) serverClockOffset = Number(now) - Date.now() / 1000;
+}
+function serverNow() {
+  return Date.now() / 1000 + serverClockOffset;
+}
+
 function ago(ts) {
   if (!ts) return '—';
-  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts)));
+  const seconds = Math.max(0, Math.floor(serverNow() - Number(ts)));
   if (seconds < 60) return `${seconds}s ago`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
@@ -867,12 +878,12 @@ function closeDrawer() {
 
 /* ── remediation (two-phase) ────────────────────────────────────── */
 
-async function requestRemediation(action, target, deviceId, label) {
+async function requestRemediation(action, target, deviceId, label, alertId) {
   let request;
   try {
     request = await api('/api/v1/remediation/request', {
       method: 'POST',
-      body: JSON.stringify({ action, target, device_id: deviceId }),
+      body: JSON.stringify({ action, target, device_id: deviceId, alert_id: alertId || null }),
     });
   } catch (error) {
     toast(error.message, 'error');
@@ -1152,6 +1163,7 @@ async function refreshAll() {
     state.devices = devices;
     state.counts = counts;
     state.status = status;
+    noteServerNow(status.now);
 
     $('#env-pill').textContent = status.env;
     $('#hal-pill').textContent = status.hal;

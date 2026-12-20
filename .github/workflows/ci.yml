@@ -444,6 +444,9 @@ jobs:
           python -m pytest -m snort -ra -o addopts=""
           --junitxml=reports/junit-snort.xml
 
+      - name: setup-snort.sh installs and validates (no systemd)
+        run: NO_SYSTEMD=1 PREFIX="$SNORT_PREFIX" bash deploy/snort/setup-snort.sh
+
       - name: Snort test report (no skips allowed)
         if: ${{ !cancelled() }}
         run: >-

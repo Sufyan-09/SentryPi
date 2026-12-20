@@ -12,7 +12,7 @@ Last checked: **2026-12-16**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **768 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 27
+* **784 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 27
   more, marked `snort`, run the real Snort 3 binary and are deselected by default
   [`pytest -m snort`, after `deploy/snort/build-snort3.sh`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
@@ -76,7 +76,10 @@ These need the project supervisor. They block the work listed next to them.
 5. **SOC features.** Started: the SOC tab (live alerts, timeline, filters, evidence, rule
    catalogue) and a defined detection rule set of 23 Snort 3 signatures and 21 behaviour
    rules, each with a kind and MITRE techniques ([`architecture/SOC.md`](architecture/SOC.md)).
-   Still to do: tune thresholds on live traffic on the Pi.
+   Since then: response actions (isolate device, block address), Snort sensor health
+   (process, installed rules, community ruleset), classification of community/Suricata/Zeek
+   alerts, one-step `deploy/snort/setup-snort.sh`, and a simulated Snort feed (recorded real
+   alerts) on mock hardware. Still to do: tune thresholds on live traffic on the Pi.
 
 ## Where things are
 

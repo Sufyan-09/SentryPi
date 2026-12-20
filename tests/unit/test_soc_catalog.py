@@ -141,3 +141,31 @@ def test_pipeline_gives_snort_alerts_mitre_and_category(engine, snort_rules):
     stored = repo.rows[0]
     assert stored.mitre == ["T1190"]
     assert stored.evidence["soc_category"] == "exploitation"
+
+
+# --------------------------------------------------------------------------- classify
+def _alert(source, rule_id=None, **evidence):
+    return Alert(alert_id="al-x", ts=0.0, severity=Severity.HIGH, title="t", source=source,
+                 rule_id=rule_id, evidence=evidence)
+
+
+def test_classify_prefers_sentrypi_metadata(engine, snort_rules):
+    catalog = DetectionCatalog(engine, snort_rules)
+    category, mitre = catalog.classify(_alert("snort", "1:1000030", classification="Attempted Administrator Privilege Gain"))
+    assert category == "exploitation" and "T1190" in mitre
+
+
+def test_classify_community_rule_by_classtype(engine, snort_rules):
+    catalog = DetectionCatalog(engine, snort_rules)
+    category, mitre = catalog.classify(_alert("snort", "1:2023", classification="Attempted Denial of Service"))
+    assert category == "denial-of-service" and mitre == ["T0814"]
+    category, mitre = catalog.classify(_alert("snort", "1:2024", classification="Something Snort never says"))
+    assert (category, mitre) == ("", [])
+
+
+def test_classify_suricata_and_zeek(engine, snort_rules):
+    catalog = DetectionCatalog(engine, snort_rules)
+    assert catalog.classify(_alert("suricata", "2:1", category="Detection of a Network Scan"))[0] == "reconnaissance"
+    assert catalog.classify(_alert("zeek", None, note="SSH::Password_Guessing")) == ("brute-force", ["T1110"])
+    for category, _mitre in [catalog.classify(_alert("zeek", None, note="Scan::Port_Scan"))]:
+        assert category in CATEGORIES

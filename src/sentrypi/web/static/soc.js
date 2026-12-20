@@ -138,6 +138,7 @@ const socReloadSoon = throttle(() => {
 
 async function socRefreshOverview() {
   soc.overview = await api(`/api/v1/soc/overview?window=${soc.window}`);
+  noteServerNow(soc.overview.now);
   soc.categories = soc.overview.categories || soc.categories;
   fillCategorySelects();
   renderSocKpis();
@@ -546,6 +547,22 @@ async function renderSocDetail() {
   }
   box.append(el('div', { class: 'row wrap' }, actions));
 
+  // Response: the same REQUEST -> CONFIRM -> EXECUTE -> AUDIT flow as the device drawer,
+  // with the alert linked in the activity log. Nothing is applied until confirmed.
+  const respond = [];
+  if (alert.device_id) {
+    respond.push(el('button', { class: 'small', onclick: () => socIsolateDevice(alert) }, 'Isolate device…'));
+  }
+  const remote = socRemoteAddress(e);
+  if (remote) {
+    respond.push(el('button', { class: 'small', onclick: () => requestRemediation('block_ip', remote, alert.device_id || null, `Block ${remote}`, alert.alert_id) }, `Block ${remote}…`));
+  }
+  if (respond.length) {
+    box.append(el('h3', {}, 'Respond'));
+    box.append(el('div', { class: 'row wrap' }, respond));
+    box.append(el('p', { class: 'small muted' }, 'Nothing is applied until you confirm. Every action is written to the activity log.'));
+  }
+
   box.append(el('h3', {}, 'Evidence'));
   box.append(el('pre', { class: 'pre' }, JSON.stringify(e, null, 2)));
 
@@ -645,3 +662,31 @@ function socWire() {
 }
 
 socWire();
+
+/* ── response actions ───────────────────────────────────────────── */
+
+const SOC_PRIVATE_V4 = [/^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^127\./, /^169\.254\./, /^0\./, /^2(2[4-9]|[3-5]\d)\./];
+
+/** The outside party of an alert (an IPv4 address that is not on the home network), if any. */
+function socRemoteAddress(evidence) {
+  for (const ip of [evidence.src_ip, evidence.dst_ip]) {
+    if (typeof ip !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) continue;
+    if (!SOC_PRIVATE_V4.some((re) => re.test(ip))) return ip;
+  }
+  return null;
+}
+
+async function socIsolateDevice(alert) {
+  let device;
+  try {
+    device = await api(`/api/v1/devices/${encodeURIComponent(alert.device_id)}`);
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  if (!device.mac) {
+    toast('This device has no hardware address to block.', 'error');
+    return;
+  }
+  requestRemediation('block_mac', device.mac, device.device_id, `Isolate ${alert.device_name || device.name || device.hostname || device.mac}`, alert.alert_id);
+}

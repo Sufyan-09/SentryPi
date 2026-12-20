@@ -12,6 +12,20 @@ config/snort/sentrypi.lua           SentryPi's settings, loaded on top of the st
 config/snort/rules/sentrypi.rules   SentryPi's own rules
 ```
 
+## Quick setup
+
+After building (step 1), one script does steps 2 to 4: it installs SentryPi's settings
+and rules, validates them with `snort -T`, creates the `snort` user, installs and starts
+the systemd unit, and turns on ingestion in `/etc/sentrypi.env`:
+
+```bash
+sudo HOME_NET=192.168.1.0/24 bash deploy/snort/setup-snort.sh   # SNORT_IFACE=br0 by default
+```
+
+Rerun it after changing `config/snort/rules/sentrypi.rules`. If Snort rejects the new
+rules, the script puts the previous files back and changes nothing else. `NO_SYSTEMD=1`
+only installs and validates. The manual steps below do the same thing by hand.
+
 ## 1. Build and install
 
 Snort 3 has no Debian package (Debian's `snort` is 2.9), so it is built from source:

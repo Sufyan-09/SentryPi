@@ -64,6 +64,7 @@ from sentrypi.services.threatintel import ThreatIntelEnricher, ThreatIntelManage
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
 from sentrypi.services.zeek.adapter import ZeekAdapter
 from sentrypi.settings import Settings
+from sentrypi.sim.ids_replay import SimulatedSnortFeed
 from sentrypi.storage.cache import build_cache
 from sentrypi.storage.db import Database
 from sentrypi.storage.repos import (
@@ -235,8 +236,25 @@ class Application:
         # --- optional Snort IDS -----------------------------------------
         # Log followers save their place in app_settings, so a restart resumes where it
         # stopped: nothing written while SentryPi was down is skipped or replayed.
+        # On mock hardware the simulated feed writes recorded real Snort alerts into
+        # a local log and the same adapter follows it (sentrypi.sim.ids_replay).
+        self.sim_ids: SimulatedSnortFeed | None = None
+        snort_settings: Any = settings
+        if settings.sim_ids:
+            if settings.hal != "mock":
+                raise ValueError("SENTRYPI_SIM_IDS is only allowed with HAL=mock")
+            sim_log = settings.data_dir / "sim" / "snort" / "alert_json.txt"
+            self.sim_ids = SimulatedSnortFeed(
+                settings.config_dir / "snort" / "sim" / "recorded_alerts.jsonl",
+                sim_log,
+                self.devices,
+            )
+            snort_settings = settings.model_copy(
+                update={"snort_enabled": True, "snort_alert_log": str(sim_log)}
+            )
         self.snort = SnortAdapter(
-            settings, pipeline=self.pipeline, devices=self.devices, checkpoints=self.settings_repo
+            snort_settings, pipeline=self.pipeline, devices=self.devices,
+            checkpoints=self.settings_repo,
         )
 
         # --- optional Suricata IDS (reads eve.json) -----------------------
@@ -513,6 +531,8 @@ class Application:
 
         # 3b. Snort IDS (optional) — detection-only, flows through the same
         # pipeline as rule and anomaly detections.
+        if self.sim_ids is not None:
+            self.sim_ids.tick(now)
         snort_submitted = self.snort.poll(now=now)
         report.detections += snort_submitted
 
@@ -823,6 +843,7 @@ class Application:
     # ------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
         return {
+            "now": self.clock.now(),  # the appliance clock; ahead of wall time in simulation
             "env": self.settings.env,
             "hal": self.hal.mode,
             "topology": self.settings.topology,

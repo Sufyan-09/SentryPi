@@ -19,6 +19,7 @@ from flask import g, jsonify, request
 
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES
 from sentrypi.services.soc.catalog import CATEGORIES
+from sentrypi.services.soc.sensors import snort_sensor
 from sentrypi.services.soc.stats import SEVERITY_ORDER, WINDOWS, SocStats
 
 SEARCH_TEXT_MAX = 100
@@ -137,6 +138,16 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
         return jsonify({"rules": rules, "categories": CATEGORIES})
 
 
+def _snort_process(ctx: Any, wanted: bool) -> bool | None:
+    """Is a Snort process visible? Asked only when Snort ingestion is really on."""
+    if not wanted:
+        return None
+    try:
+        return ctx.hal.health.process_running("snort")
+    except Exception:  # noqa: BLE001 - a sensor check must never break the overview
+        return None
+
+
 def _sensors(ctx: Any) -> list[dict[str, Any]]:
     """Which detection engines are feeding the SOC right now."""
     snort = ctx.snort.status()
@@ -152,17 +163,12 @@ def _sensors(ctx: Any) -> list[dict[str, Any]]:
             "detail": f"{total - inert} of {total} rules active"
             + (f", {inert} waiting for a data set" if inert else ""),
         },
-        {
-            "id": "snort",
-            "name": "Snort 3 IDS",
-            "state": "ok" if snort.enabled and snort.alert_log_present else ("warn" if snort.enabled else "off"),
-            "detail": (
-                f"{len(ctx.soc_catalog.snort_rules)} SentryPi signatures; "
-                + ("reading " + snort.alert_log if snort.enabled else "not enabled")
-                + ("" if not snort.enabled or snort.alert_log_present else " (log not found yet)")
-            ),
-            "last_alert_ts": snort.last_alert_ts,
-        },
+        snort_sensor(
+            ctx.snort.settings, snort, ctx.soc_catalog.rules_path,
+            len(ctx.soc_catalog.snort_rules),
+            running=_snort_process(ctx, snort.enabled and ctx.sim_ids is None),
+            simulated=ctx.sim_ids is not None,
+        ),
         {
             "id": "suricata",
             "name": "Suricata IDS",
