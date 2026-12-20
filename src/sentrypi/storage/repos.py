@@ -907,7 +907,7 @@ class NetworkEventRepo:
             for e in events
         ]
         self.db.executemany(
-            f"INSERT INTO network_events ({', '.join(_NETEV_COLUMNS)}) "  # noqa: S608 - fixed column names
+            f"INSERT INTO network_events ({', '.join(_NETEV_COLUMNS)}) "  # noqa: S608  # nosec B608 - fixed column names
             f"VALUES ({', '.join('?' for _ in _NETEV_COLUMNS)})",
             rows,
         )
