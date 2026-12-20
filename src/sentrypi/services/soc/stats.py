@@ -155,6 +155,22 @@ class SocStats:
             }
         return hits
 
+    def technique_hits(self, now: float) -> dict[str, dict[str, Any]]:
+        """Alerts per MITRE technique in the last 24 hours and 7 days."""
+        hits: dict[str, dict[str, Any]] = {}
+        for row in self.db.query(
+            "SELECT j.value AS tid, COUNT(*) AS n7, "
+            "SUM(CASE WHEN a.ts >= ? THEN 1 ELSE 0 END) AS n24, MAX(a.ts) AS last_ts "
+            "FROM alerts a, json_each(a.mitre) j WHERE a.ts >= ? GROUP BY j.value",
+            (now - 86400, now - 7 * 86400),
+        ):
+            hits[str(row["tid"])] = {
+                "hits_7d": int(row["n7"]),
+                "hits_24h": int(row["n24"] or 0),
+                "last_hit": row["last_ts"],
+            }
+        return hits
+
     # ------------------------------------------------------------------ search
     def search(
         self,
@@ -166,6 +182,7 @@ class SocStats:
         rule_id: str | None = None,
         device_id: str | None = None,
         category: str | None = None,
+        technique: str | None = None,
         text: str | None = None,
         since: float | None = None,
         before: float | None = None,
@@ -191,6 +208,9 @@ class SocStats:
         if category:
             sql += f" AND {_CATEGORY_SQL} = ?"
             params.append(category)
+        if technique:
+            sql += " AND EXISTS (SELECT 1 FROM json_each(alerts.mitre) WHERE json_each.value = ?)"
+            params.append(technique)
         if text:
             pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             sql += (

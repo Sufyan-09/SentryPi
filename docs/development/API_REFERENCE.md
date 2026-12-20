@@ -85,10 +85,12 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/settings/mode` | session | default | Switch this session between Layman and Professional mode |
 | `GET` | `/snort/status` | session | default | Snort adapter status |
 | `GET` | `/soc/alerts` | session | default | Search alerts by severity, engine, kind, status, rule, device, text and time (Professional mode) |
+| `GET` | `/soc/attack` | session | default | MITRE ATT&CK coverage matrix: techniques SentryPi detects and how often each fired (Professional mode) |
+| `GET` | `/soc/attack/<technique_id>` | session | default | One ATT&CK technique: description, mitigations, groups, SentryPi rules and recent alerts (Professional mode) |
 | `GET` | `/soc/overview` | session | default | SOC counters, alert timeline, top rules and devices, sensor state (Professional mode) |
 | `GET` | `/soc/rules` | session | default | Every detection rule (Snort 3 and behaviour) with its hit counts (Professional mode) |
 | `GET` | `/status` | session | default | Appliance status: HAL, bridge, counts, health, feeds, audit, IDS adapters |
 | `GET` | `/threatintel/lookup/<ip>` | session | 10 per minute | Reputation of one public address (cached for a day) |
 | `GET` | `/threatintel/status` | session | default | Threat-intelligence providers, lookup counts and daily budget |
 
-66 endpoints.
+68 endpoints.

@@ -427,3 +427,17 @@ button.link:hover { text-decoration: underline; }
   .soc-layout { grid-template-columns: minmax(0, 1fr); }
   .soc-detail { position: static; max-height: none; }
 }
+
+/* MITRE ATT&CK coverage matrix: one column per tactic, techniques SentryPi detects. */
+.soc-attack-matrix { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(9.5rem, 1fr); gap: var(--space-2); overflow-x: auto; padding-bottom: var(--space-2); }
+.soc-attack-col { display: grid; align-content: start; gap: var(--space-1); }
+.soc-attack-col h3 { font-size: 0.8rem; margin: 0 0 var(--space-1); color: var(--text-supporting); }
+.soc-attack-col .muted { font-size: 0.75rem; }
+.soc-tech { display: block; width: 100%; text-align: left; font-size: 0.78rem; line-height: 1.3; padding: var(--space-1) var(--space-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-elevated); color: var(--text-primary); cursor: pointer; }
+.soc-tech .mono { display: block; font-size: 0.7rem; color: var(--text-supporting); }
+.soc-tech.fired { border-color: var(--accent-cyan); box-shadow: inset 3px 0 0 var(--accent-cyan); }
+.soc-tech:hover, .soc-tech:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: -2px; }
+.soc-attack-legend .soc-tech { display: inline-block; width: auto; cursor: default; margin-right: var(--space-2); }
+.soc-attack-detail { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border-subtle); display: grid; gap: var(--space-2); }
+.soc-attack-detail ul { margin: 0; padding-left: 1.2rem; }
+.soc-mitre .soc-link { background: none; border: 0; padding: 0; color: var(--accent-cyan); cursor: pointer; font: inherit; text-align: left; }

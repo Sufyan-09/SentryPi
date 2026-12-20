@@ -81,7 +81,7 @@ rules:
     severity: critical
     scope: device
     cooldown_s: 900
-    mitre: [T0839, T0843, T0885]
+    mitre: [T1693.002, T0843, T0885]
 
   # ---- Rule 5: a device appeared after the grace period ----
   - id: SR-05
@@ -128,7 +128,7 @@ rules:
     scope: device
     cooldown_s: 900
     requires: [firehol_level1]
-    mitre: [T0885, T0869, T0839]
+    mitre: [T0885, T0869, T1693.002]
 
   # ---- Rule 8: an unverified device talking to the outside world ----
   - id: SR-08
@@ -176,7 +176,7 @@ rules:
     severity: medium
     scope: device
     cooldown_s: 3600
-    mitre: [T0839]
+    mitre: [T1693.002]
 
   # ---- Rule 11: DNS tunnelling shape (long / high-entropy labels) ----
   - id: SR-11
@@ -237,7 +237,7 @@ rules:
     severity: medium
     scope: device
     cooldown_s: 3600
-    mitre: [T0839, T0869]
+    mitre: [T1693.002, T0869]
 
   # ---- Rule 15: DNS lookup of a blocklisted domain (needs M15) ----
   - id: SR-15

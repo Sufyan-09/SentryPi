@@ -111,3 +111,36 @@ def test_rule_catalogue_with_hits(api):  # noqa: F811
     assert rules["1:1000030"]["mitre_detail"][0]["tactic"] == "Initial Access"
     assert rules["SR-16"]["hits_24h"] == 1 and rules["SR-16"]["hits_7d"] == 1
     assert "exploitation" in body["categories"]
+
+
+def test_attack_matrix_and_technique(api):  # noqa: F811
+    client, ctx = api
+    _seed(ctx)
+    headers = _pro(client)
+    resp = client.get("/api/v1/soc/attack", headers=headers)
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["detected"] > 10 and body["library"]["techniques"] > 700
+    cells = {t["id"]: t for col in body["matrix"] for t in col["techniques"]}
+    assert cells["T1190"]["hits_7d"] >= 1, "the seeded Log4Shell alert counts"
+    assert any(r["rule_id"] == "1:1000030" for r in cells["T1190"]["rules"])
+    ics = client.get("/api/v1/soc/attack?domain=ics", headers=headers).get_json()
+    assert ics["domain"] == "ics" and ics["detected"] >= 5
+    assert client.get("/api/v1/soc/attack?domain=mobile", headers=headers).status_code == 400
+
+    tech = client.get("/api/v1/soc/attack/T1190", headers=headers).get_json()
+    assert tech["name"] == "Exploit Public-Facing Application"
+    assert tech["recent_alerts"] and tech["rules"] and tech["mitigations"]
+    assert client.get("/api/v1/soc/attack/T9999", headers=headers).status_code == 404
+    assert client.get("/api/v1/soc/attack/drop%20table", headers=headers).status_code == 400
+
+    found = client.get("/api/v1/soc/alerts?technique=T1190", headers=headers).get_json()
+    assert [a["alert_id"] for a in found] == ["al-a"]
+    assert client.get("/api/v1/soc/alerts?technique=x", headers=headers).status_code == 400
+
+
+def test_attack_refuses_home_mode(api):  # noqa: F811
+    client, _ctx = api
+    headers = full_access(client)
+    assert client.get("/api/v1/soc/attack", headers=headers).status_code == 403
+    assert client.get("/api/v1/soc/attack/T1110", headers=headers).status_code == 403

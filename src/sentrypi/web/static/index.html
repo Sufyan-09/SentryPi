@@ -228,6 +228,22 @@
             </table>
           </div>
         </div>
+
+        <div class="card soc-wide" id="soc-attack-card">
+          <div class="card-head">
+            <h2>MITRE ATT&amp;CK coverage</h2>
+            <div class="row">
+              <select id="soc-attack-domain" class="compact" aria-label="ATT&amp;CK matrix">
+                <option value="enterprise">Enterprise matrix</option>
+                <option value="ics">ICS matrix</option>
+              </select>
+            </div>
+          </div>
+          <p id="soc-attack-summary" class="muted small"></p>
+          <div id="soc-attack-matrix" class="soc-attack-matrix"></div>
+          <p class="small muted soc-attack-legend"><span class="soc-tech fired">fired in 7 days</span> <span class="soc-tech">detected, not seen</span> Click a technique for its description, mitigations and the rules that detect it.</p>
+          <div id="soc-attack-detail" class="soc-attack-detail" hidden></div>
+        </div>
       </div>
     </section>
 

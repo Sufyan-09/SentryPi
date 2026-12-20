@@ -25,6 +25,8 @@ const soc = {
   ruleFilter: null, // { source, rule_id, label }
   loaded: false,
   generation: 0,
+  attack: null,
+  attackDomain: 'enterprise',
 };
 
 const SOC_LIMIT = 300;
@@ -157,10 +159,19 @@ async function socRefreshRules() {
   renderSocRules();
 }
 
+async function socRefreshAttack() {
+  try {
+    soc.attack = await api(`/api/v1/soc/attack?domain=${soc.attackDomain}`);
+  } catch (error) {
+    soc.attack = { error: error.message };
+  }
+  renderSocAttack();
+}
+
 async function socLoad() {
   if (state.mode !== 'pro') return;
   try {
-    await Promise.all([socRefreshOverview(), socRefreshRules(), socRefreshAlerts()]);
+    await Promise.all([socRefreshOverview(), socRefreshRules(), socRefreshAlerts(), socRefreshAttack()]);
     soc.loaded = true;
     if (soc.selected) renderSocDetail();
   } catch (error) {
@@ -173,6 +184,7 @@ const socScheduleOverview = throttle(() => {
   if (!socPanelActive()) return;
   socRefreshOverview().catch(() => {});
   socRefreshRules().catch(() => {}); // hit counts
+  socRefreshAttack();
 }, 10000);
 
 /* ── rendering: header numbers ─────────────────────────────────── */
@@ -527,7 +539,9 @@ async function renderSocDetail() {
   box.append(el('h3', {}, 'MITRE ATT&CK'));
   if (techniques.length) {
     box.append(el('ul', { class: 'soc-mitre small' }, techniques.map((t) => el('li', {},
-      el('span', { class: 'mono' }, t.id), t.name ? ` ${t.name}` : '', t.tactic ? el('span', { class: 'muted' }, ` · ${t.tactic}`) : null))));
+      el('button', { class: 'soc-link', title: 'Open in the ATT&CK view', onclick: () => socOpenTechnique(t.id, true) },
+        el('span', { class: 'mono' }, t.id), t.name ? ` ${t.name}` : ''),
+      t.tactic ? el('span', { class: 'muted' }, ` · ${t.tactic}`) : null))));
   } else {
     box.append(el('p', { class: 'small muted' }, 'No published technique for this alert.'));
   }
@@ -617,6 +631,71 @@ function renderSocRules() {
   }
 }
 
+/* ── MITRE ATT&CK ──────────────────────────────────────────────── */
+
+function renderSocAttack() {
+  const matrix = $('#soc-attack-matrix');
+  const summary = $('#soc-attack-summary');
+  matrix.innerHTML = '';
+  const a = soc.attack;
+  if (!a) return;
+  if (a.error) { summary.textContent = a.error; return; }
+  summary.textContent = `ATT&CK ${a.version} (${a.library.techniques} techniques, offline copy). `
+    + `SentryPi detects ${a.detected} techniques in this matrix; ${a.fired_7d} fired in the last 7 days.`;
+  for (const column of a.matrix) {
+    const col = el('div', { class: 'soc-attack-col' }, el('h3', { title: column.summary }, column.tactic));
+    if (!column.techniques.length) col.append(el('span', { class: 'muted' }, 'none detected'));
+    for (const t of column.techniques) {
+      const label = `${t.id} ${t.name}: ${t.rules.length} rule(s), ${t.hits_7d} alert(s) in 7 days`;
+      col.append(el('button', {
+        class: `soc-tech${t.hits_7d ? ' fired' : ''}`, title: label, 'aria-label': label,
+        onclick: () => socOpenTechnique(t.id),
+      }, t.name, el('span', { class: 'mono' }, `${t.id}${t.hits_7d ? ` · ${t.hits_7d}×` : ''}`)));
+    }
+    matrix.append(col);
+  }
+}
+
+async function socOpenTechnique(id, scroll = false) {
+  const box = $('#soc-attack-detail');
+  let t;
+  try {
+    t = await api(`/api/v1/soc/attack/${encodeURIComponent(id)}`);
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  box.innerHTML = '';
+  box.hidden = false;
+  const head = el('div', { class: 'row wrap' },
+    el('h3', {}, el('span', { class: 'mono' }, t.id), ` ${t.name}`),
+    el('span', { class: 'pill' }, t.domain === 'ics' ? 'ICS' : 'Enterprise'),
+    el('button', { class: 'ghost small', onclick: () => { box.hidden = true; } }, 'Close'));
+  box.append(head);
+  if (t.requested_id) box.append(el('p', { class: 'small muted' }, `${t.requested_id} was replaced by ${t.id} in ATT&CK ${t.version}.`));
+  box.append(el('p', { class: 'small' }, el('strong', {}, 'Tactics: '), t.tactics.join(', ')));
+  box.append(el('p', {}, t.summary));
+  if (t.url) box.append(el('p', { class: 'small' }, el('a', { href: t.url, target: '_blank', rel: 'noopener noreferrer' }, 'Full entry at attack.mitre.org')));
+  box.append(el('h3', {}, 'SentryPi rules that detect it'));
+  box.append(t.rules.length
+    ? el('ul', { class: 'small' }, t.rules.map((r) => el('li', {},
+      el('button', { class: 'soc-link', onclick: () => socFilterRule(r.engine, r.rule_id, r.name) }, el('span', { class: 'mono' }, r.rule_id), ` ${r.name}`))))
+    : el('p', { class: 'small muted' }, 'No SentryPi rule maps to this technique.'));
+  box.append(el('h3', {}, 'Recent alerts'));
+  box.append(t.recent_alerts.length
+    ? el('ul', { class: 'small' }, t.recent_alerts.map((a) => el('li', {}, `${socTime(a.ts)} · ${socTitle(a)}`, a.device_name ? ` · ${a.device_name}` : '')))
+    : el('p', { class: 'small muted' }, 'None stored.'));
+  if (t.mitigations.length) {
+    box.append(el('h3', {}, 'Mitigations'));
+    box.append(el('ul', { class: 'small' }, t.mitigations.map((m) => el('li', {}, el('span', { class: 'mono' }, m.id), ` ${m.name}`))));
+  }
+  if (t.groups.length) {
+    box.append(el('h3', {}, 'Threat groups known to use it'));
+    box.append(el('p', { class: 'small' }, t.groups.map((g) => g.name).join(', ')));
+  }
+  if (scroll) $('#soc-attack-card').scrollIntoView({ block: 'start' });
+}
+
 /* ── wiring ────────────────────────────────────────────────────── */
 
 function socApplyMode(mode) {
@@ -640,6 +719,10 @@ function socWire() {
   $('#soc-pause').addEventListener('click', socTogglePause);
   $('#soc-rule-engine').addEventListener('change', renderSocRules);
   $('#soc-rule-category').addEventListener('change', renderSocRules);
+  $('#soc-attack-domain').addEventListener('change', (event) => {
+    soc.attackDomain = event.target.value;
+    socRefreshAttack();
+  });
 
   document.addEventListener('sentrypi:alert', socOnAlert);
   document.addEventListener('sentrypi:mode', (event) => socApplyMode(event.detail.mode));
