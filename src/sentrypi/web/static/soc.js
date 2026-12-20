@@ -50,7 +50,7 @@ const SOC_STATUS_LABEL = {
 
 function socPanelActive() {
   const panel = $('.tab-panel[data-panel="soc"]');
-  return state.mode === 'pro' && panel && panel.classList.contains('active');
+  return state.authenticated && state.mode === 'pro' && panel && panel.classList.contains('active');
 }
 
 /* Snort messages carry a "SENTRYPI " prefix so they are findable in Snort's own logs;

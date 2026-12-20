@@ -131,7 +131,9 @@ function throttle(fn, ms) {
     timer = setTimeout(() => {
       timer = null;
       last = Date.now();
-      fn();
+      // Every throttled call reloads from the API; one still pending at sign-out
+      // would only earn a 401.
+      if (state.authenticated) fn();
     }, wait);
   };
 }
