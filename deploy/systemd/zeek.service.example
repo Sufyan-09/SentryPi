@@ -1,0 +1,18 @@
+# Zeek, managed by zeekctl. Installed by deploy/zeek/setup-zeek.sh.
+# Zeek records the traffic on the bridge; SentryPi reads its JSON logs.
+[Unit]
+Description=Zeek network traffic recorder (zeekctl)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+ExecStart=/opt/zeek/bin/zeekctl start
+ExecStop=/opt/zeek/bin/zeekctl stop
+ExecReload=/opt/zeek/bin/zeekctl deploy
+PIDFile=/opt/zeek/spool/zeek/.pid
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

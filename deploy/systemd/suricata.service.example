@@ -1,0 +1,56 @@
+# Suricata IDS for SentryPi (EXAMPLE). deploy/suricata/setup-suricata.sh installs it as
+# /etc/systemd/system/suricata.service, replacing the Debian package's unit, with the
+# interface (SNIFF_IFACE) and HOME_NET filled in.
+#
+# Suricata is SentryPi's signature engine. SentryPi never starts or stops it: it only
+# follows /var/log/suricata/eve.json (SENTRYPI_SURICATA_ENABLED=1).
+#
+# Suricata starts as root to open the capture socket, then drops to the unprivileged
+# "suricata" user (--user/--group). eve.json is group-readable so the sentrypi user,
+# a member of the suricata group, can read it and nobody else can.
+#
+# Resource limits protect the Raspberry Pi 5. Change them with a drop-in
+# (systemctl edit suricata), not by editing this file.
+#
+# Check this file with: systemd-analyze verify /etc/systemd/system/suricata.service
+
+[Unit]
+Description=Suricata IDS (SentryPi signature engine)
+Documentation=https://docs.suricata.io/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+UMask=0027
+LogsDirectory=suricata
+LogsDirectoryMode=0750
+RuntimeDirectory=suricata
+# -k none: checksums are often wrong on a bridge with NIC offloading; do not drop such
+# packets from inspection.
+ExecStart=/usr/bin/suricata -c /etc/suricata/suricata.yaml \
+    --include /etc/suricata/sentrypi.yaml \
+    --af-packet=SNIFF_IFACE \
+    --user suricata --group suricata \
+    -k none \
+    --set vars.address-groups.HOME_NET=HOME_NET_VALUE
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# Raspberry Pi 5 limits.
+CPUQuota=60%
+MemoryMax=768M
+
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,14 +1,17 @@
-"""M04 — Zeek network visibility (optional sidecar).
+"""M04 — Zeek: SentryPi's record of network traffic.
 
-Zeek runs as a **separate process** on the host (or in its own namespace) with JSON
-logs enabled (``@load policy/tuning/json-logs.zeek``). SentryPi never launches Zeek; it
-only reads its log files. This keeps privileged packet capture out of the Flask app.
+Zeek captures the traffic on the bridge and writes what happened as logs (decided
+2026-12-20: Zeek records traffic, Suricata matches signatures). It runs as a
+**separate process** with JSON logs enabled (``config/zeek/sentrypi.zeek``); SentryPi
+never launches Zeek, it only reads the log files. This keeps privileged packet capture
+out of the Flask app.
 
-Only ``notice.log`` becomes alerts. A notice is Zeek's own verdict that something is
-worth a look (``Scan::Port_Scan``, ``SSL::Invalid_Server_Cert``, ...). The traffic
-logs (``conn``, ``dns``, ``http``, ``ssl``, ``files``) describe normal activity: turning
-each record into an alert would produce one alert per connection and bury real
-detections, so records from those files are counted and skipped.
+* ``notice.log`` becomes **alerts**. A notice is Zeek's own verdict that something is
+  worth a look (``Scan::Port_Scan``, ``SSL::Invalid_Server_Cert``, ...).
+* ``conn``, ``dns``, ``http`` and ``ssl`` become **network events**
+  (:class:`~sentrypi.storage.repos.NetworkEventRepo`): the SOC's searchable record of
+  connections, lookups, web requests and TLS sessions, and the evidence shown beside an
+  alert. They describe normal activity, so they never become alerts themselves.
 
 Zeek's JSON uses dotted connection keys (``id.orig_h``, ``id.orig_p``, ``id.resp_h``,
 ``id.resp_p``) and, by default, epoch-seconds timestamps as JSON numbers. Both are
@@ -45,6 +48,8 @@ DEFAULT_SEVERITY = Severity.MEDIUM
 
 # The only log whose records are detections (see module docstring).
 ALERT_LOGS = frozenset({"notice.log"})
+# Logs whose records become network events, and the kind each becomes.
+TRAFFIC_LOGS = {"conn.log": "conn", "dns.log": "dns", "http.log": "http", "ssl.log": "ssl"}
 
 # Zeek notice fields kept as evidence.
 NOTICE_FIELDS = (
@@ -68,6 +73,7 @@ class ZeekStatus:
     skipped: int = 0
     errors: int = 0
     malformed_lines: int = 0
+    network_events: int = 0
     last_error: str | None = ""
 
 
@@ -96,8 +102,13 @@ class ZeekAdapter:
         devices: Any = None,
         *,
         checkpoints: Any = None,
+        network: Any = None,
     ) -> None:
         self.settings = settings
+        # Where conn/dns/http/ssl records go (NetworkEventRepo); None keeps notices only.
+        self.network = network
+        self._pending_events: list[dict[str, Any]] = []
+        self._ip_devices: dict[str, str] = {}
         # Where each file's tailer saves its place (SettingsRepo), so a restart resumes.
         self.checkpoints = checkpoints
         self.pipeline = pipeline
@@ -169,6 +180,7 @@ class ZeekAdapter:
             return 0
         now = now if now is not None else time.time()
         submitted = 0
+        self._ip_devices = self._device_map()
         for log_file in self.settings.zeek_log_files:
             for detection in self._read_log_file(log_file):
                 self.stats.received += 1
@@ -185,7 +197,25 @@ class ZeekAdapter:
                 except Exception:  # noqa: BLE001
                     log.exception("pipeline rejected Zeek alert %s", detection.alert.alert_id)
                     self.stats.errors += 1
+        if self._pending_events:
+            events, self._pending_events = self._pending_events, []
+            if self.network is not None:
+                try:
+                    self.stats.network_events += self.network.insert_many(events)
+                except Exception as exc:  # noqa: BLE001 - storage trouble must not stop the tick
+                    self.stats.errors += 1
+                    self.stats.last_error = f"cannot store Zeek network events: {exc}"
+                    log.exception("cannot store Zeek network events")
         return submitted
+
+    def _device_map(self) -> dict[str, str]:
+        if self.devices is None:
+            return {}
+        try:
+            return {d.ip: d.device_id for d in self.devices.list(limit=1000) if d.ip}
+        except Exception:  # noqa: BLE001
+            log.exception("device lookup failed")
+            return {}
 
     def status(self) -> ZeekStatus:
         """Return a read-only snapshot of adapter status."""
@@ -232,6 +262,17 @@ class ZeekAdapter:
                 self.stats.malformed_lines += 1
                 if self.stats.malformed_lines == 1:
                     log.warning("%s: line is not JSON; is json-logs.zeek loaded?", log_file)
+                continue
+            if log_file in TRAFFIC_LOGS:
+                self.stats.skipped += 1  # traffic records are never alerts
+                try:
+                    event = network_event(obj, TRAFFIC_LOGS[log_file], self._ip_devices)
+                except Exception as exc:  # noqa: BLE001 - one bad record must not stop the tick
+                    self.stats.errors += 1
+                    self.stats.last_error = f"cannot read {log_file} record: {exc}"
+                    continue
+                if event is not None:
+                    self._pending_events.append(event)
                 continue
             try:
                 detection = self._normalize(obj, log_file)
@@ -366,3 +407,92 @@ class ZeekAdapter:
         except Exception:  # noqa: BLE001
             log.exception("device lookup failed for %s", ip)
         return None
+
+
+# --------------------------------------------------------------------------- network events
+def _num(value: Any) -> float | None:
+    try:
+        return None if value is None or isinstance(value, bool) else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _size(n: Any) -> str:
+    value = _num(n)
+    if value is None:
+        return "?"
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} GB"
+
+
+# Zeek's connection states, in words (base/protocols/conn/main.zeek).
+CONN_STATES = {
+    "S0": "no reply", "S1": "open", "SF": "completed", "REJ": "rejected", "S2": "closed by client only",
+    "S3": "closed by server only", "RSTO": "reset by client", "RSTR": "reset by server",
+    "RSTOS0": "client reset after SYN", "RSTRH": "server reset", "SH": "half open (client)",
+    "SHR": "half open (server)", "OTH": "no handshake seen",
+}
+
+# Fields kept from each kind of record (beside the columns), for the detail view.
+_KEEP = {
+    "conn": ("conn_state", "history", "local_orig", "local_resp", "orig_pkts", "resp_pkts", "missed_bytes"),
+    "dns": ("query", "qtype_name", "rcode_name", "answers", "TTLs", "rejected", "AA", "RD", "RA"),
+    "http": ("method", "host", "uri", "status_code", "status_msg", "user_agent", "referrer",
+             "request_body_len", "response_body_len", "resp_mime_types"),
+    "ssl": ("version", "cipher", "server_name", "established", "resumed", "validation_status",
+            "ja3", "ja3s", "next_protocol"),
+}
+
+
+def network_event(raw: dict[str, Any], kind: str, devices: dict[str, str] | None = None) -> dict[str, Any] | None:
+    """One Zeek conn/dns/http/ssl record as a network event row, or None if unusable."""
+    ts = ZeekAdapter._parse_timestamp(raw.get("ts"))
+    if ts is None:
+        return None
+    src_ip, src_port, dst_ip, dst_port = ZeekAdapter._endpoints(raw)
+    devices = devices or {}
+    data = {k: raw[k] for k in _KEEP.get(kind, ()) if raw.get(k) not in (None, "", [])}
+    proto = raw.get("proto")
+    service = raw.get("service")
+    if kind == "conn":
+        sizes = (f", {_size(raw.get('orig_bytes'))} out, {_size(raw.get('resp_bytes'))} in"
+                 if raw.get("orig_bytes") is not None or raw.get("resp_bytes") is not None else "")
+        state = CONN_STATES.get(str(raw.get("conn_state") or ""), raw.get("conn_state"))
+        summary = (f"{proto or '?'}{'/' + service if service else ''} {src_ip}:{src_port} → {dst_ip}:{dst_port}"
+                   + sizes + (f", {state}" if state else ""))
+    elif kind == "dns":
+        answers = raw.get("answers") or []
+        result = ", ".join(str(a) for a in answers[:3]) or raw.get("rcode_name") or "no answer"
+        summary = f"DNS {raw.get('qtype_name') or ''} {raw.get('query') or '?'} → {result}".replace("  ", " ")
+        service = service or "dns"
+    elif kind == "http":
+        status = raw.get("status_code")
+        summary = (f"{raw.get('method') or '?'} {raw.get('host') or dst_ip}{raw.get('uri') or ''}"
+                   + (f" → {status}" if status else ""))
+        service = service or "http"
+    elif kind == "ssl":
+        summary = (f"TLS {raw.get('version') or ''} {raw.get('server_name') or dst_ip}"
+                   + (f" ({raw['validation_status']})" if raw.get("validation_status") else "")).replace("  ", " ")
+        service = service or "ssl"
+    else:
+        return None
+    return {
+        "ts": ts,
+        "kind": kind,
+        "uid": raw.get("uid"),
+        "src_ip": src_ip,
+        "src_port": src_port,
+        "dst_ip": dst_ip,
+        "dst_port": dst_port,
+        "proto": proto,
+        "service": service,
+        "device_id": devices.get(src_ip or "") or devices.get(dst_ip or ""),
+        "summary": summary[:300],
+        "bytes_out": raw.get("orig_bytes") if kind == "conn" else None,
+        "bytes_in": raw.get("resp_bytes") if kind == "conn" else None,
+        "duration": _num(raw.get("duration")),
+        "data": data,
+    }

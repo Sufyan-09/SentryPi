@@ -65,6 +65,7 @@ class RuleSpec:
     type: str
     severity: Severity
     description: str = ""
+    category: str = ""
     metric: str | None = None
     reduce: str = "sum"
     window_s: int = 3600
@@ -103,6 +104,7 @@ class RuleSpec:
             type=data.get("type", "event"),
             severity=Severity(data["severity"]),
             description=data.get("description", ""),
+            category=str(data.get("category", "")),
             metric=data.get("metric"),
             reduce=data.get("reduce", "sum"),
             window_s=int(data.get("window_s", 3600)),
@@ -449,6 +451,7 @@ class RuleEngine:
                 "severity": s.severity.value,
                 "type": s.effective_type,
                 "description": s.description,
+                "category": s.category,
                 "mitre": list(s.mitre),
                 "requires": list(s.requires),
                 "status": "inert" if s.id in self.skipped else "active",

@@ -9,7 +9,8 @@ OQ-10 lives here. The report's six IDs (T0814/T0830/T0839/T0843/T0871/T0885) are
 matrix techniques, and there is no "ATT&CK for IoT" matrix at attack.mitre.org. We
 keep the report's IDs and resolve tactic names from the ICS vocabulary so the UI never
 displays a bare technique number, and we say so in the README rather than silently
-renaming them.
+renaming them. ATT&CK 20 revoked T0839 (Module Firmware) in favour of T1693.002, so the
+rules now use the new ID; the library resolves the old one for alerts stored before.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from sentrypi.services.alerts.attack import AttackLibrary
 
 log = logging.getLogger(__name__)
 
@@ -35,13 +38,36 @@ class Technique:
 
 
 class MitreMapper:
-    def __init__(self, path: str | Path) -> None:
-        with Path(path).open(encoding="utf-8") as fh:
+    """Technique names and tactics, and the Suricata-category and coverage rules.
+
+    Names and tactics come from the offline ATT&CK library
+    (``config/mitre/attack.json.gz``, see :mod:`sentrypi.services.alerts.attack`), which
+    holds every current Enterprise and ICS technique. ``techniques:`` in
+    ``mitre_map.yaml`` is only the fallback for when the library file is missing.
+    """
+
+    def __init__(self, path: str | Path, library: AttackLibrary | str | Path | None = "auto") -> None:
+        path = Path(path)
+        with path.open(encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
         self.techniques: dict[str, Technique] = {
             tid: Technique(id=tid, name=body.get("name", ""), tactic=body.get("tactic", ""))
             for tid, body in (data.get("techniques") or {}).items()
         }
+        if library == "auto":
+            library = path.parent / "mitre" / "attack.json.gz"
+        if isinstance(library, (str, Path)):
+            library = AttackLibrary.load(library) if Path(library).exists() else None
+        self.library: AttackLibrary | None = library
+        if self.library is not None:
+            for tid, tech in self.library.techniques.items():
+                tactics = tech.get("tactics") or [""]
+                self.techniques[tid] = Technique(id=tid, name=self.library.full_name(tid), tactic=tactics[0])
+            # An ID MITRE has since revoked resolves to its replacement's name and tactic.
+            for old, new in self.library.revoked.items():
+                if old not in self.techniques and new in self.techniques:
+                    self.techniques[old] = Technique(id=old, name=self.techniques[new].name,
+                                                     tactic=self.techniques[new].tactic)
         self.category_map: dict[str, list[str]] = {
             k: list(v or []) for k, v in (data.get("suricata_category_map") or {}).items()
         }

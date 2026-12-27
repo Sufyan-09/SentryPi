@@ -1,0 +1,7 @@
+# zeekctl's housekeeping: rotates and archives logs, restarts Zeek after a crash.
+[Unit]
+Description=Zeek housekeeping (zeekctl cron)
+
+[Service]
+Type=oneshot
+ExecStart=/opt/zeek/bin/zeekctl cron

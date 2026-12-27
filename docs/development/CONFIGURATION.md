@@ -65,14 +65,17 @@ server.
 | `SENTRYPI_SNORT_DAQ_DIR` | `str | None` | *(empty)* |
 | `SENTRYPI_SNORT_CPU_QUOTA` | `str` | `'50%'` |
 | `SENTRYPI_SNORT_MEMORY_MAX` | `str` | `'512M'` |
+| `SENTRYPI_SIM_IDS` | `bool | None` | *(empty)* |
 | `SENTRYPI_SURICATA_ENABLED` | `bool` | `False` |
 | `SENTRYPI_SURICATA_EVE_LOG` | `str` | `'/var/log/suricata/eve.json'` |
 | `SENTRYPI_SURICATA_BINARY` | `str` | `'suricata'` |
 | `SENTRYPI_SURICATA_CONFIG` | `str` | `'/etc/suricata/suricata.yaml'` |
 | `SENTRYPI_SURICATA_INTERFACE` | `str | None` | *(empty)* |
+| `SENTRYPI_SURICATA_RULES_DIR` | `str` | `'/var/lib/suricata/rules'` |
 | `SENTRYPI_ZEEK_ENABLED` | `bool` | `False` |
 | `SENTRYPI_ZEEK_LOG_DIR` | `str` | `'/opt/zeek/logs/current'` |
 | `SENTRYPI_ZEEK_LOG_FILES` | `list[str]` | *(required)* |
+| `SENTRYPI_ZEEK_RETENTION_DAYS` | `int` | `7` |
 | `SENTRYPI_ZEEK_POLL_INTERVAL_S` | `float` | `5.0` |
 | `SENTRYPI_CROWDSEC_ENABLED` | `bool` | `False` |
 | `SENTRYPI_CROWDSEC_API_URL` | `str` | `'https://api.crowdsec.net/v1'` |
@@ -108,4 +111,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-95 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+98 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

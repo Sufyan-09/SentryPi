@@ -253,3 +253,49 @@ def test_adapter_is_noop_when_disabled(settings, monkeypatch):
     submitted = adapter.poll(now=1000.0)
     assert submitted == 0
     assert pipeline.submitted == []
+
+
+# --------------------------------------------------------------------------- network events
+def test_traffic_records_become_network_events(settings, tmp_path):
+    from sentrypi.storage.db import Database
+    from sentrypi.storage.repos import NetworkEventRepo
+
+    db = Database(tmp_path / "t.db")
+    db.migrate()
+    repo = NetworkEventRepo(db)
+    settings.zeek_log_files = ["notice.log", "conn.log", "dns.log", "http.log", "ssl.log"]
+    for name in settings.zeek_log_files:
+        _write(settings, name, [])
+    adapter = ZeekAdapter(settings, pipeline=FakePipeline(), network=repo)
+    adapter.start()
+    _write(settings, "conn.log", [CONN_RECORD], mode="a")
+    _write(settings, "dns.log", [{
+        "ts": 1765828801.0, "uid": "Cdns1", "id.orig_h": "192.168.1.50", "id.orig_p": 5353,
+        "id.resp_h": "192.168.1.1", "id.resp_p": 53, "proto": "udp", "query": "example.com",
+        "qtype_name": "A", "rcode_name": "NOERROR", "answers": ["93.184.216.34"],
+    }], mode="a")
+    _write(settings, "http.log", [{
+        "ts": 1765828802.0, "uid": "Chttp1", "id.orig_h": "192.168.1.50", "id.orig_p": 50000,
+        "id.resp_h": "93.184.216.34", "id.resp_p": 80, "method": "GET", "host": "example.com",
+        "uri": "/index.html", "status_code": 200, "user_agent": "curl/8",
+    }], mode="a")
+    _write(settings, "ssl.log", [{
+        "ts": 1765828803.0, "uid": "CHhAvVGS1DHFjwGM9", "id.orig_h": "192.168.1.50",
+        "id.orig_p": 51234, "id.resp_h": "93.184.216.34", "id.resp_p": 443,
+        "version": "TLSv13", "server_name": "example.com", "established": True,
+    }, "not json"], mode="a")
+    assert adapter.poll(now=1.0) == 0
+    assert adapter.status().network_events == 4
+    rows = repo.search(ip="192.168.1.50")
+    assert [r["kind"] for r in rows] == ["ssl", "http", "conn", "dns"]
+    by_kind = {r["kind"]: r for r in rows}
+    assert by_kind["conn"]["bytes_out"] == 1000 and by_kind["conn"]["dst_port"] == 443
+    assert by_kind["conn"]["summary"].endswith("1000 B out, 2.0 KB in, completed")
+    assert by_kind["dns"]["summary"] == "DNS A example.com → 93.184.216.34"
+    assert by_kind["http"]["summary"] == "GET example.com/index.html → 200"
+    assert by_kind["http"]["data"]["user_agent"] == "curl/8"
+    assert by_kind["ssl"]["summary"] == "TLS TLSv13 example.com"
+    # The connection and its TLS session share Zeek's uid, so they can be joined.
+    assert {r["kind"] for r in repo.search(uid="CHhAvVGS1DHFjwGM9")} == {"conn", "ssl"}
+    assert repo.search(text="example.com", kinds=["dns"])[0]["uid"] == "Cdns1"
+    assert repo.purge_before(1765828802.5) == 3

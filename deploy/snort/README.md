@@ -1,7 +1,12 @@
-# Snort 3 on the appliance
+# Snort 3 on the appliance (optional second engine)
 
-Snort 3 is SentryPi's primary IDS (decided 2026-12-15; see
-[`../../docs/architecture/TOOL_INTEGRATION_AUDIT.md`](../../docs/architecture/TOOL_INTEGRATION_AUDIT.md)).
+Suricata is SentryPi's signature engine since 2026-12-20 (see
+[`../suricata/README.md`](../suricata/README.md)). Snort 3 can still run beside it, with the
+same signatures under the same SIDs (`config/snort/rules/sentrypi.rules`, kept in step with
+the Suricata file by `tests/unit/test_soc_catalog.py`). Snort 3 was the primary IDS from
+2026-12-15 to 2026-12-20 ([audit](../../docs/architecture/TOOL_INTEGRATION_AUDIT.md#primary-ids-decision)).
+Running both roughly doubles the CPU load on a Pi 5.
+
 It runs as its own systemd unit and writes JSON alerts; SentryPi follows that file and
 never starts, stops or configures Snort.
 
@@ -11,6 +16,20 @@ deploy/systemd/snort.service.example  the systemd unit
 config/snort/sentrypi.lua           SentryPi's settings, loaded on top of the stock snort.lua
 config/snort/rules/sentrypi.rules   SentryPi's own rules
 ```
+
+## Quick setup
+
+After building (step 1), one script does steps 2 to 4: it installs SentryPi's settings
+and rules, validates them with `snort -T`, creates the `snort` user, installs and starts
+the systemd unit, and turns on ingestion in `/etc/sentrypi.env`:
+
+```bash
+sudo HOME_NET=192.168.1.0/24 bash deploy/snort/setup-snort.sh   # SNORT_IFACE=br0 by default
+```
+
+Rerun it after changing `config/snort/rules/sentrypi.rules`. If Snort rejects the new
+rules, the script puts the previous files back and changes nothing else. `NO_SYSTEMD=1`
+only installs and validates. The manual steps below do the same thing by hand.
 
 ## 1. Build and install
 
@@ -45,7 +64,8 @@ Environment=SENTRYPI_HOME_NET=192.168.1.0/24
 
 ### Rules
 
-`sentrypi.rules` is a small starting set. For broad coverage, add the free Snort 3
+`sentrypi.rules` holds SentryPi's 23 signatures for home IoT networks (listed in
+[`docs/architecture/SOC.md`](../../docs/architecture/SOC.md)). For broader coverage, add the free Snort 3
 community ruleset; `sentrypi.lua` loads it automatically when it is present:
 
 ```bash
