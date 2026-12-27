@@ -54,7 +54,7 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
 | `core/` | Data models (`Alert`, `Detection`, `Device`, …), the event bus, ID helpers |
 | `hal/` | Hardware abstraction: `interfaces.py` (protocols), `mock/` (simulator), `lab/` (Linux network namespaces), `real/` (Pi drivers via the helper) |
 | `services/alerts` | `AlertPipeline`: contamination guard → dedup/cooldown → MITRE → store → publish → translate → notify |
-| `services/rules` | Static rules engine (`config/static_rules.yaml`, SR-01…SR-21): metric, event, blocklist and time-box rules |
+| `services/rules` | Static rules engine (`config/static_rules.yaml`, SR-01…SR-32): metric, event, blocklist and time-box rules |
 | `services/anomaly` | Per-device Isolation Forest with a clean-data training window |
 | `services/discovery` | Passive-first discovery, OUI lookup, fragile classification, grace policy |
 | `services/capture` | Metric aggregation from packet metadata; `EveTailer` for Suricata |

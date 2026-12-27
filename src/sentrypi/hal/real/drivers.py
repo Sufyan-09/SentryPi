@@ -31,6 +31,7 @@ from sentrypi.hal.interfaces import (
     HealthReading,
     PacketMeta,
     is_local_address,
+    tcp_flag_names,
 )
 
 log = logging.getLogger(__name__)
@@ -268,7 +269,7 @@ class ScapyPacketSource:
     def _to_meta(packet: Any) -> PacketMeta | None:
         try:
             from scapy.layers.dns import DNS  # noqa: PLC0415
-            from scapy.layers.inet import IP, TCP, UDP  # noqa: PLC0415
+            from scapy.layers.inet import ICMP, IP, TCP, UDP  # noqa: PLC0415
             from scapy.layers.l2 import ARP, Ether  # noqa: PLC0415
         except ImportError:  # pragma: no cover
             return None
@@ -306,6 +307,8 @@ class ScapyPacketSource:
         elif packet.haslayer(UDP):
             proto = "dns" if dns_name else "udp"
             sport, dport = int(packet[UDP].sport), int(packet[UDP].dport)
+        elif packet.haslayer(ICMP):
+            proto = "icmp"
 
         # Direction is a property of the addresses, not an assumption: a frame
         # from the LAN to the internet is outbound, a frame from the internet to
@@ -323,7 +326,7 @@ class ScapyPacketSource:
             dport=dport,
             length=len(bytes(packet)),
             is_outbound=is_local_address(str(ip.src)) or not is_local_address(str(ip.dst)),
-            flags=str(packet[TCP].flags) if packet.haslayer(TCP) else "",
+            flags=tcp_flag_names(str(packet[TCP].flags)) if packet.haslayer(TCP) else "",
             dns_name=dns_name,
         )
 

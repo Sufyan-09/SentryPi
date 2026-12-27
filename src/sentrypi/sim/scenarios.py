@@ -244,7 +244,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
             Scenario.from_dict(
                 {
                     "name": "bulb_exfil",
-                    "description": "The hallway bulb starts uploading 900 MB an hour (SR-01).",
+                    "description": "The hallway bulb starts uploading 900 MB an hour (SR-01, SR-22).",
                     "duration_s": 5400,
                     "devices": [
                         {
@@ -305,7 +305,7 @@ def builtin_scenarios() -> dict[str, Scenario]:
             Scenario.from_dict(
                 {
                     "name": "dns_tunnel",
-                    "description": "Long random DNS labels from a NAS (SR-11, SR-10).",
+                    "description": "Long random DNS labels from a NAS (SR-11, SR-10, SR-32).",
                     "duration_s": 1800,
                     "devices": [
                         {

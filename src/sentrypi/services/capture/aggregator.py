@@ -30,12 +30,30 @@ from typing import Any, Protocol
 
 from sentrypi.core.events import EV_METRICS_TICK, EventBus
 from sentrypi.core.models import MetricSnapshot, Observation
-from sentrypi.hal.interfaces import PacketMeta
+from sentrypi.hal.interfaces import PacketMeta, is_local_address
 
 log = logging.getLogger(__name__)
 
 DNS_DPI_PORTS = {53, 5353}
 CLEARTEXT_PORTS = {21, 23, 80, 8080}
+
+#: SR-12 and SR-22 count distinct addresses per hour, so an address is reported once an hour.
+CONTACT_WINDOW_S = 3600.0
+#: SR-28 looks at UDP packets larger than this.
+LARGE_UDP_BYTES = 1400
+#: Quiet periods shorter than this are ordinary; SR-31 sets the real threshold.
+MIN_SILENCE_S = 3600.0
+#: After a quiet period, traffic is summed for this long to decide whether it "spiked".
+BURST_WINDOW_S = 300.0
+BURST_STEP_BYTES = 1_000_000
+#: A connection attempt nobody answered, and an open connection nobody closed, are
+#: forgotten after this long without a packet.
+SYN_TIMEOUT_S = 60.0
+IDLE_TIMEOUT_S = 600.0
+#: Bound on tracked connections, so a SYN flood cannot exhaust the Pi's memory.
+MAX_FLOWS = 50_000
+
+FlowKey = tuple[str | None, int | None, str | None, int | None]
 
 
 @dataclass
@@ -51,6 +69,25 @@ class _Accumulator:
         self.distinct_contacts = set()
 
 
+@dataclass(slots=True)
+class _Flow:
+    """One TCP connection, owned by the device that opened it."""
+
+    device_id: str
+    last: float
+    is_open: bool = False
+
+
+@dataclass(slots=True)
+class _Resumption:
+    """A device that started sending again after a quiet period."""
+
+    started: float
+    silence_s: float
+    sent: float = 0.0
+    steps: int = 0
+
+
 class MetricAggregator:
     """Single pass from frames to observations plus rolling per-device counters."""
 
@@ -61,12 +98,17 @@ class MetricAggregator:
         self._last_rollup: dict[str, float] = {}
         self._ip_to_mac: dict[str, str] = {}
         self._counts: dict[str, int] = defaultdict(int)
+        self._contacts: dict[str, dict[str, float]] = defaultdict(dict)
+        self._flows: dict[FlowKey, _Flow] = {}
+        self._open: dict[str, int] = defaultdict(int)
+        self._last_sent: dict[str, float] = {}
+        self._resumed: dict[str, _Resumption] = {}
 
     # ------------------------------------------------------------------
     def ingest(self, meta: PacketMeta, *, device_id: str | None = None, now: float | None = None) -> list[Observation]:
         """Convert one frame into observations. Returns them (the caller fans out)."""
         ts = now if now is not None else meta.ts
-        device_id = device_id or self.mac_to_device(meta.src_mac) or self.mac_to_device(meta.dst_mac)
+        device_id = device_id or self.device_for(meta)
         if not device_id:
             device_id = f"mac:{meta.src_mac}"
 
@@ -114,12 +156,21 @@ class MetricAggregator:
 
         # -- volume (SR-01, SR-02, SR-03, SR-17)
         if meta.is_outbound:
+            out.extend(self._after_silence(device_id, meta, ts))
+            if meta.proto == "icmp":  # SR-24
+                out.append(
+                    Observation(kind="metric", device_id=device_id, ts=ts, metric="icmp_packets", value=1.0)
+                )
+            elif meta.proto == "udp" and meta.length > LARGE_UDP_BYTES:  # SR-28
+                out.append(
+                    Observation(kind="udp_large", device_id=device_id, ts=ts,
+                                fields={"dst_ip": meta.dst_ip, "dport": meta.dport})
+                )
             acc.bytes_out += meta.length
             out.append(
                 Observation(kind="metric", device_id=device_id, ts=ts, metric="bytes_out", value=meta.length)
             )
             if meta.dst_ip and meta.dst_is_external:
-                new_contact = meta.dst_ip not in acc.distinct_contacts
                 acc.distinct_contacts.add(meta.dst_ip)
                 out.append(
                     Observation(
@@ -129,9 +180,9 @@ class MetricAggregator:
                         fields={"dst_ip": meta.dst_ip, "dport": meta.dport},
                     )
                 )
-                if new_contact:
-                    # SR-12 counts distinct contacts; the metric is a *new* contact, not
-                    # every packet, or the rule would fire on packet volume instead.
+                if self._is_new_contact(device_id, meta.dst_ip, ts):
+                    # SR-12 and SR-22 count distinct contacts; the metric is a *new*
+                    # contact, not every packet, or they would fire on packet volume.
                     out.append(
                         Observation(
                             kind="metric",
@@ -147,54 +198,145 @@ class MetricAggregator:
                 Observation(kind="metric", device_id=device_id, ts=ts, metric="bytes_in", value=meta.length)
             )
 
-        # -- connections and ports (SR-04, SR-09, SR-13, SR-14, SR-18, SR-19)
-        if meta.proto == "tcp" and meta.dport is not None:
-            inbound = not meta.is_outbound and "SYN" in (meta.flags or "")
-            if inbound:
-                out.append(
-                    Observation(
-                        kind="inbound_probe",
-                        device_id=device_id,
-                        ts=ts,
-                        fields={"dport": meta.dport, "src_ip": meta.src_ip},
-                    )
-                )
-            elif "SYN" in (meta.flags or ""):
-                acc.connections += 1
-                out.append(
-                    Observation(
-                        kind="port_contact",
-                        device_id=device_id,
-                        ts=ts,
-                        fields={
-                            "dport": meta.dport,
-                            "dst_ip": meta.dst_ip,
-                            "cleartext": meta.dport in CLEARTEXT_PORTS,
-                        },
-                    )
-                )
-                out.append(
-                    Observation(
-                        kind="metric",
-                        device_id=device_id,
-                        ts=ts,
-                        metric="connections",
-                        value=1.0,
-                    )
-                )
-            if "RST" in (meta.flags or ""):
-                out.append(
-                    Observation(
-                        kind="connection_refused",
-                        device_id=device_id,
-                        ts=ts,
-                        fields={"dport": meta.dport, "dst_ip": meta.dst_ip},
-                    )
-                )
+        # -- connections and ports
+        if meta.proto == "tcp":
+            out.extend(self._track_tcp(device_id, meta, ts, acc))
 
         for obs in out:
             self._counts[obs.kind] += 1
         return out
+
+    # ------------------------------------------------------------------
+    def device_for(self, meta: PacketMeta) -> str | None:
+        """The device a frame is about: its sender, or for inbound traffic its receiver.
+
+        An inbound frame carries the router's MAC as its source. Looking that up first
+        charged every device's downloads, probes and refusals to the router.
+        """
+        macs = (meta.src_mac, meta.dst_mac) if meta.is_outbound else (meta.dst_mac, meta.src_mac)
+        return self.mac_to_device(macs[0]) or self.mac_to_device(macs[1])
+
+    def _is_new_contact(self, device_id: str, address: str, ts: float) -> bool:
+        """True at most once per address in any hour, whatever the rollup interval is."""
+        reported = self._contacts[device_id]
+        last = reported.get(address)
+        if last is not None and ts - last <= CONTACT_WINDOW_S:
+            return False
+        reported[address] = ts
+        return True
+
+    def _after_silence(self, device_id: str, meta: PacketMeta, ts: float) -> list[Observation]:
+        """SR-31: report how much a device sends right after a quiet period."""
+        last = self._last_sent.get(device_id)
+        self._last_sent[device_id] = ts
+        if last is not None and ts - last >= MIN_SILENCE_S:
+            self._resumed[device_id] = _Resumption(started=ts, silence_s=ts - last)
+        burst = self._resumed.get(device_id)
+        if burst is None:
+            return []
+        if ts - burst.started > BURST_WINDOW_S:
+            del self._resumed[device_id]
+            return []
+        burst.sent += meta.length
+        steps = int(burst.sent // BURST_STEP_BYTES)
+        if steps <= burst.steps:
+            return []
+        burst.steps = steps
+        return [
+            Observation(kind="traffic_resumed", device_id=device_id, ts=ts,
+                        fields={"silence_s": burst.silence_s, "burst_bytes": burst.sent})
+        ]
+
+    def _track_tcp(
+        self, device_id: str, meta: PacketMeta, ts: float, acc: _Accumulator
+    ) -> list[Observation]:
+        """Connection attempts, refusals and open connections.
+
+        A refusal is a RST that *answers* an attempt. RSTs alone say little: browsers
+        close healthy connections with them, and a scanned device sends one per probe.
+        """
+        key: FlowKey = (meta.src_ip, meta.sport, meta.dst_ip, meta.dport)
+        if meta.opens_connection:
+            if not meta.is_outbound:  # SR-13
+                return [
+                    Observation(kind="inbound_probe", device_id=device_id, ts=ts,
+                                fields={"dport": meta.dport, "src_ip": meta.src_ip})
+                ]
+            known = self._flows.get(key) if meta.sport is not None else None
+            if known is not None and not known.is_open and ts - known.last <= SYN_TIMEOUT_S:
+                known.last = ts  # a retransmission, not another attempt
+                return []
+            if meta.sport is not None:
+                self._forget(key)
+                if len(self._flows) >= MAX_FLOWS:
+                    self._forget(next(iter(self._flows)))
+                self._flows[key] = _Flow(device_id, ts)
+            acc.connections += 1
+            return [
+                Observation(
+                    kind="port_contact",
+                    device_id=device_id,
+                    ts=ts,
+                    fields={
+                        "dport": meta.dport,
+                        "dst_ip": meta.dst_ip,
+                        "cleartext": meta.dport in CLEARTEXT_PORTS,
+                        "external": meta.dst_is_external,
+                        "lan": is_local_address(meta.dst_ip),
+                    },
+                ),
+                Observation(kind="metric", device_id=device_id, ts=ts, metric="connections", value=1.0),
+            ]
+
+        answered: FlowKey = (meta.dst_ip, meta.dport, meta.src_ip, meta.sport)
+        flow = self._flows.get(answered)
+        if flow is None:
+            flow = self._flows.get(key)
+            if flow is not None:
+                flow.last = ts
+                if meta.has_flag("FIN") or meta.has_flag("RST"):
+                    self._forget(key)
+            return []
+
+        flow.last = ts
+        if meta.has_flag("RST"):
+            refused = not flow.is_open
+            self._forget(answered)
+            if refused:  # SR-18
+                return [
+                    Observation(kind="connection_refused", device_id=flow.device_id, ts=ts,
+                                fields={"dport": meta.sport, "dst_ip": meta.src_ip})
+                ]
+        elif meta.has_flag("FIN"):
+            self._forget(answered)
+        elif meta.has_flag("SYN") and not flow.is_open:  # SR-29
+            flow.is_open = True
+            self._open[flow.device_id] += 1
+            return [
+                Observation(kind="metric", device_id=flow.device_id, ts=ts, metric="open_connections",
+                            value=float(self._open[flow.device_id]))
+            ]
+        return []
+
+    def _forget(self, key: FlowKey) -> None:
+        flow = self._flows.pop(key, None)
+        if flow is not None and flow.is_open:
+            self._open[flow.device_id] -= 1
+
+    def prune(self, now: float) -> None:
+        """Drop connections and contacts too old to matter. Called about once a minute."""
+        stale = [
+            key for key, flow in self._flows.items()
+            if now - flow.last > (IDLE_TIMEOUT_S if flow.is_open else SYN_TIMEOUT_S)
+        ]
+        for key in stale:
+            self._forget(key)
+        for device_id, reported in list(self._contacts.items()):
+            fresh = {ip: ts for ip, ts in reported.items() if now - ts <= CONTACT_WINDOW_S}
+            if fresh:
+                self._contacts[device_id] = fresh
+            else:
+                del self._contacts[device_id]
 
     # ------------------------------------------------------------------
     def rollup(self, device_id: str, now: float, *, window_s: int = 3600) -> MetricSnapshot | None:
@@ -231,6 +373,11 @@ class MetricAggregator:
         self._last_rollup.clear()
         self._ip_to_mac.clear()
         self._counts.clear()
+        self._contacts.clear()
+        self._flows.clear()
+        self._open.clear()
+        self._last_sent.clear()
+        self._resumed.clear()
 
 
 class Checkpoints(Protocol):

@@ -33,7 +33,9 @@ class PacketMeta:
     dport: int | None = None
     length: int = 0
     is_outbound: bool = True
-    flags: str = ""                 # TCP flags, e.g. "SYN", "RST" (refused connection)
+    # TCP flag names joined by "|": "SYN", "SYN|ACK", "RST|ACK". Every HAL must use the
+    # names; ``tcp_flag_names`` converts Scapy's one-letter form.
+    flags: str = ""
     dns_name: str | None = None      # queried name when proto == "dns"
 
     @property
@@ -45,6 +47,24 @@ class PacketMeta:
         172.32/12 is not) and treated carrier-grade NAT (100.64/10) as public.
         """
         return is_global_address(self.dst_ip)
+
+    def has_flag(self, name: str) -> bool:
+        return name in self.flags.split("|")
+
+    @property
+    def opens_connection(self) -> bool:
+        """The first packet of a TCP connection. A SYN|ACK is the *answer* to one."""
+        return self.has_flag("SYN") and not self.has_flag("ACK")
+
+
+_TCP_FLAG_NAMES = {
+    "F": "FIN", "S": "SYN", "R": "RST", "P": "PSH", "A": "ACK", "U": "URG", "E": "ECE", "C": "CWR",
+}
+
+
+def tcp_flag_names(letters: str) -> str:
+    """Scapy's flag letters ("SA") as the names ``PacketMeta.flags`` carries ("SYN|ACK")."""
+    return "|".join(_TCP_FLAG_NAMES[c] for c in letters if c in _TCP_FLAG_NAMES)
 
 
 def is_global_address(value: str | None) -> bool:

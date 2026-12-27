@@ -11,7 +11,7 @@ Who does what (decided 2026-12-20):
 |---|---|---|
 | **Suricata** | signature detection: SentryPi's 23 signatures plus Emerging Threats Open | alerts (`deploy/suricata/`) |
 | **Zeek** | records the traffic: connections, DNS, web requests, TLS sessions; its own notices | network events and the evidence beside each alert; notices become alerts (`deploy/zeek/`) |
-| Behaviour rules SR-01 to SR-21 | a device's traffic over time | alerts |
+| Behaviour rules SR-01 to SR-32 | a device's traffic over time | alerts |
 | Behaviour learning | per-device anomaly models | alerts |
 | Snort 3 | optional second engine running the same signatures | alerts (`deploy/snort/`) |
 
@@ -109,22 +109,25 @@ Module Firmware*). `config/mitre_map.yaml` is only a fallback when the library i
   single packets and connections, such as exploits, brute force, botnet and tunnelling
   traffic. `config/snort/rules/sentrypi.rules` holds the same signatures in Snort 3
   syntax for the optional second engine; a test keeps the two files in step.
-* **Behaviour rules** SR-01 to SR-21 (`config/static_rules.yaml`).
+* **Behaviour rules** SR-01 to SR-32 (`config/static_rules.yaml`): the FYP report's 21, marked
+  `report_rule: N`, and 11 of SentryPi's own. The report's thresholds and severities are
+  used as written; a test fails if one changes.
 
 | Kind | Signatures | Behaviour rules |
 |---|---|---|
 | Reconnaissance and scanning | NULL scan, Xmas scan, port scan from outside, UPnP probe from the internet | SR-09, SR-13 |
 | Password guessing and default logins | SSH brute force, Telnet and RDP from the internet, `admin:admin` web login | |
 | Exploit attempts | Log4Shell, Shellshock, directory traversal, command injection | |
-| Infected device behaviour | outbound Telnet (Mirai), malware dropper (`/bin/busybox`), outbound SSH brute force, crypto mining | SR-12 |
-| Contact with attacker infrastructure | backdoor/IRC ports, Tor relay ports, `.onion` lookups | SR-04, SR-06, SR-07, SR-15 |
-| Data leaving the network | oversized ICMP (tunnel) | SR-01, SR-03, SR-11, SR-17 |
-| Spreading inside the network | internal port sweep, SMB to the internet | |
+| Infected device behaviour | outbound Telnet (Mirai), malware dropper (`/bin/busybox`), outbound SSH brute force, crypto mining | SR-12, SR-25, SR-27 |
+| Contact with attacker infrastructure | backdoor/IRC ports, Tor relay ports, `.onion` lookups | SR-04, SR-06, SR-07, SR-15, SR-22, SR-26 |
+| Data leaving the network | oversized ICMP (tunnel) | SR-01, SR-03, SR-11, SR-17, SR-32 |
+| Spreading inside the network | internal port sweep, SMB to the internet | SR-23 |
 | Impersonation on the local network | | SR-20 |
 | Unreviewed devices | | SR-05, SR-08, SR-21 |
-| Unusual activity | | SR-02, SR-10, SR-18, SR-19 |
+| Unusual activity | | SR-02, SR-10, SR-18, SR-19, SR-29, SR-31 |
+| Denial of service | | SR-24, SR-28 |
 | Device availability | | SR-16 |
-| Risky configuration | FTP password in clear text | SR-14 |
+| Risky configuration | FTP password in clear text | SR-14, SR-30 |
 
 Severity of a signature comes from its `priority` (1 critical, 2 high, 3 medium, 4 low).
 
