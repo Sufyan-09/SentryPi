@@ -26,18 +26,17 @@ from sentrypi.context import Application
 from sentrypi.settings import Settings
 from sentrypi.sim.scenarios import builtin_scenarios, load_scenario
 
-# Exact expected rule sets per scenario. These replace the old count-only
-# oracle: each scenario must fire at least the rules it is designed to test,
-# and scenarios that should be silent (quiet_home, fragile_medical) must
+# Exact expected rule sets per scenario: a missing rule and an unexpected one both
+# fail, and scenarios that should be silent (quiet_home, fragile_medical) must
 # produce zero alerts. Counts are deliberately not asserted because they can
 # vary with tick alignment; rule presence is the deterministic signal.
 EXPECTED_RULES = {
     "quiet_home": set(),                          # false-positive guard: silent
-    "bulb_exfil": {"SR-01", "SR-17"},             # data exfiltration
-    "telnet_probe": {"SR-04", "SR-09", "SR-12", "SR-13", "SR-14"},  # reconnaissance
-    "dns_tunnel": {"SR-10", "SR-11"},             # covert channel
+    "bulb_exfil": {"SR-01", "SR-09", "SR-10", "SR-17", "SR-22"},  # data exfiltration
+    "telnet_probe": {"SR-04", "SR-09", "SR-13", "SR-14"},  # reconnaissance; 420 addresses, under SR-12
+    "dns_tunnel": {"SR-10", "SR-11", "SR-32"},    # covert channel
     "c2_beacon_fanout": {"SR-09", "SR-12", "SR-18"},  # command and control
-    "new_device_3am": {"SR-05", "SR-08", "SR-09", "SR-12"},  # unknown device at night
+    "new_device_3am": {"SR-05", "SR-08", "SR-09"},  # unknown device at night; 465 addresses, under SR-12
     "arp_conflict": {"SR-05", "SR-20", "SR-21"},  # address hijacking
     "fragile_medical": set(),                     # fragile devices never scanned
 }
@@ -72,6 +71,8 @@ for name, scenario in sorted(builtin_scenarios().items()):
         print(f"{name:<18} alerts={len(alerts):>3} devices={len(app.devices.list()):>2}  fired={sorted(fired)}")
         if missing:
             failures.append(f"{name}: expected rules {sorted(expected)} not fired; missing {sorted(missing)}")
+        if fired - expected:
+            failures.append(f"{name}: unexpected rules {sorted(fired - expected)}")
         if name in ("quiet_home", "fragile_medical") and fired:
             failures.append(f"{name}: should be silent but fired {sorted(fired)}")
         if name == "fragile_medical":

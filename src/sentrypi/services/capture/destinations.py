@@ -47,7 +47,7 @@ class DestinationTracker:
         self._last_prune = 0.0
 
     def observe(self, meta: PacketMeta, device_id: str | None) -> None:
-        """Count one frame against its public peer, whichever direction it went."""
+        """Count one frame (or merged run) against its public peer, whichever direction it went."""
         if meta.is_outbound:
             peer, outbound = meta.dst_ip, True
         else:
@@ -64,7 +64,7 @@ class DestinationTracker:
                 entry.bytes_out += size
             else:
                 entry.bytes_in += size
-            entry.packets += 1
+            entry.packets += meta.packets
             if device_id:
                 entry.devices.add(device_id)
             entry.last_seen = max(entry.last_seen, meta.ts)

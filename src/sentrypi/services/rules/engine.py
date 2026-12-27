@@ -1,7 +1,7 @@
 """M07 — static rules engine (FR-12).
 
-All 21 rules are data (``config/static_rules.yaml``). This module is the evaluator
-and knows nothing about any specific rule: adding a 22nd rule is a YAML edit.
+Every rule is data (``config/static_rules.yaml``). This module is the evaluator
+and knows nothing about any specific rule: adding a rule is a YAML edit.
 
 Four evaluation kinds, which between them cover every rule in the report:
 
@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-from collections import defaultdict, deque
+from bisect import bisect_right
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import tzinfo
@@ -56,6 +57,77 @@ MAX_WINDOW_S = 86400 * 8
 # busy device can emit thousands of observations a second, and an 8-day deque of
 # every frame is a slow out-of-memory bug on a 4 GB Pi.
 MAX_WINDOW_ITEMS = 20_000
+# Observations are merged into steps of 1/360 of the rule's window (10 s of an hour), so
+# a window covers its full time whatever the packet rate. One entry per packet hit the cap
+# above after 30 MB of ordinary downloads, and SR-01 (500 MB an hour) could never fire.
+WINDOW_STEPS = 360
+# Remembered blocklist answers per list; the same few addresses are asked about every tick.
+MAX_REMEMBERED_MATCHES = 50_000
+# Match keys answered by the event's kind, the device registry or a blocklist rather
+# than by the event's own fields.
+_LOOKUP_KEYS = {"kind", "device_trust_in", "device_profile", "dst_ip_in", "dns_name_in"}
+
+
+@dataclass(slots=True)
+class _Sample:
+    """One step of a metric window."""
+
+    ts: float
+    total: float
+    largest: float
+    samples: int = 1
+
+
+@dataclass(slots=True)
+class _Event:
+    """Identical events within one step of an event window."""
+
+    ts: float
+    fields: dict[str, Any]
+    count: int
+
+
+class _EventWindow:
+    """Events that match one rule for one device, oldest first."""
+
+    __slots__ = ("events", "step_s", "_recent")
+
+    def __init__(self, window_s: float) -> None:
+        self.events: deque[_Event] = deque()
+        self.step_s = window_s / WINDOW_STEPS
+        self._recent: dict[tuple[Any, ...], _Event] = {}
+
+    def __len__(self) -> int:
+        return len(self.events)
+
+    def add(self, obs: Observation) -> None:
+        key = (*obs.fields, *obs.fields.values())
+        try:
+            event = self._recent.get(key)
+        except TypeError:  # a field that cannot be compared, such as a list
+            self.events.append(_Event(obs.ts, obs.fields, obs.count))
+        else:
+            if event is not None and 0 <= obs.ts - event.ts < self.step_s:
+                event.count += obs.count
+                return
+            event = _Event(obs.ts, obs.fields, obs.count)
+            self.events.append(event)
+            self._recent[key] = event
+        if len(self.events) > MAX_WINDOW_ITEMS:
+            self._drop_oldest()
+
+    def expire(self, before: float) -> None:
+        while self.events and self.events[0].ts < before:
+            self._drop_oldest()
+
+    def _drop_oldest(self) -> None:
+        event = self.events.popleft()
+        key = (*event.fields, *event.fields.values())
+        try:
+            if self._recent.get(key) is event:
+                del self._recent[key]
+        except TypeError:
+            pass
 
 
 @dataclass(slots=True)
@@ -74,6 +146,8 @@ class RuleSpec:
     match: dict[str, Any] = field(default_factory=dict)
     distinct_field: str | None = None
     distinct_threshold: float = 0
+    # Count per value of this field and compare the largest ("the same address").
+    group_by: str | None = None
     multiplier: float = 1.0
     min_absolute: float = 0.0
     min_baseline_samples: int = 5
@@ -84,6 +158,10 @@ class RuleSpec:
     scope: str = "device"
     requires: tuple[str, ...] = ()
     mitre: tuple[str, ...] = ()
+    # Number of the FYP report's rule this implements; None for SentryPi's own rules.
+    report_rule: int | None = None
+    # False when a hit is no reason to keep the period out of the anomaly baseline.
+    contaminates: bool = True
 
     @property
     def effective_type(self) -> str:
@@ -113,6 +191,7 @@ class RuleSpec:
             match=dict(data.get("match", {})),
             distinct_field=data.get("distinct_field"),
             distinct_threshold=float(data.get("distinct_threshold", 0)),
+            group_by=data.get("group_by"),
             multiplier=float(data.get("multiplier", 1.0)),
             min_absolute=float(data.get("min_absolute", 0.0)),
             min_baseline_samples=int(data.get("min_baseline_samples", 5)),
@@ -123,6 +202,8 @@ class RuleSpec:
             scope=data.get("scope", "device"),
             requires=tuple(data.get("requires", ())),
             mitre=tuple(data.get("mitre", ())),
+            report_rule=int(data["report_rule"]) if data.get("report_rule") is not None else None,
+            contaminates=bool(data.get("contaminates", True)),
         )
 
 
@@ -146,6 +227,7 @@ class RuleEngine:
         blocklists: dict[str, set[str]] | None = None,
         trust_lookup: Callable[[str], str] | None = None,
         device_name_lookup: Callable[[str], str | None] | None = None,
+        profile_lookup: Callable[[str], frozenset[str]] | None = None,
         tz: tzinfo | None = None,
     ) -> None:
         self.specs = list(specs)
@@ -153,14 +235,33 @@ class RuleEngine:
         self.tz = tz
         self.metric_repo = metric_repo
         self.blocklists: dict[str, set[str]] = blocklists or {}
-        self._blocklist_networks: dict[str, list[Any]] = {}
+        # Per list and IP version: sorted, non-overlapping (first, last) addresses.
+        self._blocklist_ranges: dict[str, dict[int, tuple[list[int], list[int]]]] = {}
+        self._remembered: dict[str, dict[str, bool]] = {}
         for name in self.blocklists:
             self._index_blocklist(name)
         self.trust_lookup = trust_lookup or (lambda device_id: "unknown")
         self.device_name_lookup = device_name_lookup or (lambda device_id: None)
+        self.profile_lookup = profile_lookup or (lambda device_id: frozenset())
+        # Rules whose condition still holds but whose alert is cooling down, from the
+        # last evaluation: no new alert, yet the traffic is still not normal.
+        self.ongoing: list[tuple[str, str]] = []
 
-        self._metric_windows: dict[tuple[str, str], deque[tuple[float, float]]] = defaultdict(deque)
-        self._event_windows: dict[tuple[str, str], deque[tuple[float, dict[str, Any]]]] = defaultdict(deque)
+        self._metric_windows: dict[tuple[str, str], deque[_Sample]] = defaultdict(deque)
+        self._event_windows: dict[tuple[str, str], _EventWindow] = {}
+        self._last_seen: dict[str, float] = {}
+        self._specs_by_kind: dict[str, list[RuleSpec]] = defaultdict(list)
+        self._event_keep_s = {spec.id: spec.window_s for spec in self.specs}
+        metric_windows: dict[str, list[int]] = defaultdict(list)
+        for spec in self.specs:
+            if spec.effective_type in {"event", "baseline"} and spec.match.get("kind"):
+                self._specs_by_kind[spec.match["kind"]].append(spec)
+            if spec.effective_type in {"metric", "baseline"} and spec.metric:
+                metric_windows[spec.metric].append(spec.window_s)
+        # A metric's window serves every rule that reads it: kept for the longest, in
+        # steps fine enough for the shortest.
+        self._metric_keep_s = {metric: max(sizes) for metric, sizes in metric_windows.items()}
+        self._metric_step_s = {metric: min(sizes) / WINDOW_STEPS for metric, sizes in metric_windows.items()}
         self._last_fired: dict[tuple[str, str], float] = {}
         self._missing_warned: set[str] = set()
         self.skipped: dict[str, str] = {}
@@ -188,81 +289,121 @@ class RuleEngine:
         against "1.2.3.0/24" as text never matched, which left a critical rule
         permanently inert.
         """
-        networks: list[Any] = []
+        self._remembered.pop(name, None)
+        networks: dict[int, list[Any]] = {4: [], 6: []}
         for entry in self.blocklists.get(name, set()):
             if "/" not in entry:
                 continue
             try:
-                networks.append(ipaddress.ip_network(entry, strict=False))
+                network = ipaddress.ip_network(entry, strict=False)
             except ValueError:
                 log.warning("ignoring malformed blocklist network %r in %s", entry, name)
-        if networks:
-            self._blocklist_networks[name] = networks
-        else:
-            self._blocklist_networks.pop(name, None)
+            else:
+                networks[network.version].append(network)
+        ranges: dict[int, tuple[list[int], list[int]]] = {}
+        for version, members in networks.items():
+            merged = list(ipaddress.collapse_addresses(members))
+            if merged:
+                ranges[version] = (
+                    [int(n.network_address) for n in merged],
+                    [int(n.broadcast_address) for n in merged],
+                )
+        self._blocklist_ranges[name] = ranges
 
-    def _blocklist_match(self, name: str, candidate: Any) -> bool:
-        values = self.blocklists.get(name)
-        if not values or candidate is None:
+    def _blocklist_match(self, name: str, candidate: Any, *, domain: bool = False) -> bool:
+        if not self.blocklists.get(name) or candidate is None:
             return False
         text = str(candidate)
-        if text in values:
+        remembered = self._remembered.setdefault(name, {})
+        answer = remembered.get(text)
+        if answer is None:
+            if len(remembered) >= MAX_REMEMBERED_MATCHES:
+                remembered.clear()
+            answer = self._domain_listed(name, text) if domain else self._address_listed(name, text)
+            remembered[text] = answer
+        return answer
+
+    def _domain_listed(self, name: str, text: str) -> bool:
+        """The name or any parent domain is on the list."""
+        labels = text.rstrip(".").lower().split(".")
+        values = self.blocklists[name]
+        return any(".".join(labels[i:]) in values for i in range(len(labels)))
+
+    def _address_listed(self, name: str, text: str) -> bool:
+        if text in self.blocklists[name]:
             return True
-        networks = self._blocklist_networks.get(name)
-        if not networks:
+        ranges = self._blocklist_ranges.get(name)
+        if not ranges:
             return False
         try:
             address = ipaddress.ip_address(text)
         except ValueError:
             return False
-        return any(address in network for network in networks if network.version == address.version)
+        first, last = ranges.get(address.version, ([], []))
+        at = bisect_right(first, int(address)) - 1
+        return at >= 0 and int(address) <= last[at]
 
     def available_blocklists(self) -> dict[str, int]:
         return {k: len(v) for k, v in self.blocklists.items()}
 
     # -- ingest ------------------------------------------------------------
     def observe(self, obs: Observation) -> None:
+        self._last_seen[obs.device_id] = max(obs.ts, self._last_seen.get(obs.device_id, obs.ts))
         if obs.kind == "metric":
+            # Read from ``_metric_windows`` only; copying every sample into an event
+            # window was pure memory growth.
             if obs.metric:
-                metric_window = self._metric_windows[(obs.device_id, obs.metric)]
-                metric_window.append((obs.ts, float(obs.value)))
-                _trim(metric_window)
-            # Metric observations are read from ``_metric_windows`` only. Copying
-            # every one of them into an event window was pure memory growth.
+                self._add_sample(obs.device_id, obs.metric, obs.ts, float(obs.value))
             return
-        for spec in self.specs:
-            if spec.effective_type in {"event", "baseline"} and obs.kind in _kinds_for(spec):
-                event_window = self._event_windows[(spec.id, obs.device_id)]
-                event_window.append((obs.ts, obs.fields))
-                _trim(event_window)
-        generic = self._event_windows[(obs.kind, obs.device_id)]
-        generic.append((obs.ts, obs.fields))
-        _trim(generic)
+        for spec in self._specs_by_kind.get(obs.kind, ()):
+            if _fields_match(spec, obs.fields):
+                key = (spec.id, obs.device_id)
+                window = self._event_windows.get(key)
+                if window is None:
+                    window = self._event_windows[key] = _EventWindow(spec.window_s)
+                window.add(obs)
+
+    def _add_sample(self, device_id: str, metric: str, ts: float, value: float) -> None:
+        window = self._metric_windows[(device_id, metric)]
+        if window and 0 <= ts - window[-1].ts < self._metric_step_s.get(metric, 1.0):
+            step = window[-1]
+            step.total += value
+            step.largest = max(step.largest, value)
+            step.samples += 1
+            return
+        window.append(_Sample(ts, value, value))
+        if len(window) > MAX_WINDOW_ITEMS:
+            window.popleft()
 
     def _prune(self, now: float) -> None:
-        horizon = now - MAX_WINDOW_S
+        """Forget what no rule can use any more, so ``evaluate`` only walks live entries."""
         for key, window in list(self._metric_windows.items()):
-            while window and window[0][0] < horizon:
+            before = now - self._metric_keep_s.get(key[1], MAX_WINDOW_S)
+            while window and window[0].ts < before:
                 window.popleft()
             if not window:
                 del self._metric_windows[key]
-        for key, event_window in list(self._event_windows.items()):
-            while event_window and event_window[0][0] < horizon:
-                event_window.popleft()
+        for spec_id, device_id in list(self._event_windows):
+            event_window = self._event_windows[(spec_id, device_id)]
+            event_window.expire(now - self._event_keep_s[spec_id])
             if not event_window:
-                del self._event_windows[key]
+                del self._event_windows[(spec_id, device_id)]
+        for device_id, ts in list(self._last_seen.items()):
+            if ts < now - MAX_WINDOW_S:
+                del self._last_seen[device_id]
 
     # -- evaluation --------------------------------------------------------
     def evaluate(self, now: float) -> list[Detection]:
         self._prune(now)
         detections: list[Detection] = []
         self.skipped.clear()
+        self.ongoing.clear()
         for spec in self.specs:
             if spec.hours and not self._in_hours(spec, now):
                 continue
             try:
                 detections.extend(self._evaluate_rule(spec, now))
-            except Exception:  # noqa: BLE001 - one broken rule must not stop the other 20
+            except Exception:  # noqa: BLE001 - one broken rule must not stop the others
                 log.exception("rule %s raised during evaluation", spec.id)
         return detections
 
@@ -297,44 +438,46 @@ class RuleEngine:
             return []
         out: list[Detection] = []
         for device_id in self._devices_for_metric(spec.metric):
-            window = self._metric_windows.get((device_id, spec.metric), deque())
-            values = [v for ts, v in window if ts >= now - spec.window_s]
-            if not values:
+            total, samples = self._reduce(spec, device_id, now)
+            if not samples:
                 continue
-            total = sum(values) if spec.reduce == "sum" else max(values)
             if COMPARATORS[spec.comparator](total, spec.threshold):
-                out.extend(self._fire(spec, device_id, now, total, {"samples": len(values)}))
+                out.extend(self._fire(spec, device_id, now, total, {"samples": samples}))
         return out
+
+    def _reduce(self, spec: RuleSpec, device_id: str, now: float) -> tuple[float, int]:
+        """The metric over the rule's window, and how many samples it is made of."""
+        window = self._metric_windows.get((device_id, spec.metric or ""), ())
+        steps = [step for step in window if step.ts >= now - spec.window_s]
+        if not steps:
+            return 0.0, 0
+        total = sum(s.total for s in steps) if spec.reduce == "sum" else max(s.largest for s in steps)
+        return total, sum(s.samples for s in steps)
 
     # -- event -------------------------------------------------------------
     def _eval_event(self, spec: RuleSpec, now: float) -> list[Detection]:
         out: list[Detection] = []
-        for device_id in self._devices_seen(now):
-            window = self._event_windows.get((spec.id, device_id), deque())
-            matched = [
-                fields for ts, fields in window if ts >= now - spec.window_s and self._matches(spec, device_id, fields)
-            ]
-            count = float(len(matched))
+        for device_id in list(self._last_seen):
+            window = self._event_windows.get((spec.id, device_id))
+            matched = self._matching(spec, device_id, window, now) if window is not None else []
+            extra: dict[str, Any] = {}
+            total = sum(event.count for event in matched)
+            count = float(total)
+            if spec.group_by and matched:
+                groups: Counter[str] = Counter()
+                for event in matched:
+                    groups[str(event.fields.get(spec.group_by))] += event.count
+                value, largest = groups.most_common(1)[0]
+                count, extra = float(largest), {spec.group_by: value}
             if not COMPARATORS[spec.comparator](count, spec.threshold):
                 continue
             if spec.distinct_field:
-                distinct = len({str(f.get(spec.distinct_field)) for f in matched if f.get(spec.distinct_field)})
+                distinct = len({str(e.fields.get(spec.distinct_field)) for e in matched if e.fields.get(spec.distinct_field)})
                 if not COMPARATORS[spec.comparator](distinct, spec.distinct_threshold):
                     continue
-                extra = {"distinct": distinct, "field": spec.distinct_field}
-            else:
-                extra = {}
-            out.extend(self._fire(spec, device_id, now, count, {**extra, "matched": len(matched)}))
+                extra = {**extra, "distinct": distinct, "field": spec.distinct_field}
+            out.extend(self._fire(spec, device_id, now, count, {**extra, "matched": total}))
         return out
-
-    def _devices_seen(self, now: float) -> list[str]:
-        devices = {dev for (_, dev) in self._event_windows}
-        devices |= {dev for (_, dev) in self._metric_windows}
-        if not devices:
-            # A device-scoped rule in a quiet network has nothing to look at, which is
-            # different from "the network is empty". Fall back to every known device.
-            return []
-        return list(devices)
 
     # -- baseline ----------------------------------------------------------
     def _eval_baseline(self, spec: RuleSpec, now: float) -> list[Detection]:
@@ -353,11 +496,9 @@ class RuleEngine:
             clean = self.metric_repo.clean_count(device_id)
             if clean < spec.min_baseline_samples:
                 continue
-            window = self._metric_windows.get((device_id, spec.metric), deque())
-            values = [v for ts, v in window if ts >= now - spec.window_s]
-            if not values:
+            total, samples = self._reduce(spec, device_id, now)
+            if not samples:
                 continue
-            total = sum(values) if spec.reduce == "sum" else max(values)
             if total < spec.min_absolute:
                 continue
             trigger = spec.multiplier * max(baseline, 1.0)
@@ -371,46 +512,39 @@ class RuleEngine:
         return out
 
     # -- matching ----------------------------------------------------------
-    def _matches(self, spec: RuleSpec, device_id: str, fields: dict[str, Any]) -> bool:
-        for key, expected in spec.match.items():
-            if key == "kind":
-                continue
-            if key == "dport_in":
-                if fields.get("dport") not in set(expected):
-                    return False
-            elif key == "min_label_len":
-                label = str(fields.get("dns_name", "")).split(".")[0]
-                if len(label) < int(expected):
-                    return False
-            elif key == "device_trust_in":
-                if self.trust_lookup(device_id) not in set(expected):
-                    return False
-            elif key in {"dst_ip_in", "dns_name_in"}:
-                name = str(expected).lstrip("$")
-                values = self.blocklists.get(name, set())
-                if not values:
-                    return False
-                field = "dst_ip" if key == "dst_ip_in" else "dns_name"
-                candidate = fields.get(field)
-                if candidate is None:
-                    return False
-                if field == "dns_name":
-                    candidate = str(candidate).rstrip(".").lower()
-                    if not any(candidate == v or candidate.endswith("." + v) for v in values):
-                        return False
-                elif not self._blocklist_match(name, candidate):
-                    return False
-            elif fields.get(key) != expected:
-                return False
-        return True
+    def _matching(
+        self, spec: RuleSpec, device_id: str, window: _EventWindow, now: float
+    ) -> list[_Event]:
+        """The window's events that also meet the conditions needing a lookup.
+
+        ``_fields_match`` ran when each event arrived. Trust and blocklists can change
+        afterwards, so they are checked here, trust once per device.
+        """
+        trusted = spec.match.get("device_trust_in")
+        if trusted is not None and self.trust_lookup(device_id) not in set(trusted):
+            return []
+        events = [event for event in window.events if event.ts >= now - spec.window_s]
+        for key, field_name in (("dst_ip_in", "dst_ip"), ("dns_name_in", "dns_name")):
+            if key in spec.match:
+                name = str(spec.match[key]).lstrip("$")
+                events = [
+                    event for event in events
+                    if self._blocklist_match(name, event.fields.get(field_name), domain=key == "dns_name_in")
+                ]
+        return events
 
     # -- emission ----------------------------------------------------------
     def _fire(
         self, spec: RuleSpec, device_id: str, now: float, observed: float, extra: dict[str, Any]
     ) -> list[Detection]:
+        profile = spec.match.get("device_profile")
+        if profile and profile not in self.profile_lookup(device_id):
+            return []
         key = (spec.id, device_id)
         last = self._last_fired.get(key)
         if last is not None and (now - last) < spec.cooldown_s:
+            if spec.contaminates:
+                self.ongoing.append((device_id, spec.id))
             return []
         self._last_fired[key] = now
 
@@ -436,12 +570,16 @@ class RuleEngine:
             },
             dedup_key=f"rules|{spec.id}|{device_id}",
         )
-        return [Detection(alert=alert, dedup_key=alert.dedup_key or spec.id)]
+        return [
+            Detection(
+                alert=alert, dedup_key=alert.dedup_key or spec.id, contaminates=spec.contaminates
+            )
+        ]
 
     # -- introspection -----------------------------------------------------
     def recent_values(self, device_id: str, metric: str, now: float, window_s: int) -> float:
-        window = self._metric_windows.get((device_id, metric), deque())
-        return sum(v for ts, v in window if ts >= now - window_s)
+        window = self._metric_windows.get((device_id, metric), ())
+        return sum(step.total for step in window if step.ts >= now - window_s)
 
     def describe(self) -> list[dict[str, Any]]:
         return [
@@ -454,6 +592,7 @@ class RuleEngine:
                 "category": s.category,
                 "mitre": list(s.mitre),
                 "requires": list(s.requires),
+                "report_rule": s.report_rule,
                 "status": "inert" if s.id in self.skipped else "active",
                 "status_detail": self.skipped.get(s.id, ""),
             }
@@ -461,14 +600,25 @@ class RuleEngine:
         ]
 
 
-def _kinds_for(spec: RuleSpec) -> set[str]:
-    kind = spec.match.get("kind")
-    return {kind} if kind else set()
+def _fields_match(spec: RuleSpec, fields: dict[str, Any]) -> bool:
+    """The match conditions an event answers on its own, checked before it is kept.
 
+    Filtering here keeps each rule's window to the events it can use, so one busy device
+    cannot push a rule's evidence out of a full window.
+    """
+    for key, expected in spec.match.items():
+        if key in _LOOKUP_KEYS:
+            continue
+        if key == "dport_in":
+            if fields.get("dport") not in expected:
+                return False
+        elif key == "min_label_len":
+            if len(str(fields.get("dns_name", "")).split(".")[0]) < int(expected):
+                return False
+        elif key.startswith("min_"):
+            if float(fields.get(key[4:], 0)) < float(expected):
+                return False
+        elif fields.get(key) != expected:
+            return False
+    return True
 
-def _trim(window: deque[Any]) -> None:
-    """Keep each window bounded even during a sustained packet flood."""
-    overflow = len(window) - MAX_WINDOW_ITEMS
-    if overflow > 0:
-        for _ in range(overflow):
-            window.popleft()

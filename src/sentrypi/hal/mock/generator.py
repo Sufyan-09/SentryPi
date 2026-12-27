@@ -10,6 +10,7 @@ Packet *counts* are therefore not meaningful in mock mode; bytes and events are.
 
 from __future__ import annotations
 
+import itertools
 import random
 from collections.abc import Iterator
 
@@ -19,6 +20,8 @@ from sentrypi.sim.scenarios import Scenario
 DOC_NET_A = "200.0.0."
 DOC_NET_B = "200.0.1."
 ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+NAMES_PER_DEVICE = 12
+TUNNEL_LABEL_LEN = 50
 
 
 class SyntheticTraffic:
@@ -29,6 +32,8 @@ class SyntheticTraffic:
         self.step_s = step_s
         self._rng = scenario.rng()
         self._events: list[tuple[float, PacketMeta]] = []
+        self._ports = itertools.cycle(range(32768, 61000))
+        self._names: dict[str, list[str]] = {}
         self._build()
 
     # ------------------------------------------------------------------
@@ -103,7 +108,7 @@ class SyntheticTraffic:
         # --- DNS ---
         n_dns = self._poisson(rate.dns_queries * frac, rng)
         for _ in range(n_dns):
-            name = self._domain(rng, rate.dns_label_len)
+            name = self._lookup_name(device.key, rng, rate.dns_label_len)
             out.append(
                 (
                     float(t),
@@ -128,23 +133,30 @@ class SyntheticTraffic:
         for _ in range(n_conn):
             refused = rng.random() < rate.refused_ratio
             dport = rng.choice(ports) if ports else 443
+            ts = float(t) + rng.random() * self.step_s
+            dst_ip = rng.choice(destinations) if rate.external else "192.168.50.1"
+            sport = next(self._ports)
+            out.append((float(t), self._sent(device, ts, sport, dst_ip, dport, "SYN")))
             out.append(
                 (
                     float(t),
                     PacketMeta(
-                        ts=float(t) + rng.random() * self.step_s,
-                        src_mac=device.mac,
-                        dst_mac="AA:BB:CC:DD:EE:01",
-                        src_ip=device.ip,
-                        dst_ip=rng.choice(destinations) if rate.external else "192.168.50.1",
+                        ts=ts,
+                        src_mac="AA:BB:CC:DD:EE:01",
+                        dst_mac=device.mac,
+                        src_ip=dst_ip,
+                        dst_ip=device.ip,
                         proto="tcp",
-                        dport=dport,
+                        sport=dport,
+                        dport=sport,
                         length=74,
-                        is_outbound=True,
-                        flags="RST" if refused else "SYN",
+                        is_outbound=not rate.external,
+                        flags="RST|ACK" if refused else "SYN|ACK",
                     ),
                 )
             )
+            if not refused:
+                out.append((float(t), self._sent(device, ts, sport, dst_ip, dport, "FIN|ACK")))
 
         # Distinct contacts: this is where a high fan-out scenario actually shows up.
         # Each sample is a *new* destination, which is exactly what SR-12 counts.
@@ -153,21 +165,48 @@ class SyntheticTraffic:
             out.append(
                 (
                     float(t),
-                    PacketMeta(
-                        ts=float(t) + rng.random() * self.step_s,
-                        src_mac=device.mac,
-                        dst_mac="AA:BB:CC:DD:EE:01",
-                        src_ip=device.ip,
-                        dst_ip=self._external_ip(rng),
-                        proto="tcp",
-                        dport=rng.choice(ports) if ports else 443,
-                        length=74,
-                        is_outbound=True,
-                        flags="SYN",
+                    self._sent(
+                        device,
+                        float(t) + rng.random() * self.step_s,
+                        next(self._ports),
+                        self._external_ip(rng),
+                        rng.choice(ports) if ports else 443,
+                        "SYN",
                     ),
                 )
             )
         return out
+
+    @staticmethod
+    def _sent(device, ts: float, sport: int, dst_ip: str, dport: int, flags: str) -> PacketMeta:
+        """One small TCP packet from the device."""
+        return PacketMeta(
+            ts=ts,
+            src_mac=device.mac,
+            dst_mac="AA:BB:CC:DD:EE:01",
+            src_ip=device.ip,
+            dst_ip=dst_ip,
+            proto="tcp",
+            sport=sport,
+            dport=dport,
+            length=74,
+            is_outbound=True,
+            flags=flags,
+        )
+
+    def _lookup_name(self, key: str, rng: random.Random, label_len: int) -> str:
+        """Ordinary devices look up the same few names; a tunnel never repeats one.
+
+        A fresh random name per lookup made a quiet home look like DNS tunnelling (SR-32),
+        for the same reason ``_build`` gives each device a stable set of destinations.
+        """
+        if label_len >= TUNNEL_LABEL_LEN:
+            return self._domain(rng, label_len)
+        names = self._names.setdefault(key, [])
+        if len(names) < NAMES_PER_DEVICE:
+            names.append(self._domain(rng, label_len))
+            return names[-1]
+        return rng.choice(names)
 
     def _extra_events(self, extra: dict, rng: random.Random) -> list[tuple[float, PacketMeta]]:
         kind = extra.get("kind")

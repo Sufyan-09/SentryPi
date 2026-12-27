@@ -20,6 +20,12 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   the Neural Midnight theme. See `docs/ui/DESIGN_SYSTEM.md`.
 - `scripts/contrast_report.py` measures the palette's contrast from the tokens.
 - `GET /api/v1/devices` includes each device's hourly traffic (`traffic`).
+- **All 21 rules from the FYP report.** Eleven were missing: bulb or sensor contacting many
+  addresses, file sharing between home devices, ping flood, direct email, repeated contact
+  with one address, SSH from smart-home devices, large UDP packets to many targets, many
+  open connections, UPnP to the internet, silence followed by a burst, and many different
+  DNS names (SR-22 to SR-32). SentryPi's own rules stay. `report_rule` in
+  `config/static_rules.yaml` and the rules API links each to the report.
 - **SOC view.** A SOC tab in Professional mode: live alert table with search, filters and
   pause; alerts over time; sensor state; alert detail with evidence, MITRE technique and
   history; most frequent rules and devices; and the full detection-rule catalogue with hit
@@ -125,7 +131,42 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   an alert, the device drawer, a block request that is cancelled (nothing executed) and one
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
+### Changed
+- **Six existing rules now use the FYP report's limits and severities.** New device (SR-05)
+  is info, was medium. Many addresses in a short time (SR-09) fires above 20 addresses in 5
+  minutes whatever the number of attempts, and is high, was critical. DNS volume (SR-10) is
+  200 lookups in 10 minutes, was 2,000 an hour. Blocklisted domain (SR-15) is critical, was
+  high. Refused connections (SR-18) is 10 in a minute, was 50 in ten. The sixth, silence then
+  a burst, is new as SR-31; SR-16 (silent for a day) stays.
+- Scenario regression fails on an unexpected rule as well as a missing one.
+
 ### Fixed
+- **Live capture missed almost all traffic on a busy network.** It read 500 packets a tick
+  and slowed down as traffic grew. The new driver reads the kernel's packet ring directly
+  and merges each conversation's packets into one record a second, keeping packet and byte
+  counts. Connection setup and teardown, DNS and ARP are still examined one by one. Dropped
+  packets are counted in `capture` in `GET /api/v1/status` and logged.
+- **Volume rules could not fire on real traffic.** A rule kept its last 20,000 packets per
+  device, about 30 MB, so "500 MB in an hour" (SR-01), SR-02 and SR-17 were out of reach.
+  Windows now cover their full time at any packet rate.
+- **Most devices were not recognised in live traffic.** The driver wrote hardware addresses in
+  lower case and the device list stores upper case, so alerts named an unknown device.
+- **Capture stayed off if the bridge did not exist yet at startup,** or was recreated later.
+  It now keeps retrying.
+- Blocklist checks compared every recent contact with every list entry on every tick. They
+  are now indexed.
+- **Six rules could never fire on a Raspberry Pi.** The capture driver passed TCP flags as
+  Scapy writes them ("S") and the rules looked for "SYN", so SR-04, SR-09, SR-13, SR-14,
+  SR-18 and SR-19 were silent on real hardware. Only the simulator used the names.
+- **SR-12 raised false critical alerts.** Addresses in steady use were counted again after
+  every 15-minute rollup, so 130 addresses passed the 500-an-hour limit.
+- **Attack traffic was learned as normal.** The traffic snapshot being collected when a rule
+  fired was stored later and stayed in the training data. It is now excluded, also while a
+  condition continues after its alert. SR-14 (unencrypted protocols, which includes ordinary
+  web traffic) no longer excludes anything.
+- **Inbound traffic was charged to the router.** Downloads, probes and refused connections
+  now belong to the device that received them. A refusal is a reset that answers a
+  connection attempt, not any reset.
 - **Revoked ATT&CK technique.** T0839 (Module Firmware) was revoked by MITRE; the four
   behaviour rules that used it now name its replacement, T1693.002.
 - In simulation the dashboard said "0s ago" for alerts from earlier simulated minutes:

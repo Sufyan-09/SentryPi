@@ -74,7 +74,10 @@ class AlertPipeline:
         self.stats["received"] += 1
 
         # 1. contamination guard
-        if self.anomaly is not None and alert.source == "rules" and alert.device_id:
+        if (
+            self.anomaly is not None and alert.source == "rules" and alert.device_id
+            and detection.contaminates
+        ):
             window = int(alert.evidence.get("window_s", 3600))
             self.anomaly.on_rule_hit(alert.device_id, alert.ts, alert.rule_id or "unknown", window)
 

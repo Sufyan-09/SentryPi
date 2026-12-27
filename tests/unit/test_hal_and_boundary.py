@@ -268,24 +268,11 @@ class TestAddressClassification:
         assert external.dst_is_external is True
         assert internal.dst_is_external is False
 
-    def test_scapy_source_drain_is_bounded_and_keeps_the_overflow(self):
-        from sentrypi.hal.interfaces import PacketMeta
-        from sentrypi.hal.real.drivers import ScapyPacketSource
-
-        source = ScapyPacketSource()
-        source._queue = [  # noqa: SLF001 - the queue is the unit under test
-            PacketMeta(ts=float(i), src_mac="AA:BB:CC:DD:EE:FF", dst_mac="11:22:33:44:55:66")
-            for i in range(5)
-        ]
-        assert [p.ts for p in source.drain(2)] == [0.0, 1.0]
-        assert len(source._queue) == 3  # noqa: SLF001
-        assert source.drain(0) == []
-
     def test_application_drains_a_non_scripted_source(self):
         """The appliance path must consume captured frames, not sit on them."""
         from types import SimpleNamespace
 
-        from sentrypi.context import Application
+        from sentrypi.context import CAPTURE_RECORDS_PER_TICK, Application
 
         class Source:
             running = True
@@ -302,7 +289,7 @@ class TestAddressClassification:
         app = Application.__new__(Application)
         app.hal = SimpleNamespace(packet_source=source)
         assert app._drain(0.0) == ["frame", "frame", "frame"]
-        assert source.calls == [500]
+        assert source.calls == [CAPTURE_RECORDS_PER_TICK]
 
 
 class TestGenerator:

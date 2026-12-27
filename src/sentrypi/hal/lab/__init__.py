@@ -239,13 +239,13 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
 
     from sentrypi.hal.interfaces import PacketMeta, PacketSource  # noqa: F401 - re-exported for typing
     from sentrypi.hal.mock.drivers import Faults, MockPacketSource
+    from sentrypi.hal.real.capture import BridgeCapture
     from sentrypi.hal.real.drivers import (
         KernelBridge,
         NmapScanner,
         PiAccessPoint,
         PiHealth,
         PiIdentity,
-        ScapyPacketSource,
         SystemdWatchdog,
     )
     from sentrypi.sim.scenarios import load_scenario
@@ -264,7 +264,7 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
             scenario = load_scenario("quiet_home")
         packet_source = MockPacketSource(_traffic(scenario), Faults.from_scenario(scenario))
     else:
-        packet_source = ScapyPacketSource(interface=profile["bridge"]["bridge_if"])
+        packet_source = BridgeCapture(interface=profile["bridge"]["bridge_if"])
 
     return HalBundle(
         mode="lab",

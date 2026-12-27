@@ -45,7 +45,12 @@ from sentrypi.services.backup import BackupError, BackupService, RestoreResult
 from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.capture.destinations import DestinationTracker
-from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, OuiDb
+from sentrypi.services.discovery.registry import (
+    DiscoveryService,
+    GracePolicy,
+    OuiDb,
+    device_profile,
+)
 from sentrypi.services.dns_security.adapter import DnsSecurityAdapter
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.geomap import simulated_country
@@ -88,7 +93,10 @@ log = logging.getLogger(__name__)
 # Capture is intentionally batched: a tick that tries to process an unbounded
 # backlog stops being a tick. Overflow stays queued in the driver (and is counted
 # there) rather than being dropped silently by the application.
+# The scripted timeline of the simulator is replayed in small batches.
 PACKETS_PER_TICK = 500
+# Live capture hands over merged packets: one record per conversation per second.
+CAPTURE_RECORDS_PER_TICK = 10_000
 # How often the tick asks whether a blocklist is due. The refresh itself is daily.
 FEED_CHECK_S = 300
 
@@ -183,6 +191,7 @@ class Application:
             metric_repo=self.metrics,
             trust_lookup=self._trust_of,
             device_name_lookup=self._name_of,
+            profile_lookup=self._profile_of,
             tz=self.tz,
         )
         self.mitre.verify_coverage(
@@ -359,6 +368,7 @@ class Application:
         self._last_train = 0.0
         self._last_retention = 0.0
         self._last_feed_check: float | None = None
+        self._reported_drops = 0
         self._feeds_changed = threading.Event()
         self.feed_job = BackgroundJob("feed-refresh")
         self.scan_job = BackgroundJob("nightly-scan")
@@ -378,6 +388,10 @@ class Application:
     def _name_of(self, device_id: str) -> str | None:
         device = self.devices.get(device_id)
         return device.display_name if device else None
+
+    def _profile_of(self, device_id: str) -> frozenset[str]:
+        device = self.devices.get(device_id)
+        return device_profile(device) if device else frozenset()
 
     def _device_id_for_mac(self, mac: str) -> str | None:
         if not mac:
@@ -511,7 +525,7 @@ class Application:
                         Observation(kind="device_new", device_id=event.device_id, ts=meta.ts,
                                     fields={"detail": event.detail})
                     )
-            device_id = self._device_id_for_mac(meta.src_mac) or self._device_id_for_mac(meta.dst_mac)
+            device_id = self.aggregator.device_for(meta)
             observations.extend(self.aggregator.ingest(meta, device_id=device_id, now=meta.ts))
             self.destinations.observe(meta, device_id)
 
@@ -520,6 +534,7 @@ class Application:
         # device scan 86,400 times a day for no benefit.
         if now - self._last_policy >= 60:
             self._last_policy = now
+            self.aggregator.prune(now)
             for event in self.discovery.apply_policy(now):
                 observations.append(
                     Observation(kind=event.kind, device_id=event.device_id, ts=now,
@@ -538,6 +553,8 @@ class Application:
         for detection in detections:
             if self.pipeline.submit(detection, now=detection.alert.ts or now) is not None:
                 report.stored_alerts += 1
+        for device_id, rule_id in self.rules.ongoing:
+            self.anomaly.note_hit(device_id, now, rule_id)
 
         # 3b. Snort IDS (optional) — detection-only, flows through the same
         # pipeline as rule and anomaly detections.
@@ -568,6 +585,7 @@ class Application:
         # 5. housekeeping
         if now - self._last_health > 60:
             self._last_health = now
+            self._report_capture_drops()
             snapshot = self.health.check(now)
             for detection in snapshot.alerts:
                 if self.pipeline.submit(detection, now=now) is not None:
@@ -741,6 +759,7 @@ class Application:
             if snapshot is None:
                 continue
             self.metrics.upsert(snapshot)
+            self.anomaly.on_snapshot(snapshot)
             snapshots.append(snapshot)
         report.snapshots = len(snapshots)
         for snapshot in snapshots:
@@ -764,7 +783,7 @@ class Application:
         traffic = getattr(source, "traffic", None)
         if traffic is None:
             drain = getattr(source, "drain", None)
-            return list(drain(PACKETS_PER_TICK)) if callable(drain) else []
+            return list(drain(CAPTURE_RECORDS_PER_TICK)) if callable(drain) else []
         timeline = traffic.timeline()
         if not timeline:
             return []
@@ -795,6 +814,18 @@ class Application:
             )
             self._packet_cursor += 1
         return batch
+
+    def _report_capture_drops(self) -> None:
+        dropped = int(getattr(self.hal.packet_source, "dropped", 0))
+        if dropped > self._reported_drops:
+            log.warning("capture could not keep up: %d packets not analysed since the last check",
+                        dropped - self._reported_drops)
+        self._reported_drops = dropped
+
+    def capture_status(self) -> dict[str, Any]:
+        source = self.hal.packet_source
+        report = getattr(source, "status", None)
+        return report() if callable(report) else {"capturing": source.running}
 
     def rewind(self, new_origin: float | None = None) -> None:
         """Restart the scripted timeline (the runner loops scenarios)."""
@@ -863,6 +894,7 @@ class Application:
             "rules": {"count": len(self.rules.specs), "inert": dict(self.rules.skipped),
                       "blocklists": self.rules.available_blocklists()},
             "bridge": self.bridge.status(),
+            "capture": self.capture_status(),
             "hal_capabilities": self.hal.describe()["capabilities"],
             "devices": self.devices.count(),
             "alerts": self.alerts.count(),

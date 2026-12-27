@@ -105,7 +105,6 @@ def _route_docs() -> dict[tuple[str, str], tuple[str, str | None]]:
 
 
 def api_reference() -> str:
-    logging.disable(logging.CRITICAL)
     from sentrypi.api import auth as auth_mod
     from sentrypi.api.routes import PUBLIC_ROUTES
     from sentrypi.app import create_app
@@ -232,6 +231,8 @@ def configuration_reference() -> str:
 
 
 def main() -> int:
+    # Here, not in api_reference(): the tests import that, and this lasts for the process.
+    logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="fail if the files are stale")
     args = parser.parse_args()
