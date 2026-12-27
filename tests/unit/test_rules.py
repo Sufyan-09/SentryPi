@@ -463,14 +463,40 @@ class TestWindowBounds:
             )
         assert not any(key[0] == "metric" for key in engine._event_windows)
 
+    def test_volume_rules_count_every_packet_of_a_busy_hour(self, specs):
+        """One entry per packet hit the cap after 30 MB, so 500 MB was never reached."""
+        engine = RuleEngine(specs)
+        packets = 360_000  # 100 a second for an hour, 540 MB
+        for i in range(packets):
+            engine.observe(
+                Observation(kind="metric", device_id=DEV, ts=NOW + i / 100,
+                            metric="bytes_out", value=1500.0)
+            )
+        assert engine.recent_values(DEV, "bytes_out", NOW + 3600, 3600) == packets * 1500
+        assert "SR-01" in {d.alert.rule_id for d in engine.evaluate(NOW + 3600)}
+
+    def test_merged_events_keep_their_count(self, specs):
+        """SR-08 needs more than 50 contacts; identical ones share an entry."""
+        def fired(contacts):
+            engine = RuleEngine(specs, trust_lookup=lambda _d: "unknown")
+            for i in range(contacts):
+                engine.observe(Observation(kind="external_contact", device_id=DEV, ts=NOW + i / 100,
+                                           fields={"dst_ip": "198.51.100.7", "dport": 443}))
+            assert all(len(w) == 1 for w in engine._event_windows.values())
+            return "SR-08" in {d.alert.rule_id for d in engine.evaluate(NOW + 1)}
+
+        assert not fired(50)
+        assert fired(51)
+
     def test_every_window_is_capped(self, specs):
         from sentrypi.services.rules import engine as engine_module
 
         engine = RuleEngine(specs)
         for i in range(engine_module.MAX_WINDOW_ITEMS + 25):
             engine.observe(
-                Observation(kind="device_silent", device_id=DEV, ts=NOW + i, fields={})
+                Observation(kind="device_silent", device_id=DEV, ts=NOW, fields={"n": i})
             )
+        assert engine._event_windows
         assert all(
             len(window) <= engine_module.MAX_WINDOW_ITEMS
             for window in engine._event_windows.values()

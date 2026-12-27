@@ -52,7 +52,7 @@ __all__ = [
 def load_hal(settings: Any, scenario: Any = None) -> HalBundle:
     """Build the HAL bundle for the configured mode.
 
-    Imports are inside the branches so a laptop never imports Scapy, and the Pi never
+    Imports are inside the branches so a laptop never imports the Pi's drivers, and the Pi never
     imports the mock's scenario library into its production path.
     """
     mode = getattr(settings, "hal", "mock")

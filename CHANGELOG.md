@@ -133,6 +133,20 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **Live capture missed almost all traffic on a busy network.** It read 500 packets a tick
+  and slowed down as traffic grew. The new driver reads the kernel's packet ring directly
+  and merges each conversation's packets into one record a second, keeping packet and byte
+  counts. Connection setup and teardown, DNS and ARP are still examined one by one. Dropped
+  packets are counted in `capture` in `GET /api/v1/status` and logged.
+- **Volume rules could not fire on real traffic.** A rule kept its last 20,000 packets per
+  device, about 30 MB, so "500 MB in an hour" (SR-01), SR-02 and SR-17 were out of reach.
+  Windows now cover their full time at any packet rate.
+- **Most devices were not recognised in live traffic.** The driver wrote hardware addresses in
+  lower case and the device list stores upper case, so alerts named an unknown device.
+- **Capture stayed off if the bridge did not exist yet at startup,** or was recreated later.
+  It now keeps retrying.
+- Blocklist checks compared every recent contact with every list entry on every tick. They
+  are now indexed.
 - **Six rules could never fire on a Raspberry Pi.** The capture driver passed TCP flags as
   Scapy writes them ("S") and the rules looked for "SYN", so SR-04, SR-09, SR-13, SR-14,
   SR-18 and SR-19 were silent on real hardware. Only the simulator used the names.

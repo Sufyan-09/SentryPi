@@ -12,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Protocol, runtime_checkable
 
 # ---------------------------------------------------------------------------
@@ -21,7 +22,12 @@ from typing import Any, Protocol, runtime_checkable
 
 @dataclass(frozen=True, slots=True)
 class PacketMeta:
-    """Metadata extracted from one frame. Payload bytes never leave the HAL."""
+    """Metadata extracted from one frame. Payload bytes never leave the HAL.
+
+    Live capture merges the packets one conversation sends within a second: ``packets``
+    says how many this stands for, ``length`` is their total and ``ts`` the first one's
+    time. Connection setup and teardown, DNS and ARP are never merged.
+    """
 
     ts: float
     src_mac: str
@@ -34,9 +40,11 @@ class PacketMeta:
     length: int = 0
     is_outbound: bool = True
     # TCP flag names joined by "|": "SYN", "SYN|ACK", "RST|ACK". Every HAL must use the
-    # names; ``tcp_flag_names`` converts Scapy's one-letter form.
+    # names; ``tcp_flag_names`` converts the usual one-letter form.
     flags: str = ""
     dns_name: str | None = None      # queried name when proto == "dns"
+    packets: int = 1
+    largest: int = 0                 # biggest single packet; 0 = not merged, see ``length``
 
     @property
     def dst_is_external(self) -> bool:
@@ -47,6 +55,10 @@ class PacketMeta:
         172.32/12 is not) and treated carrier-grade NAT (100.64/10) as public.
         """
         return is_global_address(self.dst_ip)
+
+    @property
+    def largest_packet(self) -> int:
+        return self.largest or self.length
 
     def has_flag(self, name: str) -> bool:
         return name in self.flags.split("|")
@@ -63,10 +75,11 @@ _TCP_FLAG_NAMES = {
 
 
 def tcp_flag_names(letters: str) -> str:
-    """Scapy's flag letters ("SA") as the names ``PacketMeta.flags`` carries ("SYN|ACK")."""
+    """Flag letters ("SA") as the names ``PacketMeta.flags`` carries ("SYN|ACK")."""
     return "|".join(_TCP_FLAG_NAMES[c] for c in letters if c in _TCP_FLAG_NAMES)
 
 
+@lru_cache(maxsize=65536)
 def is_global_address(value: str | None) -> bool:
     """True for a routable public IP, False for private/loopback/link-local/reserved."""
     if not value:
@@ -78,6 +91,7 @@ def is_global_address(value: str | None) -> bool:
     return addr.is_global and not addr.is_multicast
 
 
+@lru_cache(maxsize=65536)
 def is_local_address(value: str | None) -> bool:
     """True for an address that belongs to the home network side of the bridge."""
     if not value:
@@ -130,7 +144,7 @@ class BridgeState:
 
 @runtime_checkable
 class PacketSource(Protocol):
-    """Yields frame metadata from the bridge (real: Scapy; mock: pcap/generator)."""
+    """Yields frame metadata from the bridge (real: AF_PACKET; mock: pcap/generator)."""
 
     def frames(self) -> Iterator[PacketMeta]: ...
 

@@ -63,13 +63,15 @@ class TestRealCapturePackets:
     def _meta(layers, ts=T0):
         from scapy.layers.l2 import Ether
 
-        from sentrypi.hal.real.drivers import ScapyPacketSource
+        from sentrypi.hal.real.capture import PacketMerger
 
         outbound = layers.src.startswith("192.168.")
         macs = (DEVICE_MAC, ROUTER_MAC) if outbound else (ROUTER_MAC, DEVICE_MAC)
         frame = Ether(src=macs[0], dst=macs[1]) / layers
-        frame.time = ts
-        return ScapyPacketSource._to_meta(frame)  # noqa: SLF001 - the conversion is under test
+        merger = PacketMerger()
+        merger.add_frame(bytes(frame), ts)
+        (meta,) = merger.drain(10)
+        return meta
 
     def test_flag_names(self):
         assert [tcp_flag_names(f) for f in ("S", "SA", "R", "RA", "FPA", "")] == [

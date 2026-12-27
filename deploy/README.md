@@ -30,9 +30,9 @@ touched at runtime, through the helper.
 
 Two details of that install are deliberate and worth not undoing:
 
-* **The `capture` extra is installed by default.** Packet capture needs `scapy`,
-  `python-nmap` and `zeroconf`; without them the appliance starts, serves a
-  dashboard and never sees a frame. Override the set with
+* **The `capture` extra is installed by default.** It holds `scapy`, `python-nmap`,
+  `zeroconf` and `maxminddb`, for device scans and the network map. Packet capture itself
+  reads the kernel directly and needs only Linux and `CAP_NET_RAW`. Override the set with
   `SENTRYPI_EXTRAS=... sudo -E bash deploy/install.sh` (for example
   `capture,redis,llm`); the installer fails if the capture imports are missing.
 * **`sentrypi.service` starts the app with `--no-simulate`.** With HAL `real` or
