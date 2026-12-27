@@ -93,7 +93,10 @@ log = logging.getLogger(__name__)
 # Capture is intentionally batched: a tick that tries to process an unbounded
 # backlog stops being a tick. Overflow stays queued in the driver (and is counted
 # there) rather than being dropped silently by the application.
+# The scripted timeline of the simulator is replayed in small batches.
 PACKETS_PER_TICK = 500
+# Live capture hands over merged packets: one record per conversation per second.
+CAPTURE_RECORDS_PER_TICK = 10_000
 # How often the tick asks whether a blocklist is due. The refresh itself is daily.
 FEED_CHECK_S = 300
 
@@ -365,6 +368,7 @@ class Application:
         self._last_train = 0.0
         self._last_retention = 0.0
         self._last_feed_check: float | None = None
+        self._reported_drops = 0
         self._feeds_changed = threading.Event()
         self.feed_job = BackgroundJob("feed-refresh")
         self.scan_job = BackgroundJob("nightly-scan")
@@ -581,6 +585,7 @@ class Application:
         # 5. housekeeping
         if now - self._last_health > 60:
             self._last_health = now
+            self._report_capture_drops()
             snapshot = self.health.check(now)
             for detection in snapshot.alerts:
                 if self.pipeline.submit(detection, now=now) is not None:
@@ -778,7 +783,7 @@ class Application:
         traffic = getattr(source, "traffic", None)
         if traffic is None:
             drain = getattr(source, "drain", None)
-            return list(drain(PACKETS_PER_TICK)) if callable(drain) else []
+            return list(drain(CAPTURE_RECORDS_PER_TICK)) if callable(drain) else []
         timeline = traffic.timeline()
         if not timeline:
             return []
@@ -809,6 +814,18 @@ class Application:
             )
             self._packet_cursor += 1
         return batch
+
+    def _report_capture_drops(self) -> None:
+        dropped = int(getattr(self.hal.packet_source, "dropped", 0))
+        if dropped > self._reported_drops:
+            log.warning("capture could not keep up: %d packets not analysed since the last check",
+                        dropped - self._reported_drops)
+        self._reported_drops = dropped
+
+    def capture_status(self) -> dict[str, Any]:
+        source = self.hal.packet_source
+        report = getattr(source, "status", None)
+        return report() if callable(report) else {"capturing": source.running}
 
     def rewind(self, new_origin: float | None = None) -> None:
         """Restart the scripted timeline (the runner loops scenarios)."""
@@ -877,6 +894,7 @@ class Application:
             "rules": {"count": len(self.rules.specs), "inert": dict(self.rules.skipped),
                       "blocklists": self.rules.available_blocklists()},
             "bridge": self.bridge.status(),
+            "capture": self.capture_status(),
             "hal_capabilities": self.hal.describe()["capabilities"],
             "devices": self.devices.count(),
             "alerts": self.alerts.count(),

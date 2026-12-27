@@ -257,11 +257,14 @@ def _start_live_loop(ctx: Application, interval_s: float = 1.0) -> threading.Thr
 
     def loop() -> None:
         while True:
+            started = time.monotonic()
             try:
                 ctx.tick()
             except Exception:  # noqa: BLE001 - the loop must survive a bad tick
                 log.exception("tick failed")
-            time.sleep(interval_s)
+            # Work counts towards the interval, so a busy network does not slow the ticks
+            # down; the minimum leaves the web server some time when it does not fit.
+            time.sleep(max(0.05, interval_s - (time.monotonic() - started)))
 
     thread = threading.Thread(target=loop, name="sentrypi-tick", daemon=True)
     thread.start()

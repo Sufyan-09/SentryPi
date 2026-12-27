@@ -106,7 +106,7 @@ class MetricAggregator:
 
     # ------------------------------------------------------------------
     def ingest(self, meta: PacketMeta, *, device_id: str | None = None, now: float | None = None) -> list[Observation]:
-        """Convert one frame into observations. Returns them (the caller fans out)."""
+        """Convert one frame, or one merged run of frames, into observations. Returns them (the caller fans out)."""
         ts = now if now is not None else meta.ts
         device_id = device_id or self.device_for(meta)
         if not device_id:
@@ -159,9 +159,10 @@ class MetricAggregator:
             out.extend(self._after_silence(device_id, meta, ts))
             if meta.proto == "icmp":  # SR-24
                 out.append(
-                    Observation(kind="metric", device_id=device_id, ts=ts, metric="icmp_packets", value=1.0)
+                    Observation(kind="metric", device_id=device_id, ts=ts, metric="icmp_packets",
+                                value=float(meta.packets))
                 )
-            elif meta.proto == "udp" and meta.length > LARGE_UDP_BYTES:  # SR-28
+            elif meta.proto == "udp" and meta.largest_packet > LARGE_UDP_BYTES:  # SR-28
                 out.append(
                     Observation(kind="udp_large", device_id=device_id, ts=ts,
                                 fields={"dst_ip": meta.dst_ip, "dport": meta.dport})
@@ -178,6 +179,7 @@ class MetricAggregator:
                         device_id=device_id,
                         ts=ts,
                         fields={"dst_ip": meta.dst_ip, "dport": meta.dport},
+                        count=meta.packets,
                     )
                 )
                 if self._is_new_contact(device_id, meta.dst_ip, ts):
@@ -203,7 +205,7 @@ class MetricAggregator:
             out.extend(self._track_tcp(device_id, meta, ts, acc))
 
         for obs in out:
-            self._counts[obs.kind] += 1
+            self._counts[obs.kind] += obs.count
         return out
 
     # ------------------------------------------------------------------

@@ -1,7 +1,7 @@
 """Real HAL bundle — Raspberry Pi 5 production drivers (file 05 §9).
 
-Import-safe on Windows/macOS: Scapy and the kernel tools are imported lazily inside
-the driver methods, so ``import sentrypi.hal.real`` never fails on a laptop. Missing
+Import-safe on Windows/macOS: the drivers touch Linux-only interfaces when
+they are used, not on import, so ``import sentrypi.hal.real`` never fails on a laptop. Missing
 capabilities raise ``HalUnavailable`` at call time, which is what the API surfaces.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from sentrypi.hal.interfaces import HalBundle
+from sentrypi.hal.real.capture import BridgeCapture
 from sentrypi.hal.real.drivers import (
     KernelBridge,
     NmapScanner,
@@ -17,18 +18,17 @@ from sentrypi.hal.real.drivers import (
     PiHealth,
     PiIdentity,
     PrivilegedHelperClient,
-    ScapyPacketSource,
     SystemdWatchdog,
 )
 
 __all__ = [
+    "BridgeCapture",
     "KernelBridge",
     "NmapScanner",
     "PiAccessPoint",
     "PiHealth",
     "PiIdentity",
     "PrivilegedHelperClient",
-    "ScapyPacketSource",
     "SystemdWatchdog",
     "build",
 ]
@@ -40,7 +40,7 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
     helper = PrivilegedHelperClient(socket_path=getattr(settings, "helper_socket", "/run/sentrypi/helper.sock"))
     return HalBundle(
         mode="real",
-        packet_source=ScapyPacketSource(interface=bridge_cfg.get("bridge_if", "br0")),
+        packet_source=BridgeCapture(interface=bridge_cfg.get("bridge_if", "br0")),
         bridge=KernelBridge(bridge_cfg, helper),
         health=PiHealth(profile, data_dir=str(settings.data_dir)),
         watchdog=SystemdWatchdog(),

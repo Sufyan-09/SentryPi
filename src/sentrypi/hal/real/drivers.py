@@ -20,7 +20,7 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +29,6 @@ from sentrypi.hal.errors import HalError, HalPermissionDenied, HalTimeout, HalUn
 from sentrypi.hal.interfaces import (
     BridgeState,
     HealthReading,
-    PacketMeta,
-    is_local_address,
-    tcp_flag_names,
 )
 
 log = logging.getLogger(__name__)
@@ -205,153 +202,6 @@ class KernelBridge:
 
     def list_rules(self) -> list[dict[str, Any]]:
         return list(self.helper.call("nft.list").get("rules", []))
-
-
-class ScapyPacketSource:
-    """AF_PACKET capture on the bridge, reduced to ``PacketMeta`` immediately.
-
-    Payloads stay inside this class: ``_to_meta`` copies only the header fields the
-    rules and the Isolation Forest consume, so no user payload ever reaches the
-    database (NFR-02).
-    """
-
-    def __init__(self, interface: str = "br0", queue_size: int = 20_000) -> None:
-        self.interface = interface
-        self._queue: list[PacketMeta] = []
-        self._lock = threading.Lock()
-        self._sniffer: Any = None
-        self._thread: threading.Thread | None = None
-        self._running = False
-        self._queue_size = queue_size
-        self.dropped = 0
-
-    @property
-    def running(self) -> bool:
-        return self._running
-
-    def start(self) -> None:
-        try:
-            from scapy.all import AsyncSniffer  # noqa: PLC0415 - lazy: unavailable on laptops
-        except ImportError as exc:
-            raise HalUnavailable(
-                "scapy is not installed (pip install 'sentrypi[capture]')",
-                operation="capture.start",
-            ) from exc
-        if os.name != "posix":
-            raise HalUnavailable("AF_PACKET capture requires Linux", operation="capture.start")
-        self._sniffer = AsyncSniffer(
-            iface=self.interface, prn=self._on_packet, store=False, filter="ip or arp or udp"
-        )
-        self._sniffer.start()
-        self._running = True
-        log.info("capture started on %s", self.interface)
-
-    def stop(self) -> None:
-        self._running = False
-        if self._sniffer is not None:
-            try:
-                self._sniffer.stop()
-            except Exception:  # noqa: BLE001 - stop must never raise during shutdown
-                log.debug("sniffer stop raised", exc_info=True)
-            self._sniffer = None
-
-    def _on_packet(self, packet: Any) -> None:
-        meta = self._to_meta(packet)
-        if meta is None:
-            return
-        with self._lock:
-            if len(self._queue) >= self._queue_size:
-                self.dropped += 1
-                return
-            self._queue.append(meta)
-
-    @staticmethod
-    def _to_meta(packet: Any) -> PacketMeta | None:
-        try:
-            from scapy.layers.dns import DNS  # noqa: PLC0415
-            from scapy.layers.inet import ICMP, IP, TCP, UDP  # noqa: PLC0415
-            from scapy.layers.l2 import ARP, Ether  # noqa: PLC0415
-        except ImportError:  # pragma: no cover
-            return None
-
-        ts = float(getattr(packet, "time", time.time()))
-        src_mac = dst_mac = ""
-        if packet.haslayer(Ether):
-            src_mac = str(packet[Ether].src)
-            dst_mac = str(packet[Ether].dst)
-
-        if packet.haslayer(ARP):
-            arp = packet[ARP]
-            return PacketMeta(
-                ts=ts, src_mac=src_mac or str(arp.hwsrc), dst_mac=dst_mac,
-                src_ip=str(arp.psrc), dst_ip=str(arp.pdst), proto="arp",
-                length=len(bytes(packet)),
-                is_outbound=is_local_address(str(arp.psrc)) or not is_local_address(str(arp.pdst)),
-            )
-
-        if not packet.haslayer(IP):
-            return None
-        ip = packet[IP]
-        dns_name = None
-        if packet.haslayer(DNS) and getattr(packet[DNS], "qd", None) is not None:
-            try:
-                dns_name = packet[DNS].qd.qname.decode("utf-8", "replace").rstrip(".")
-            except Exception:  # noqa: BLE001 - hostile input on the wire
-                dns_name = None
-
-        proto = "ip"
-        sport = dport = None
-        if packet.haslayer(TCP):
-            proto = "dns" if dns_name else "tcp"
-            sport, dport = int(packet[TCP].sport), int(packet[TCP].dport)
-        elif packet.haslayer(UDP):
-            proto = "dns" if dns_name else "udp"
-            sport, dport = int(packet[UDP].sport), int(packet[UDP].dport)
-        elif packet.haslayer(ICMP):
-            proto = "icmp"
-
-        # Direction is a property of the addresses, not an assumption: a frame
-        # from the LAN to the internet is outbound, a frame from the internet to
-        # the LAN is inbound. Treating every frame as outbound (the previous
-        # behaviour) made bytes_in always zero and suppressed every
-        # external-contact rule on the real appliance.
-        return PacketMeta(
-            ts=ts,
-            src_mac=src_mac,
-            dst_mac=dst_mac,
-            src_ip=str(ip.src),
-            dst_ip=str(ip.dst),
-            proto=proto,
-            sport=sport,
-            dport=dport,
-            length=len(bytes(packet)),
-            is_outbound=is_local_address(str(ip.src)) or not is_local_address(str(ip.dst)),
-            flags=tcp_flag_names(str(packet[TCP].flags)) if packet.haslayer(TCP) else "",
-            dns_name=dns_name,
-        )
-
-    def frames(self) -> Iterator[PacketMeta]:
-        while self._running:
-            with self._lock:
-                batch, self._queue = self._queue, []
-            if not batch:
-                time.sleep(0.05)
-                continue
-            yield from batch
-
-    def drain(self, max_packets: int = 500) -> list[PacketMeta]:
-        """Non-blocking batch for the tick loop; the queue keeps the overflow.
-
-        The application tick must never block on capture, so this returns at most
-        ``max_packets`` and leaves the rest queued. ``frames()`` remains available
-        for callers that prefer an iterator.
-        """
-        with self._lock:
-            if max_packets <= 0:
-                return []
-            batch = self._queue[:max_packets]
-            del self._queue[:max_packets]
-        return batch
 
 
 class PiHealth:

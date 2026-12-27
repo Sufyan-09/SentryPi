@@ -125,6 +125,8 @@ class Observation:
     metric: str | None = None
     value: float = 0.0
     fields: dict[str, Any] = field(default_factory=dict)
+    # How many identical events this stands for (packets merged by live capture).
+    count: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

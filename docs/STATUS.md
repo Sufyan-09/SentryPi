@@ -34,7 +34,7 @@ How each line was checked is given in brackets. Re-run these after any change.
 * **Nothing has ever run on a Raspberry Pi.** Every hardware claim is a plan, not a result
   ([`testing/HARDWARE_VALIDATION_PLAN.md`](testing/HARDWARE_VALIDATION_PLAN.md)).
 * **The `real` HAL has no active discovery.** It has a bridge, nftables via the root helper,
-  a Scapy packet source and Pi health readings. There is no mDNS or SSDP listener: devices
+  an AF_PACKET packet source and Pi health readings. There is no mDNS or SSDP listener: devices
   are learned only from captured traffic. The `capture` extra installs `zeroconf`, but no code
   uses it yet.
 * **The report's detection limits are untested on real traffic.** All 21 report rules exist
@@ -42,8 +42,12 @@ How each line was checked is given in brackets. Re-run these after any change.
   minutes (SR-09) or 30 names in 10 minutes (SR-32) can be ordinary browsing. Each hit also
   keeps that period out of the device's learned baseline (FR-14), so such devices may
   take long to train. Tune after the first days on a Pi.
-* **Live capture handles at most 500 packets per tick, about 500 a second.** Busier traffic
-  fills the capture queue and is dropped, so volume rules under-count it.
+* **Live capture speed is measured on a development machine, not on a Pi.** There it analysed
+  100,000 packets a second of mixed traffic without loss, over a real Linux bridge. A flood
+  of new connections costs more, because each is examined: 10,000 a second without loss,
+  while at 40,000 most were dropped. Dropped packets are counted in `capture.dropped`
+  (`GET /api/v1/status`) and logged once a minute; the dashboard does not show them yet.
+* **IPv6 traffic is not analysed.** Live capture reads IPv4 and ARP only.
 * **Report rule 16 counts refused connections only.** Attempts that get no answer at all are
   not counted as failed.
 * **Libraries with no runtime caller:** OTA updates only. Threat-intel lookups (alert
