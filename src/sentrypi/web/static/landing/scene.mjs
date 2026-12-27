@@ -385,14 +385,20 @@ export async function createScene(canvas) {
     pins.visible = beat > 0.4 && beat < 3.98;
   }
 
-  // If frames are slow, trade sharpness for smoothness, once or twice.
+  // If frames are slow, trade detail for smoothness: sharpness first, then shadows. Very long
+  // gaps (a machine drawing in software) count for more; past a second the tab was just hidden.
   let slow = 0;
   let previous = 0;
   function watchSpeed(now) {
     const gap = now - previous;
     previous = now;
-    if (gap > 26 && gap < 250) slow += 1; else slow = Math.max(0, slow - 0.5);
-    if (slow > 24 && ratioCap > 1) { ratioCap = Math.max(1, ratioCap - 0.5); slow = 0; resize(); }
+    if (gap > 1000) return;
+    slow = gap > 26 ? slow + Math.min(6, gap / 26) : Math.max(0, slow - 0.5);
+    if (slow < 24) return;
+    slow = 0;
+    const ratio = Math.min(window.devicePixelRatio || 1, ratioCap);
+    if (ratio > 0.5) { ratioCap = Math.max(0.5, ratio - 0.5); resize(); }
+    else key.castShadow = false;
   }
 
   resize();

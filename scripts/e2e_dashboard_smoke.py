@@ -246,7 +246,8 @@ def main() -> int:
 
             print("==> device drawer; a block does nothing until confirmed")
             page.click(".tab[data-tab=devices]")
-            card = page.locator("#device-grid .device-card").first
+            # Pick a scan-sensitive device: the list order changes as simulated devices join.
+            card = page.locator("#device-grid .device-card", has_text="never scanned").first
             expect(card).to_be_visible(timeout=15_000)
             card.click()
             expect(page.locator("#device-drawer")).to_be_visible(timeout=10_000)
