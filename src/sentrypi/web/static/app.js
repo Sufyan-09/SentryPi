@@ -17,6 +17,8 @@ const state = {
   mode: 'layman',
   alerts: [],
   alertFilter: 'open', // open | all
+  openAlert: null, // the one alert shown in full; the rest are single lines
+  showAllAlerts: false,
   devices: [],
   limits: {},
   lastEventId: 0,
@@ -112,11 +114,11 @@ let alertToastCount = 0;
 function alertToast(alert) {
   if (alertToastNode && alertToastNode.isConnected) {
     alertToastCount += 1;
-    alertToastNode.textContent = `${alertToastCount} new serious alerts. Latest: ${alert.title}`;
+    alertToastNode.textContent = `${alertToastCount} new serious alerts. Latest: ${alertTitle(alert)}`;
     return;
   }
   alertToastCount = 1;
-  alertToastNode = toast(alert.title);
+  alertToastNode = toast(alertTitle(alert));
 }
 
 /* Run `fn` at most once per `ms`, always once more after the last call (trailing).
@@ -240,7 +242,7 @@ async function useRecoveryKey() {
       method: 'POST', body: JSON.stringify({ key }),
     });
     $('#login-error').hidden = true;
-    toast(`Temporary password: ${result.temporary_password} — sign in and change it.`, 'ok');
+    toast(`Temporary password: ${result.temporary_password}. Sign in and change it.`, 'ok');
     $('#login-form').elements.password.value = result.temporary_password;
   } catch (error) {
     $('#login-error').textContent = error.message;
@@ -326,27 +328,92 @@ function renderVitals(payload) {
   );
 }
 
+/* The overview shows one alert in full and the rest as single lines, so the page asks for
+ * one decision at a time. The open one keeps its place while new alerts arrive. */
+const FEED_LINES = 6;
+
 function renderFeed(alerts) {
   const list = $('#alert-feed');
+  const more = $('#feed-more');
+  const hadFocus = list.contains(document.activeElement)
+    ? document.activeElement.closest('[data-alert-id]')?.dataset.alertId : null;
   list.innerHTML = '';
+  more.hidden = true;
+  renderOverviewDial();
   if (!alerts.length) {
-    list.append(el('li', { class: 'empty' }, 'Nothing has happened yet. That is usually good news.'));
+    list.append(el('li', { class: 'empty-state' }, icon('shield-check'),
+      state.alertFilter === 'open' ? 'Nothing needs you right now.' : 'Nothing has happened yet.'));
     return;
   }
-  for (const alert of alerts) list.append(alertItem(alert));
+  if (!alerts.some((a) => a.alert_id === state.openAlert)) state.openAlert = mostPressing(alerts).alert_id;
+  const visible = state.showAllAlerts ? alerts
+    : alerts.filter((a, i) => i < FEED_LINES || a.alert_id === state.openAlert);
+  const open = visible.find((a) => a.alert_id === state.openAlert);
+  for (const alert of [open, ...visible.filter((a) => a !== open)]) {
+    list.append(alert === open ? alertItem(alert) : alertRow(alert));
+  }
+  const hiddenCount = alerts.length - visible.length;
+  if (hiddenCount > 0 || state.showAllAlerts) {
+    more.hidden = alerts.length <= FEED_LINES;
+    more.textContent = state.showAllAlerts ? 'Show fewer' : `Show ${hiddenCount} more`;
+  }
+  if (hadFocus) list.querySelector(`[data-alert-id="${CSS.escape(hadFocus)}"] button`)?.focus({ preventScroll: true });
 }
 
-function alertItem(alert) {
+/** Unread before acknowledged, then the most serious, then the newest. */
+function mostPressing(alerts) {
+  const rank = (a) => (alertStatus(a) === 'new' ? 10 : 0) + (SEVERITY[a.severity] || SEVERITY.info).rank;
+  return alerts.reduce((best, a) => (rank(a) > rank(best) ? a : best), alerts[0]);
+}
+
+function openAlertInFeed(id) {
+  state.openAlert = id;
+  renderFeed(state.alerts);
+  const item = $(`#alert-feed [data-alert-id="${CSS.escape(id)}"]`);
+  if (!item) return;
+  const top = item.getBoundingClientRect().top;
+  if (top < 80 || top > window.innerHeight * 0.7) item.scrollIntoView({ block: 'center' });
+  item.querySelector('button')?.focus({ preventScroll: true });
+}
+
+function severityMark(severity) {
+  const meta = SEVERITY[severity] || SEVERITY.info;
+  return el('span', { class: 'sev' }, el('span', { class: 'glyph' }, icon(meta.icon)), el('span', {}, meta.label));
+}
+
+function alertMeta(alert) {
+  const bits = [];
+  if (alert.device_name) bits.push(alert.device_name);
+  if (state.mode === 'pro' && alert.rule_id) bits.push(alert.rule_id);
+  if (state.mode === 'pro' && alert.mitre && alert.mitre.length) bits.push(alert.mitre.join(', '));
+  const status = alertStatus(alert);
+  if (status !== 'new') bits.push(STATUS_LABEL[status] || status);
+  return bits;
+}
+
+/* Signature titles carry a "SENTRYPI " prefix for the IDS's own logs; here it is noise. */
+function alertTitle(alert) {
+  return String(alert.title || '').replace(/^SENTRYPI\s+/, '');
+}
+
+/** One alert as a single line; choosing it opens it. */
+function alertRow(alert, onOpen = () => openAlertInFeed(alert.alert_id)) {
   const meta = SEVERITY[alert.severity] || SEVERITY.info;
-  const item = el('li', { class: `sev-${alert.severity}`, 'data-alert-id': alert.alert_id });
-  item.append(
-    el('div', { class: 'title' },
-      el('strong', {}, alert.title),
-      el('span', { class: 'sev' },
-        el('span', { class: 'glyph' }, icon(meta.icon)),
-        el('span', {}, meta.label)),
-    ),
-  );
+  return el('li', { class: `alert-row sev-${alert.severity}`, 'data-alert-id': alert.alert_id },
+    el('button', { type: 'button', onclick: onOpen },
+      el('span', { class: 'sev', title: meta.label }, icon(meta.icon), el('span', { class: 'visually-hidden' }, meta.label)),
+      el('span', {},
+        el('span', { class: 'alert-name' }, alertTitle(alert)),
+        el('span', { class: 'meta row' }, alertMeta(alert).map((b) => el('span', {}, b)))),
+      el('span', { class: 'when' }, ago(alert.ts))));
+}
+
+/** One alert in full: what happened in plain words, and what the owner can do. */
+function alertItem(alert) {
+  const status = alertStatus(alert);
+  const item = el('li', { class: `alert-open sev-${alert.severity}`, 'data-alert-id': alert.alert_id },
+    el('div', { class: 'title' }, severityMark(alert.severity), el('span', { class: 'muted small' }, ago(alert.ts))),
+    el('h3', {}, alertTitle(alert)));
   if (alert.translation) {
     const body = alert.translation
       .split('\n')
@@ -370,13 +437,7 @@ function alertItem(alert) {
       `${r.ip} ${r.score}/100 (${r.providers.map((p) => p.provider).join(', ')})`).join('; ')));
   }
 
-  const bits = [ago(alert.ts)];
-  if (alert.device_name) bits.push(alert.device_name);
-  if (state.mode === 'pro' && alert.rule_id) bits.push(alert.rule_id);
-  if (state.mode === 'pro' && alert.mitre && alert.mitre.length) bits.push(alert.mitre.join(', '));
-  const status = alertStatus(alert);
-  if (status !== 'new') bits.push(STATUS_LABEL[status] || status);
-  item.append(el('div', { class: 'meta' }, bits.map((b) => el('span', {}, b))));
+  item.append(el('div', { class: 'meta' }, alertMeta(alert).map((b) => el('span', {}, b))));
   if (status !== 'new' && alert.status_note && status !== 'suppressed') {
     item.append(el('p', { class: 'muted small' }, `Note: ${alert.status_note}`));
   }
@@ -388,7 +449,7 @@ function alertItem(alert) {
   const buttons = [];
   if (status === 'new') {
     buttons.push(el('button', {
-      class: 'ghost small',
+      class: 'primary',
       onclick: async () => {
         await api(`/api/v1/alerts/${alert.alert_id}/acknowledge`, { method: 'POST', body: '{}' });
         alert.acknowledged = true;
@@ -399,18 +460,50 @@ function alertItem(alert) {
   }
   if (OPEN_STATUSES.includes(status)) {
     buttons.push(el('button', {
-      class: 'ghost small',
       onclick: () => setAlertStatus(alert, { status: 'resolved' }, 'Marked as resolved'),
     }, 'Resolve'));
-    buttons.push(el('button', { class: 'ghost small', onclick: () => dismissAlert(alert) }, 'Dismiss…'));
+    buttons.push(el('button', { class: 'ghost', onclick: () => dismissAlert(alert) }, 'Dismiss…'));
   } else {
     buttons.push(el('button', {
-      class: 'ghost small',
       onclick: () => setAlertStatus(alert, { status: 'new' }, 'Reopened'),
     }, 'Reopen'));
   }
   item.append(el('div', { class: 'row end' }, buttons));
   return item;
+}
+
+/* ── the dial (dial.js draws it, this decides what it says) ─────── */
+
+function renderOverviewDial(hovered = null) {
+  const now = serverNow();
+  if (!hovered) {
+    renderDial($('#dial'), {
+      now,
+      alerts: state.alerts.map((a) => ({ id: a.alert_id, ts: Number(a.ts), severity: a.severity, title: alertTitle(a) })),
+      onPick: openAlertInFeed,
+      onHover: renderDialCenter,
+    });
+  }
+  renderDialCenter(hovered);
+}
+
+function renderDialCenter(alert) {
+  const box = $('#dial-center');
+  if (alert) {
+    const at = new Date(alert.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    box.replaceChildren(
+      el('div', { class: 'dial-title' }, alert.title),
+      el('div', { class: 'dial-sub' }, `${(SEVERITY[alert.severity] || SEVERITY.info).label}, ${at}`));
+    return;
+  }
+  const waiting = state.alerts.filter((a) => alertStatus(a) === 'new').length;
+  const devices = state.devices.length;
+  const watching = `Watching ${devices} device${devices === 1 ? '' : 's'}`;
+  box.replaceChildren(...(waiting
+    ? [el('div', { class: 'dial-figure' }, waiting >= 100 ? '99+' : String(waiting)),
+      el('div', { class: 'dial-title' }, waiting === 1 ? 'alert needs you' : 'alerts need you')]
+    : [el('div', { class: 'dial-figure word' }, 'All quiet')]),
+  el('div', { class: 'dial-sub' }, watching));
 }
 
 /* ── alert lifecycle: acknowledge, resolve, dismiss (and mute), reopen ── */
@@ -532,12 +625,12 @@ function sparkline(series) {
     const y = height - pad - (v / max) * (height - pad * 2);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
+  svg.setAttribute('aria-hidden', 'true');
+  const fill = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+  fill.setAttribute('points', `${pad},${height} ${points.join(' ')} ${(pad + (values.length - 1) * step).toFixed(1)},${height}`);
   const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
   line.setAttribute('points', points.join(' '));
-  line.setAttribute('fill', 'none');
-  line.setAttribute('stroke', 'var(--accent-cyan)');
-  line.setAttribute('stroke-width', '1.6');
-  svg.append(line);
+  svg.append(fill, line);
   return svg;
 }
 
@@ -545,32 +638,35 @@ function renderDevices() {
   const grid = $('#device-grid');
   grid.innerHTML = '';
   if (!state.devices.length) {
-    grid.append(el('div', { class: 'card empty' }, 'No devices seen yet.'));
+    grid.append(el('div', { class: 'empty-state' }, 'No devices seen yet.'));
     return;
   }
   for (const device of state.devices) {
-    const card = el('div', {
-      class: 'card device-card',
-      onclick: () => openDevice(device.device_id),
-    });
-    card.append(
-      el('div', { class: 'dev-head' },
-        el('div', {},
-          el('div', { class: 'dev-name' }, device.display_name),
-          el('div', { class: 'muted small' }, device.vendor || 'Unidentified manufacturer')),
-        el('span', { class: `trust ${device.trust}` }, device.trust)),
-    );
-    if (state.mode === 'pro') {
-      card.append(el('div', { class: 'muted small' },
-        `${device.mac} · ${device.ip || 'no address'}`));
-    }
-    card.append(sparkline((device.traffic && device.traffic.series) || []));
-    if (device.fragile) {
-      card.append(el('div', { class: 'muted small' },
-        `Not actively scanned: ${device.fragile_reason || 'flagged fragile'}`));
-    }
-    grid.append(card);
+    const detail = state.mode === 'pro'
+      ? el('div', { class: 'muted mono' }, [device.ip, device.mac].filter(Boolean).join('  ') || 'no address')
+      : el('div', { class: 'muted small' }, device.vendor || 'Unidentified manufacturer');
+    grid.append(el('button', { type: 'button', class: 'device-card', onclick: () => openDevice(device.device_id) },
+      icon(deviceIcon(device)),
+      el('div', {}, el('div', { class: 'dev-name' }, device.display_name), detail),
+      sparkline((device.traffic && device.traffic.series) || []),
+      el('div', {},
+        el('span', { class: `trust ${device.trust}` }, device.trust),
+        device.fragile ? el('div', { class: 'muted small', title: device.fragile_reason || 'flagged fragile' }, 'never scanned') : null)));
   }
+}
+
+/* The sprite has a drawing for the common kinds; anything else gets the neutral one. */
+const DEVICE_ICONS = [
+  [/cam/, 'dev-camera'], [/tv|stream|chromecast|roku/, 'dev-tv'], [/phone|mobile|pixel/, 'dev-phone'],
+  [/laptop|computer|desktop|pc|macbook/, 'dev-laptop'], [/speaker|echo|sonos/, 'dev-speaker'],
+  [/bulb|light|hue/, 'dev-bulb'], [/print/, 'dev-printer'], [/router|gateway/, 'dev-router'],
+  [/medical|cpap|glucose/, 'dev-medical'],
+];
+
+function deviceIcon(device) {
+  const hint = [device.device_class, device.display_name, device.hostname].filter(Boolean).join(' ').toLowerCase();
+  const found = DEVICE_ICONS.find(([pattern]) => pattern.test(hint));
+  return found ? found[1] : 'dev-unknown';
 }
 
 function renderCounts() {
@@ -579,16 +675,15 @@ function renderCounts() {
   box.innerHTML = '';
   for (const level of ['critical', 'high', 'medium', 'low', 'info']) {
     const n = (counts.last_24h && counts.last_24h[level]) || 0;
-    box.append(el('div', { class: `count sev-${level}` },
-      el('b', {}, String(n)),
-      el('span', { class: 'count-label' }, icon(SEVERITY[level].icon), ' ' + SEVERITY[level].label)));
+    box.append(el('span', { class: `count sev-${level}${n ? ' some' : ''}` },
+      icon(SEVERITY[level].icon), el('b', {}, String(n)), SEVERITY[level].label));
   }
   const dev = $('#device-counts');
   dev.innerHTML = '';
   const byTrust = {};
   for (const d of state.devices) byTrust[d.trust] = (byTrust[d.trust] || 0) + 1;
   for (const [key, value] of Object.entries(byTrust)) {
-    dev.append(el('div', { class: 'count' }, el('b', {}, String(value)), el('span', {}, key)));
+    dev.append(el('span', { class: 'count' }, el('b', {}, String(value)), key));
   }
 }
 
@@ -597,7 +692,7 @@ function renderQueue() {
   list.innerHTML = '';
   const pending = state.devices.filter((d) => d.trust === 'new' || d.trust === 'unknown');
   if (!pending.length) {
-    list.append(el('li', { class: 'empty' }, 'Nothing is waiting for your review.'));
+    list.append(el('li', { class: 'empty' }, 'No new devices. Everything here has been reviewed.'));
     return;
   }
   for (const device of pending) {
@@ -609,12 +704,8 @@ function renderQueue() {
         `Unreviewed for ${Math.round((device.grace && device.grace.age_hours) || 0)} hours. ` +
         'It becomes treated as fragile at 72 hours.'),
       el('div', { class: 'row end' },
-        el('button', {
-          class: 'ghost', onclick: () => verifyDevice(device.device_id, false),
-        }, 'Not mine — ignore'),
-        el('button', {
-          class: 'primary', onclick: () => verifyDevice(device.device_id, true),
-        }, 'This is mine'))));
+        el('button', { class: 'ghost', onclick: () => verifyDevice(device.device_id, false) }, 'Not mine, ignore it'),
+        el('button', { onclick: () => verifyDevice(device.device_id, true) }, 'This is mine'))));
   }
 }
 
@@ -660,7 +751,7 @@ async function openDevice(deviceId) {
   if (state.mode === 'pro') {
     facts.push(['MAC', device.mac], ['Address', device.ip || '—'], ['Class', device.device_class]);
   }
-  if (device.fragile) facts.push(['Scan policy', `never scanned — ${device.fragile_reason || 'fragile'}`]);
+  if (device.fragile) facts.push(['Scan policy', `never scanned: ${device.fragile_reason || 'fragile'}`]);
 
   body.append(el('dl', { class: 'kv' },
     facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))])));
@@ -695,7 +786,9 @@ async function openDevice(deviceId) {
   if ((device.alerts || []).length) {
     body.append(el('h3', {}, 'Recent activity'));
     const list = el('ul', { class: 'feed compact' });
-    for (const alert of device.alerts.slice(0, 12)) list.append(alertItem(alert));
+    for (const alert of device.alerts.slice(0, 5)) {
+      list.append(alertRow(alert, () => showAlertFromDrawer(alert)));
+    }
     body.append(list);
   }
 
@@ -872,6 +965,19 @@ function deviceEditForm(device) {
   return form;
 }
 
+/* A device's alert opens in the overview; a closed one needs the "All" filter to be there. */
+async function showAlertFromDrawer(alert) {
+  closeDrawer();
+  selectTab('overview');
+  if (!OPEN_STATUSES.includes(alertStatus(alert)) && state.alertFilter === 'open') {
+    state.alertFilter = 'all';
+    $('#alert-filter').value = 'all';
+  }
+  state.openAlert = alert.alert_id;
+  await refreshAlerts().catch(() => {});
+  openAlertInFeed(alert.alert_id);
+}
+
 function closeDrawer() {
   $('#device-drawer').hidden = true;
   $('#device-drawer').setAttribute('aria-hidden', 'true');
@@ -1004,7 +1110,7 @@ async function refreshSystem() {
       el('dt', {}, 'Private addresses sent out'), el('dd', {}, 'never'),
       el('dt', {}, 'Blocked lookups'), el('dd', {}, String(p.private_addresses_blocked ?? 0)),
       el('dt', {}, 'GeoLite2 database'), el('dd', {}, p.geolite2_loaded ? 'loaded' : 'not installed (locations show as unknown; nothing is looked up online)'),
-      el('dt', {}, 'LLM'), el('dd', {}, (diagnostics.llm && diagnostics.llm.enabled) ? 'enabled' : 'disabled — templates in use'),
+      el('dt', {}, 'LLM'), el('dd', {}, (diagnostics.llm && diagnostics.llm.enabled) ? 'enabled' : 'disabled; templates in use'),
       el('dt', {}, 'Threat intelligence'), el('dd', {}, threatIntelText(diagnostics.threat_intel)),
     );
     refreshBackups().catch(() => {});
@@ -1015,7 +1121,7 @@ async function refreshSystem() {
     for (const rule of rules) {
       list.append(el('li', {},
         el('div', { class: 'title' },
-          el('strong', {}, `${rule.id} · ${rule.name.replace(/_/g, ' ')}`),
+          el('strong', {}, `${rule.name.replace(/_/g, ' ')}`, state.mode === 'pro' ? el('span', { class: 'mono muted small' }, ` ${rule.id}`) : null),
           el('span', { class: `sev sev-${rule.severity}` }, rule.severity)),
         state.mode === 'pro' ? el('p', { class: 'muted small' }, rule.description) : null,
         rule.status === 'inert' ? el('p', { class: 'muted small' }, `Waiting for data: ${rule.status_detail}`) : null));
@@ -1149,6 +1255,8 @@ async function refreshDevices() {
   state.devices = await api('/api/v1/devices');
   renderDevices();
   renderCounts();
+  renderQueue();
+  renderDialCenter(null);
 }
 
 async function refreshAll() {
@@ -1196,10 +1304,17 @@ async function refreshAll() {
 
     const warnings = $('#warnings');
     warnings.innerHTML = '';
+    // A critical warning keeps its own banner; standing notes about the setup fold into one line.
+    const notes = [];
     for (const warning of onboarding.warnings || []) {
-      warnings.append(el('div', { class: `banner ${warning.level}` },
-        el('strong', {}, warning.title),
-        el('p', { class: 'small' }, warning.detail)));
+      if (warning.level !== 'critical') { notes.push(warning); continue; }
+      warnings.append(el('div', { class: 'banner critical' },
+        el('strong', {}, warning.title), el('p', { class: 'small' }, warning.detail)));
+    }
+    if (notes.length) {
+      warnings.append(el('details', { class: 'notices' },
+        el('summary', {}, `${notes.length} note${notes.length === 1 ? '' : 's'} about this setup`),
+        el('dl', {}, notes.flatMap((n) => [el('dt', {}, n.title), el('dd', {}, n.detail)]))));
     }
 
     $('#device-grid').dataset.ready = '1';
@@ -1242,7 +1357,7 @@ async function refreshMap() {
   }
 
   const total = Number(data.total_bytes) || 0;
-  for (const country of countries.slice(0, 6)) {
+  for (const country of countries.slice(0, 5)) {
     const share = total ? Math.round((Number(country.bytes) / total) * 100) : 0;
     list.append(el('li', {}, `${country.name}: ${bytes(country.bytes)} (${share}%)`));
   }
@@ -1288,7 +1403,10 @@ function signOut({ revoke = false } = {}) {
 
 function applyMode(mode) {
   state.mode = mode;
-  $$('.mode-toggle button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  $$('.mode-toggle button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === mode);
+    b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  });
   document.body.dataset.mode = mode;
   renderFeed(state.alerts);
   renderDevices();
@@ -1300,6 +1418,7 @@ function setMode(mode) {
   api('/api/v1/settings/mode', { method: 'POST', body: JSON.stringify({ mode }) })
     .then(() => {
       refreshMap();
+      refreshDevices().catch(() => {}); // addresses are only sent in Professional mode
       // The stream is filtered by the mode the session had when it connected, so
       // reconnect; otherwise live alerts keep arriving without their technical detail.
       if (state.authenticated) connectStream();
@@ -1310,7 +1429,10 @@ function setMode(mode) {
 function selectTab(name) {
   const tab = $(`.tab[data-tab="${name}"]`);
   if (!tab) return;
-  $$('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+  $$('.tab').forEach((t) => {
+    t.classList.toggle('active', t === tab);
+    t.setAttribute('aria-selected', String(t === tab));
+  });
   $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
   if (name === 'audit') refreshAudit();
   if (name === 'system') refreshSystem();
@@ -1328,6 +1450,11 @@ function wire() {
   });
   $('#recovery-btn').addEventListener('click', useRecoveryKey);
   $('#backup-now').addEventListener('click', backupNow);
+  $('#feed-more').addEventListener('click', () => {
+    state.showAllAlerts = !state.showAllAlerts;
+    renderFeed(state.alerts);
+  });
+  $('#gate-ring').append(dialFace({ labels: false }));
   $('#signout').addEventListener('click', () => signOut({ revoke: true }));
   $('#alert-filter').addEventListener('change', (event) => {
     state.alertFilter = event.target.value;
@@ -1346,6 +1473,7 @@ function wire() {
   });
   setInterval(() => { if (state.authenticated) refreshDevices().catch(() => {}); }, 20000);
   setInterval(() => { if (state.authenticated) refreshAlerts().catch(() => {}); }, 45000);
+  setInterval(() => { if (state.authenticated && !$('#dial').classList.contains('hovering')) renderOverviewDial(); }, 60000);
   setInterval(() => { if (state.authenticated) refreshMap().catch(() => {}); }, 60000);
   setInterval(refreshToken, 60000);
   const markActivity = () => { state.lastActivity = Date.now(); };

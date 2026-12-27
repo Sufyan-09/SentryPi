@@ -1,7 +1,16 @@
 # SentryPi static rule set (M07 / FR-12)
 #
-# 21 always-active rules. Every rule is data, so the engine never needs editing
-# to tune a threshold. `type` decides how the engine evaluates the rule:
+# Always-active rules. Every rule is data, so the engine never needs editing to tune a
+# threshold.
+#
+# The FYP report specifies 21 rules (blueprint section 8.2). Each has `report_rule: N` here
+# with the report's threshold and severity; tests/unit/test_rules.py checks that all 21 are
+# present. SR ids do not follow the report's numbering: they were assigned earlier and are
+# stored in alerts and mutes, so they never change. Rules without `report_rule` are
+# SentryPi's own additions. Where the report gives no window, the rule's comment says which
+# one was chosen.
+#
+# `type` decides how the engine evaluates the rule:
 #
 #   metric   -> reduce(metric over window) COMPARATOR threshold
 #   event    -> count(observations matching `match` over window) COMPARATOR threshold
@@ -10,6 +19,13 @@
 #
 # `category`: what kind of malicious activity the rule detects; the SOC view groups
 # rules and alerts by it (same vocabulary as config/snort/rules/sentrypi.rules).
+#
+# `match` keys: `dport_in`; `min_<field>` (the event's field is at least this); `dst_ip_in` /
+# `dns_name_in` (a blocklist); `device_trust_in`; `device_profile` (bulb_or_sensor | iot,
+# from the device's class, vendor and names); any other key must equal the event's field.
+# `distinct_field` + `distinct_threshold`: also require this many different values.
+# `group_by`: count per value of a field and compare the largest count.
+# `contaminates: false`: a hit does not keep the period out of the anomaly baseline.
 #
 # `scope`: device | global.     `requires`: runtime data sets (M15) that must be
 # loaded for the rule to evaluate at all — an unloaded blocklist yields SKIPPED,
@@ -22,6 +38,7 @@ rules:
   # ---- Rule 1: large outbound transfer (report §9.2, 500 MB/h -> High) ----
   - id: SR-01
     name: outbound_volume_high
+    report_rule: 1
     category: exfiltration
     description: A device sent more than 500 MB out in one hour.
     type: metric
@@ -71,6 +88,7 @@ rules:
   # ---- Rule 4: contact to a command-and-control style port ----
   - id: SR-04
     name: sensitive_port_contact
+    report_rule: 4
     category: command-and-control
     description: A device contacted a port commonly used by remote-control malware.
     type: event
@@ -86,6 +104,7 @@ rules:
   # ---- Rule 5: a device appeared after the grace period ----
   - id: SR-05
     name: new_device_post_grace
+    report_rule: 5
     category: new-device
     description: A device that was never reviewed joined the network.
     type: event
@@ -93,7 +112,7 @@ rules:
     window_s: 60
     comparator: ">"
     threshold: 0
-    severity: medium
+    severity: info
     scope: device
     cooldown_s: 600
     mitre: [T0830]
@@ -101,6 +120,7 @@ rules:
   # ---- Rule 6: contact with a known Tor exit node (needs M15) ----
   - id: SR-06
     name: tor_exit_contact
+    report_rule: 6
     category: command-and-control
     description: A device made contact with a known Tor exit node.
     type: event
@@ -117,6 +137,7 @@ rules:
   # ---- Rule 7: contact with a blocklisted host (needs M15) ----
   - id: SR-07
     name: blocklisted_host_contact
+    report_rule: 7
     category: command-and-control
     description: A device made contact with a host on the malicious-address list.
     type: event
@@ -145,19 +166,20 @@ rules:
     cooldown_s: 1800
     mitre: [T0830, T0885]
 
-  # ---- Rule 9: outbound port scan ----
+  # ---- Rule 9: many addresses in a short time ----
   - id: SR-09
-    name: outbound_port_scan
+    name: address_sweep
+    report_rule: 8
     category: reconnaissance
-    description: A device scanned many addresses and ports in a short time.
+    description: A device tried to connect to more than 20 different addresses in five minutes.
     type: event
     match: { kind: port_contact }
     window_s: 300
     comparator: ">"
-    threshold: 100
+    threshold: 20
     distinct_field: dst_ip
     distinct_threshold: 20
-    severity: critical
+    severity: high
     scope: device
     cooldown_s: 1800
     mitre: [T0843, T0840]
@@ -165,14 +187,15 @@ rules:
   # ---- Rule 10: excessive DNS lookups ----
   - id: SR-10
     name: dns_query_volume_high
+    report_rule: 3
     category: anomaly
-    description: A device asked the network to look up an unusual number of names.
+    description: A device made more than 200 name lookups in ten minutes.
     type: metric
     metric: dns_queries
     reduce: sum
-    window_s: 3600
+    window_s: 600
     comparator: ">"
-    threshold: 2000
+    threshold: 200
     severity: medium
     scope: device
     cooldown_s: 3600
@@ -237,11 +260,13 @@ rules:
     severity: medium
     scope: device
     cooldown_s: 3600
+    contaminates: false   # plain web traffic is part of a device's normal behaviour
     mitre: [T1693.002, T0869]
 
   # ---- Rule 15: DNS lookup of a blocklisted domain (needs M15) ----
   - id: SR-15
     name: blocklisted_domain_dns
+    report_rule: 15
     category: command-and-control
     description: A device tried to resolve a domain on the advertising-and-threat list.
     type: event
@@ -249,7 +274,7 @@ rules:
     window_s: 3600
     comparator: ">"
     threshold: 0
-    severity: high
+    severity: critical
     scope: device
     cooldown_s: 1800
     requires: [domain_blocklist]
@@ -291,13 +316,14 @@ rules:
   # ---- Rule 18: repeated refused connections ----
   - id: SR-18
     name: repeated_failed_connections
+    report_rule: 16
     category: anomaly
-    description: A device repeatedly tried connections that were refused.
+    description: A device had more than 10 connections refused in one minute.
     type: event
     match: { kind: connection_refused }
-    window_s: 600
+    window_s: 60
     comparator: ">"
-    threshold: 50
+    threshold: 10
     severity: medium
     scope: device
     cooldown_s: 900
@@ -339,6 +365,7 @@ rules:
   # ---- Rule 21: a new device joined overnight (report §9.2 -> Medium) ----
   - id: SR-21
     name: new_device_overnight
+    report_rule: 21
     category: new-device
     description: A new device joined the network between midnight and 5 AM.
     type: time_box
@@ -352,3 +379,190 @@ rules:
     scope: device
     cooldown_s: 600
     mitre: [T0830]
+
+  # ---- Rule 22: report rule 2 (the report gives no window; one hour chosen) ----
+  - id: SR-22
+    name: bulb_or_sensor_many_contacts
+    report_rule: 2
+    category: command-and-control
+    description: A smart bulb or sensor contacted more than 5 different internet addresses in an hour.
+    type: metric
+    match: { device_profile: bulb_or_sensor }
+    metric: distinct_contacts
+    reduce: sum
+    window_s: 3600
+    comparator: ">"
+    threshold: 5
+    severity: medium
+    scope: device
+    cooldown_s: 3600
+    mitre: [T0885]
+
+  # ---- Rule 23: report rule 9 ----
+  - id: SR-23
+    name: lan_file_sharing
+    report_rule: 9
+    category: lateral-movement
+    description: A device connected to another home device's file-sharing (SMB) port.
+    type: event
+    match: { kind: port_contact, dport_in: [445], lan: true }
+    window_s: 300
+    comparator: ">"
+    threshold: 0
+    severity: high
+    scope: device
+    cooldown_s: 3600
+    mitre: [T1021.002]
+
+  # ---- Rule 24: report rule 10 ----
+  - id: SR-24
+    name: ping_flood
+    report_rule: 10
+    category: denial-of-service
+    description: A device sent more than 100 ping packets in one minute.
+    type: metric
+    metric: icmp_packets
+    reduce: sum
+    window_s: 60
+    comparator: ">"
+    threshold: 100
+    severity: medium
+    scope: device
+    cooldown_s: 900
+    mitre: [T0814]
+
+  # ---- Rule 25: report rule 11 ----
+  - id: SR-25
+    name: outbound_smtp
+    report_rule: 11
+    category: malware
+    description: A device tried to send email directly to an outside mail server.
+    type: event
+    match: { kind: port_contact, dport_in: [25], external: true }
+    window_s: 300
+    comparator: ">"
+    threshold: 0
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T1071.003]
+
+  # New TCP connections are counted, not packets: one video stream is thousands of packets.
+  # UDP is left out because a home using a public DNS server would pass 500 an hour.
+  # ---- Rule 26: report rule 12 ----
+  - id: SR-26
+    name: repeated_same_address
+    report_rule: 12
+    category: command-and-control
+    description: A device connected to the same outside address more than 500 times in an hour.
+    type: event
+    match: { kind: port_contact, external: true }
+    window_s: 3600
+    comparator: ">"
+    threshold: 500
+    group_by: dst_ip
+    severity: critical
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0885, T0869]
+
+  # ---- Rule 27: report rule 13 ----
+  - id: SR-27
+    name: iot_outbound_ssh
+    report_rule: 13
+    category: malware
+    description: A smart-home device opened a remote-login (SSH) connection.
+    type: event
+    match: { kind: port_contact, dport_in: [22], device_profile: iot }
+    window_s: 300
+    comparator: ">"
+    threshold: 0
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T1021, T0885]
+
+  # ---- Rule 28: report rule 14 (packets over 1400 bytes) ----
+  - id: SR-28
+    name: large_udp_many_targets
+    report_rule: 14
+    category: denial-of-service
+    description: A device sent large UDP packets to more than 10 different addresses in one minute.
+    type: event
+    match: { kind: udp_large }
+    window_s: 60
+    comparator: ">"
+    threshold: 10
+    distinct_field: dst_ip
+    distinct_threshold: 10
+    severity: high
+    scope: device
+    cooldown_s: 900
+    mitre: [T1498]
+
+  # ---- Rule 29: report rule 17 ----
+  - id: SR-29
+    name: many_open_connections
+    report_rule: 17
+    category: anomaly
+    description: A device had more than 50 connections open at the same time.
+    type: metric
+    metric: open_connections
+    reduce: max
+    window_s: 60
+    comparator: ">"
+    threshold: 50
+    severity: medium
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0814]
+
+  # ---- Rule 30: report rule 18 ----
+  - id: SR-30
+    name: upnp_to_internet
+    report_rule: 18
+    category: policy
+    description: A device sent UPnP traffic, meant for the home network only, to the internet.
+    type: event
+    match: { kind: external_contact, dport_in: [1900] }
+    window_s: 300
+    comparator: ">"
+    threshold: 0
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0885]
+
+  # ---- Rule 31: report rule 19 (the report does not size the spike; 5 MB in 5 minutes chosen) ----
+  - id: SR-31
+    name: silent_then_spike
+    report_rule: 19
+    category: anomaly
+    description: A device that sent nothing for over 6 hours suddenly sent a lot of data.
+    type: event
+    match: { kind: traffic_resumed, min_silence_s: 21600, min_burst_bytes: 5000000 }
+    window_s: 600
+    comparator: ">"
+    threshold: 0
+    severity: info
+    scope: device
+    cooldown_s: 3600
+    mitre: []
+
+  # ---- Rule 32: report rule 20 ----
+  - id: SR-32
+    name: many_domains
+    report_rule: 20
+    category: exfiltration
+    description: A device looked up more than 30 different names in ten minutes.
+    type: event
+    match: { kind: dns_query }
+    window_s: 600
+    comparator: ">"
+    threshold: 30
+    distinct_field: dns_name
+    distinct_threshold: 30
+    severity: high
+    scope: device
+    cooldown_s: 1800
+    mitre: [T0884, T0885]

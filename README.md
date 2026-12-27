@@ -44,7 +44,7 @@ safely.
 
 ```
             ┌─────────────────────── SentryPi (one Python process) ───────────────────────┐
- modem ─ eth0 ─┤ HAL (mock │ lab │ real)  →  capture/aggregation  →  rules engine (SR-01…21) ├─ br0 ─ router
+ modem ─ eth0 ─┤ HAL (mock │ lab │ real)  →  capture/aggregation  →  rules engine (SR-01…32) ├─ br0 ─ router
             │      │                                    anomaly (Isolation Forest)          │
             │      ├─ discovery + fragile-device guard  Snort / Suricata / Zeek adapters    │
             │      └─ bridge manager + nftables ───┐    DNS-security / monitoring adapters  │
@@ -66,7 +66,7 @@ Status legend:
 
 | Feature | Status | Notes |
 |---|---|---|
-| Static detection rules SR-01…SR-21, with MITRE mapping | Verified | `services/rules`. All 8 built-in scenarios are checked against exact expected rule sets |
+| Static detection rules SR-01…SR-32 (the report's 21 plus 11 of our own), with MITRE mapping | Verified | `services/rules`. All 8 built-in scenarios are checked against exact expected rule sets |
 | Per-device anomaly detection (Isolation Forest) with contamination guard | Verified | `services/anomaly`; needs the `ml` extra |
 | Alert pipeline: deduplication, cooldowns, Layman/Pro filtering | Verified | `services/alerts`, `api/routes.py` |
 | Alert lifecycle: acknowledge, resolve, dismiss, reopen, and time-limited mutes | Verified | Every change is recorded with who, when and an optional note. Muted alerts are still stored, arrive closed and send no notification |
@@ -114,7 +114,7 @@ sentrypi --scenario bulb_exfil --password 'Your-First-Password!' --port 5000
 # equivalently: python -m sentrypi.app --scenario bulb_exfil ...
 ```
 
-Open <http://127.0.0.1:5000> and sign in as `admin`. You will be made to change the seeded
+Open <http://127.0.0.1:5000/console> and sign in as `admin`. You will be made to change the seeded
 password first (`T-AU-01`). The `bulb_exfil` scenario then starts producing alerts.
 `sentrypi --help` lists all options. Other scenarios: `quiet_home`, `telnet_probe`,
 `dns_tunnel`, `c2_beacon_fanout`, `new_device_3am`, `arp_conflict`, `fragile_medical`.

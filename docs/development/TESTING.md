@@ -30,7 +30,7 @@ provides `settings`, `db`, `repos`, `clock`, `hal` and a `mock_http` session).
 ## Scenario regression
 
 `scripts/run_all_scenarios.sh` replays the eight built-in scenarios in simulated time and
-asserts that each fires at least its expected rule set. The two silent scenarios
+asserts that each fires exactly its expected rule set. The two silent scenarios
 (`quiet_home`, `fragile_medical`) must fire nothing, and the fragile device must never be
 scanned.
 

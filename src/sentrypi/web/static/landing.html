@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>SentryPi: home network security you can read</title>
+<meta name="description" content="SentryPi watches every device on your home network, tells you in plain words when one misbehaves, and waits for you to decide.">
+<link rel="preload" href="/fonts/Archivo-var.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/base.css">
+<link rel="stylesheet" href="/css/landing.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 2l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V5z' fill='none' stroke='%23C2A15A' stroke-width='1.75'/><polyline points='8.5 12 11 14.5 15.5 9.5' fill='none' stroke='%23C2A15A' stroke-width='1.75'/></svg>">
+<script src="/landing/js-flag.js"></script>
+</head>
+<body class="landing">
+<a class="skip" href="#console">Skip to the console tour</a>
+
+<header class="nav">
+  <a class="nav-brand" href="#top"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg> SentryPi</a>
+  <nav aria-label="Page">
+    <a href="#how">How it works</a>
+    <a href="#console">Console</a>
+    <a href="#inside">What's inside</a>
+  </nav>
+  <a class="button small" href="/console">Open the console</a>
+</header>
+
+<main id="top">
+  <!-- One pinned stage: scrolling lifts the appliance apart, layer by layer. -->
+  <section class="stage" id="how" aria-label="How SentryPi works">
+    <div class="stage-pin">
+      <img class="stage-poster" src="/landing/appliance.webp" alt="The SentryPi appliance: a graphite case with a brass dial set in a 24-hour ring" width="1440" height="900">
+      <canvas id="scene" aria-hidden="true"></canvas>
+
+      <div class="beat hero" data-beat="0">
+        <h1>Know when a light bulb starts uploading.</h1>
+        <p>SentryPi watches every device on your home network, tells you in plain words when one misbehaves, and waits for you to decide.</p>
+        <div class="cta">
+          <a class="button" href="/console">Open the console</a>
+          <a class="quiet" href="#watch">See how it works</a>
+        </div>
+      </div>
+
+      <article class="beat" data-beat="1">
+        <h2>It sees every connection.</h2>
+        <p>SentryPi sits between your modem and your router, so everything passes through it. Suricata checks the traffic against 23 attack signatures, and Zeek keeps a record you can search.</p>
+      </article>
+      <article class="beat" data-beat="2">
+        <h2>It knows what normal looks like.</h2>
+        <p>Each device gets its own learned pattern, and 32 rules watch how it behaves over time. When the hallway bulb sends more than it ever has, it stands out.</p>
+      </article>
+      <article class="beat" data-beat="3">
+        <h2>It tells you what happened.</h2>
+        <p>What the device did, why it matters and what you can do, without a rule code in sight. The writing happens on the appliance too.</p>
+      </article>
+      <article class="beat" data-beat="4">
+        <h2>Then it waits for you.</h2>
+        <p>Nothing is blocked, slowed or cut off until you confirm it. Every action goes into a log that can't be edited, and you can undo it.</p>
+      </article>
+
+      <div class="rail" aria-hidden="true"><span></span></div>
+    </div>
+    <span class="anchor" id="watch"></span>
+  </section>
+
+  <!-- The console, wiped from Home to Professional by the scroll. -->
+  <section class="views" id="console">
+    <div class="views-pin">
+      <div class="views-copy">
+        <h2>One dial, two depths.</h2>
+        <div class="views-text">
+          <p data-view="home"><strong>Home</strong> shows the last 24 hours as a clock, and one thing to decide at a time.</p>
+          <p data-view="pro"><strong>Professional</strong> opens the full security view: live alerts, evidence, rules and MITRE ATT&amp;CK coverage.</p>
+        </div>
+      </div>
+      <div class="screen">
+        <picture>
+          <source media="(max-width: 700px)" srcset="/landing/console-home-phone.webp">
+          <img src="/landing/console-home.webp" alt="The Home view: a 24-hour dial with alerts marked at the hour they happened, beside the alert that needs a decision" width="1440" height="900" loading="lazy">
+        </picture>
+        <picture class="screen-pro">
+          <source media="(max-width: 700px)" srcset="/landing/console-pro-phone.webp">
+          <img src="/landing/console-pro.webp" alt="The Professional view: alert counts, a timeline of alerts by severity and the live alert table" width="1440" height="900" loading="lazy">
+        </picture>
+        <span class="screen-edge" aria-hidden="true"></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="promises" aria-label="What SentryPi will never do">
+    <p>It never blocks a device without your confirmation.</p>
+    <p>It never updates itself without asking.</p>
+    <p>It never sends your device addresses off your network.</p>
+  </section>
+
+  <section class="inside" id="inside">
+    <h2>What's inside</h2>
+    <dl>
+      <div><dt>Device inventory</dt><dd>Finds everything on the network and asks you about anything new.</dd></div>
+      <div><dt>Live alerts</dt><dd>Acknowledge, resolve, dismiss or mute, with a history of who did what.</dd></div>
+      <div><dt>Evidence</dt><dd>Zeek's record of the minutes around each alert, next to the alert.</dd></div>
+      <div><dt>ATT&amp;CK coverage</dt><dd>Enterprise and industrial matrices, kept offline on the appliance.</dd></div>
+      <div><dt>Traffic map</dt><dd>Which countries your devices talk to, worked out locally.</dd></div>
+      <div><dt>Careful scanning</dt><dd>Checks open ports and known flaws. Cameras, TVs and medical devices are left alone.</dd></div>
+      <div><dt>Threat feeds</dt><dd>Block lists refreshed daily. Address reputation lookups are off until you turn them on.</dd></div>
+      <div><dt>Phone alerts</dt><dd>A push for the serious ones, with no addresses in the message.</dd></div>
+      <div><dt>Backups</dt><dd>Daily, checked and optionally encrypted. Restoring needs your password.</dd></div>
+    </dl>
+  </section>
+
+  <section class="close">
+    <div class="close-ring" id="close-ring" aria-hidden="true"></div>
+    <div class="close-copy">
+      <h2>See who's talking on your network.</h2>
+      <a class="button" href="/console">Open the console</a>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>SentryPi</span>
+  <span>MIT licensed. Designed for a Raspberry Pi 5 or any Debian machine.</span>
+</footer>
+
+<script src="/dial.js"></script>
+<script type="module" src="/landing/landing.mjs"></script>
+</body>
+</html>

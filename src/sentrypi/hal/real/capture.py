@@ -1,0 +1,436 @@
+"""Live capture on the bridge (M04): kernel ring buffer in, ``PacketMeta`` out.
+
+Three things let this keep up with a busy home network on a Pi:
+
+* **The kernel queues packets, not Python.** Frames land in a shared ring
+  (``PACKET_RX_RING``, version 3) and are read a block at a time. One system call per
+  packet would hand the interpreter lock to the rules thread each time and wait to get
+  it back.
+* **Only the headers are decoded**, with ``struct``. Scapy builds an object tree per
+  packet, which alone costs more than the time between two packets.
+* **Packets of one conversation are merged.** A download is thousands of packets that
+  tell the rules the same thing, so they become one ``PacketMeta`` per second carrying
+  the packet count and total bytes. Packets the rules look at one by one are never
+  merged: TCP connection setup and teardown, DNS and ARP.
+
+Payloads never leave this module (NFR-02). Nothing on the wire is trusted: a malformed
+frame is counted and skipped.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import mmap
+import select
+import socket
+import struct
+import threading
+import time
+from collections.abc import Iterator
+from functools import lru_cache
+from typing import Any
+
+from sentrypi.hal.errors import HalUnavailable
+from sentrypi.hal.interfaces import PacketMeta, is_local_address, tcp_flag_names
+
+log = logging.getLogger(__name__)
+
+# <linux/if_packet.h> and <asm/socket.h>; Python's socket module does not export these.
+_SOL_PACKET = 263
+_PACKET_ADD_MEMBERSHIP, _PACKET_RX_RING, _PACKET_STATISTICS, _PACKET_VERSION = 1, 5, 6, 10
+_PACKET_MR_PROMISC = 1
+_TPACKET_V3 = 2
+_SO_ATTACH_FILTER = 26
+_ETH_P_ALL = 0x0003
+_TP_STATUS_KERNEL, _TP_STATUS_USER = 0, 1
+
+BLOCK_SIZE = 1 << 19
+BLOCK_COUNT = 64  # 32 MB: several seconds of heavy traffic while the CPU is elsewhere
+_FRAME_SIZE = 2048
+#: A part-filled block is handed over after this long, so a quiet network is not delayed.
+BLOCK_TIMEOUT_MS = 60
+#: Bytes kept per frame: all headers plus the longest possible DNS name.
+SNAPLEN = 400
+
+#: Packets of one conversation are merged for at most this long.
+MERGE_S = 1.0
+#: How often a missing or failed interface is tried again.
+RETRY_S = 2.0
+
+# tpacket_block_desc: status, packets, offset of the first packet, bytes used.
+_BLOCK = struct.Struct("=8xIIII")
+_STATUS_OFFSET = 8
+# tpacket3_hdr: next offset, seconds, nanoseconds, captured length, wire length, status, mac offset.
+_PACKET = struct.Struct("=IIIIIIH")
+_PORTS = struct.Struct("!HH")
+
+_IPV4, _ARP, _VLAN, _QINQ = 0x0800, 0x0806, 0x8100, 0x88A8
+_ICMP, _TCP, _UDP = 1, 6, 17
+_FIN_SYN_RST = 0x07
+_DNS_PORTS = frozenset({53, 5353})
+_FLAG_LETTERS = "FSRPAUEC"  # bit 0 upwards
+
+# One conversation in the current second: first timestamp, packets, bytes, largest frame,
+# then the fields its packets share.
+_Record = list[Any]
+
+
+@lru_cache(maxsize=4096)
+def _mac(raw: bytes) -> str:
+    # Upper case, as ``normalise_mac`` stores it: devices are looked up by this text.
+    return raw.hex(":").upper()
+
+
+@lru_cache(maxsize=65536)
+def _ip(raw: bytes) -> tuple[str, bool]:
+    text = socket.inet_ntoa(raw)
+    return text, is_local_address(text)
+
+
+@lru_cache(maxsize=256)
+def _flags(bits: int) -> str:
+    return tcp_flag_names("".join(c for i, c in enumerate(_FLAG_LETTERS) if bits >> i & 1))
+
+
+def _dns_name(data: bytes) -> str | None:
+    """The first question's name, or None if there is none or it is malformed."""
+    if len(data) < 12 or data[4:6] == b"\0\0":
+        return None
+    labels: list[bytes] = []
+    at = 12
+    while at < len(data):
+        size = data[at]
+        if size == 0:
+            return b".".join(labels).decode("utf-8", "replace") or None
+        if size > 63 or at - 12 > 255:
+            return None
+        labels.append(data[at + 1 : at + 1 + size])
+        at += 1 + size
+    return None
+
+
+class PacketMerger:
+    """Decodes frames and merges each conversation's packets. Bounded, thread-safe."""
+
+    def __init__(self, max_records: int = 50_000) -> None:
+        self.max_records = max_records
+        self.packets = 0
+        self.dropped = 0
+        self.malformed = 0
+        self._records: list[_Record] = []
+        self._open: dict[bytes, _Record] = {}
+        self._lock = threading.Lock()
+
+    def add_block(self, block: bytes) -> None:
+        """Decode one ring block (a copy, so the kernel already has the original back)."""
+        _status, count, at, _used = _BLOCK.unpack_from(block)
+        unpack, open_records = _PACKET.unpack_from, self._open
+        with self._lock:
+            self.packets += count
+            for _ in range(count):
+                following, sec, nsec, captured, length, _state, mac = unpack(block, at)
+                start = at + mac
+                at += following
+                ts = sec + nsec * 1e-9
+                # Nearly every packet belongs to a conversation already open: untagged
+                # IPv4 without options or fragments, TCP data or UDP. Anything else
+                # misses here and is decoded in full.
+                if captured >= 48 and block[start + 12 : start + 15] == b"\x08\x00\x45":
+                    record = open_records.get(
+                        block[start : start + 12] + block[start + 23 : start + 24]
+                        + block[start + 26 : start + 38]
+                    )
+                    if (
+                        record is not None
+                        and ts - record[0] < MERGE_S
+                        and not (block[start + 23] == _TCP and block[start + 47] & _FIN_SYN_RST)
+                        and not block[start + 20] & 0x3F
+                        and not block[start + 21]
+                    ):
+                        record[1] += 1
+                        record[2] += length
+                        if length > record[3]:
+                            record[3] = length
+                        continue
+                self._add(block[start : start + captured], ts, length)
+
+    def add_frame(self, frame: bytes, ts: float, length: int | None = None) -> None:
+        with self._lock:
+            self.packets += 1
+            self._add(frame, ts, len(frame) if length is None else length)
+
+    def _add(self, frame: bytes, ts: float, length: int) -> None:
+        try:
+            decoded = self._decode(frame)
+        except (IndexError, struct.error, OSError):
+            self.malformed += 1
+            return
+        if decoded is None:
+            return
+        key, shared = decoded
+        if key is not None:
+            record = self._open.get(key)
+            if record is not None and ts - record[0] < MERGE_S:
+                record[1] += 1
+                record[2] += length
+                record[3] = max(record[3], length)
+                return
+        if len(self._records) >= self.max_records:
+            self.dropped += 1
+            return
+        record = [ts, 1, length, length, shared]
+        self._records.append(record)
+        if key is not None:
+            self._open[key] = record
+
+    @staticmethod
+    def _decode(frame: bytes) -> tuple[bytes | None, tuple[Any, ...]] | None:
+        """(merge key or None, shared fields), or None for traffic SentryPi does not read."""
+        macs = frame[:12]
+        at = 12
+        kind = int.from_bytes(frame[at : at + 2], "big")
+        while kind in (_VLAN, _QINQ):
+            at += 4
+            kind = int.from_bytes(frame[at : at + 2], "big")
+        at += 2
+        dst_mac, src_mac = _mac(macs[:6]), _mac(macs[6:])
+
+        if kind == _ARP:
+            if frame[at : at + 6] != b"\0\x01\x08\0\x06\x04":
+                return None  # not IPv4 over Ethernet
+            src, src_local = _ip(frame[at + 14 : at + 18])
+            dst, dst_local = _ip(frame[at + 24 : at + 28])
+            return None, (src_mac, dst_mac, src, dst, "arp", None, None, src_local or not dst_local, "", None)
+        if kind != _IPV4:
+            return None
+
+        header = (frame[at] & 0x0F) * 4
+        if frame[at] >> 4 != 4 or header < 20:
+            raise IndexError("bad IPv4 header")
+        protocol = frame[at + 9]
+        src, src_local = _ip(frame[at + 12 : at + 16])
+        dst, dst_local = _ip(frame[at + 16 : at + 20])
+        # Direction is a property of the addresses, not an assumption: a frame from the
+        # LAN to the internet is outbound, one from the internet to the LAN is inbound.
+        outbound = src_local or not dst_local
+        key: bytes | None = macs + frame[at + 9 : at + 10] + frame[at + 12 : at + 20]
+        later_fragment = bool(frame[at + 6] & 0x1F or frame[at + 7])
+        body = at + header
+
+        proto, flags = "ip", ""
+        sport = dport = name = None
+        if later_fragment:
+            pass  # only the first fragment carries the ports
+        elif protocol == _ICMP:
+            proto = "icmp"
+        elif protocol in (_TCP, _UDP):
+            sport, dport = _PORTS.unpack_from(frame, body)
+            assert key is not None
+            key += frame[body : body + 4]
+            dns = sport in _DNS_PORTS or dport in _DNS_PORTS
+            if protocol == _TCP:
+                proto = "tcp"
+                bits = frame[body + 13]
+                flags = _flags(bits)
+                if bits & _FIN_SYN_RST:
+                    key = None
+                if dns:  # DNS over TCP has a two-byte length first
+                    name = _dns_name(frame[body + (frame[body + 12] >> 4) * 4 + 2 :])
+            else:
+                proto = "udp"
+                if dns:
+                    name = _dns_name(frame[body + 8 :])
+            if name:
+                proto, key = "dns", None
+            elif dns:
+                key = None
+        return key, (src_mac, dst_mac, src, dst, proto, sport, dport, outbound, flags, name)
+
+    def drain(self, max_records: int) -> list[PacketMeta]:
+        """Take up to ``max_records``, oldest first; the rest stays queued."""
+        if max_records <= 0:
+            return []
+        with self._lock:
+            taken = self._records[:max_records]
+            self._records = self._records[max_records:]
+            # A record that was handed over must not grow any more.
+            self._open.clear()
+        return [
+            PacketMeta(
+                ts=ts, src_mac=f[0], dst_mac=f[1], src_ip=f[2], dst_ip=f[3], proto=f[4],
+                sport=f[5], dport=f[6], length=total, is_outbound=f[7], flags=f[8],
+                dns_name=f[9], packets=packets, largest=largest,
+            )
+            for ts, packets, total, largest, f in taken
+        ]
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+
+def _socket_filter() -> tuple[bytes, Any]:
+    """Classic BPF: keep the first ``SNAPLEN`` bytes of IPv4, ARP and VLAN frames only."""
+    kinds = (_IPV4, _ARP, _VLAN, _QINQ)
+    code = [(0x28, 0, 0, 12)]  # load the EtherType
+    code += [(0x15, len(kinds) - i, 0, kind) for i, kind in enumerate(kinds)]
+    code += [(0x06, 0, 0, 0), (0x06, 0, 0, SNAPLEN)]  # reject; accept
+    program = ctypes.create_string_buffer(b"".join(struct.pack("=HBBI", *op) for op in code))
+    # The buffer is returned too: the kernel reads it through the pointer.
+    return struct.pack("@HP", len(code), ctypes.addressof(program)), program
+
+
+class _Ring:
+    """An open capture socket and its memory-mapped ring."""
+
+    def __init__(self, interface: str) -> None:
+        self._sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
+        self._map: mmap.mmap | None = None
+        self._next = 0
+        try:
+            index = socket.if_nametoindex(interface)
+            self._sock.setsockopt(_SOL_PACKET, _PACKET_VERSION, _TPACKET_V3)
+            size = BLOCK_SIZE * BLOCK_COUNT
+            self._sock.setsockopt(
+                _SOL_PACKET, _PACKET_RX_RING,
+                struct.pack("=7I", BLOCK_SIZE, BLOCK_COUNT, _FRAME_SIZE, size // _FRAME_SIZE,
+                            BLOCK_TIMEOUT_MS, 0, 0),
+            )
+            program, _keep = _socket_filter()
+            self._sock.setsockopt(socket.SOL_SOCKET, _SO_ATTACH_FILTER, program)
+            # Without promiscuous mode a bridge does not show the frames it only forwards.
+            self._sock.setsockopt(
+                _SOL_PACKET, _PACKET_ADD_MEMBERSHIP,
+                struct.pack("=iHH8x", index, _PACKET_MR_PROMISC, 0),
+            )
+            self._map = mmap.mmap(self._sock.fileno(), size)
+            self._sock.bind((interface, _ETH_P_ALL))
+        except BaseException:
+            self.close()
+            raise
+        self._poll = select.poll()
+        self._poll.register(self._sock, select.POLLIN | select.POLLERR)
+
+    def read_block(self, timeout_s: float) -> bytes | None:
+        """The next full block, or None after ``timeout_s``. Raises OSError if the interface failed."""
+        assert self._map is not None
+        start = self._next * BLOCK_SIZE
+        if not _BLOCK.unpack_from(self._map, start)[0] & _TP_STATUS_USER:
+            if any(event & select.POLLERR for _fd, event in self._poll.poll(timeout_s * 1000)):
+                code = self._sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                raise OSError(code, "capture interface failed")
+            if not _BLOCK.unpack_from(self._map, start)[0] & _TP_STATUS_USER:
+                return None
+        used = _BLOCK.unpack_from(self._map, start)[3]
+        block = self._map[start : start + used]
+        struct.pack_into("=I", self._map, start + _STATUS_OFFSET, _TP_STATUS_KERNEL)
+        self._next = (self._next + 1) % BLOCK_COUNT
+        return block
+
+    def new_drops(self) -> int:
+        """Packets the kernel had no room for since the last call."""
+        _packets, drops, _freezes = struct.unpack(
+            "=3I", self._sock.getsockopt(_SOL_PACKET, _PACKET_STATISTICS, 12)
+        )
+        return int(drops)
+
+    def close(self) -> None:
+        if self._map is not None:
+            self._map.close()
+        self._sock.close()
+
+
+class BridgeCapture:
+    """The ``PacketSource`` of the appliance: everything crossing the bridge.
+
+    The bridge may not exist yet when SentryPi starts, and is recreated when the operator
+    reconfigures it, so the capture thread keeps retrying instead of failing once.
+    """
+
+    def __init__(self, interface: str = "br0", max_records: int = 50_000) -> None:
+        self.interface = interface
+        self.merger = PacketMerger(max_records)
+        self.error: str | None = None
+        self._kernel_drops = 0
+        self._running = False
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    @property
+    def dropped(self) -> int:
+        """Packets that were on the wire but never analysed."""
+        return self._kernel_drops + self.merger.dropped
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "interface": self.interface,
+            "capturing": self._running and self.error is None,
+            "error": self.error,
+            "packets": self.merger.packets,
+            "dropped": self.dropped,
+            "malformed": self.merger.malformed,
+            "queued": len(self.merger),
+        }
+
+    def start(self) -> None:
+        if not hasattr(socket, "AF_PACKET"):
+            raise HalUnavailable("AF_PACKET capture requires Linux", operation="capture.start")
+        if self._running:
+            return
+        self._stop.clear()
+        self._running = True
+        self._thread = threading.Thread(target=self._run, name="sentrypi-capture", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            ring = None
+            try:
+                ring = _Ring(self.interface)
+                if self.error is not None:
+                    log.info("capture on %s recovered", self.interface)
+                self.error = None
+                log.info("capture started on %s", self.interface)
+                self._read(ring)
+            except Exception as exc:  # noqa: BLE001 - capture must outlive any one failure
+                message = f"{type(exc).__name__}: {exc}"
+                if message != self.error:  # once per cause, not every retry
+                    log.warning("no capture on %s, retrying: %s", self.interface, message)
+                self.error = message
+            finally:
+                if ring is not None:
+                    ring.close()
+            self._stop.wait(RETRY_S)
+
+    def _read(self, ring: _Ring) -> None:
+        checked = time.monotonic()
+        while not self._stop.is_set():
+            block = ring.read_block(0.5)
+            if block is not None:
+                self.merger.add_block(block)
+            if time.monotonic() - checked >= 1.0:
+                checked = time.monotonic()
+                self._kernel_drops += ring.new_drops()
+
+    def drain(self, max_records: int = 10_000) -> list[PacketMeta]:
+        """Non-blocking batch for the tick loop; the queue keeps the overflow."""
+        return self.merger.drain(max_records)
+
+    def frames(self) -> Iterator[PacketMeta]:
+        while self._running:
+            batch = self.drain()
+            if not batch:
+                time.sleep(0.05)
+                continue
+            yield from batch

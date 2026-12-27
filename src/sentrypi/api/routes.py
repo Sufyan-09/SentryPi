@@ -634,8 +634,10 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def devices():
         now = ctx.clock.now()
         payload = []
+        traffic = ctx.metrics.hourly_traffic(now - 24 * 3600)
         for device in ctx.devices.list():
             item = device.to_dict()
+            item["traffic"] = {"series": traffic.get(device.device_id, [])}
             item["grace"] = ctx.grace.describe(device, now)
             item["recent"] = ctx.devices.events(device.device_id, limit=10)
             payload.append(item)
@@ -1181,19 +1183,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 # ---------------------------------------------------------------------------
 def _device_traffic(ctx: Any, device_id: str, now: float, hours: int = 24) -> dict[str, Any]:
     """Bucketed traffic for the dashboard chart."""
-    snapshots = ctx.metrics.all_snapshots(device_id, limit=2000)
-    buckets: dict[int, dict[str, float]] = {}
-    for snap in snapshots:
-        bucket = int(snap.ts // 3600) * 3600
-        entry = buckets.setdefault(bucket, {"bytes_out": 0.0, "bytes_in": 0.0, "dns_queries": 0.0})
-        entry["bytes_out"] += snap.bytes_out
-        entry["bytes_in"] += snap.bytes_in
-        entry["dns_queries"] += snap.dns_queries
-    series = [
-        {"ts": ts, **values}
-        for ts, values in sorted(buckets.items())
-        if ts >= now - hours * 3600
-    ]
+    series = ctx.metrics.hourly_traffic(now - hours * 3600, device_id).get(device_id, [])
     return {"series": series, "contaminated_pct": round(ctx.metrics.contaminated_fraction(device_id) * 100, 2)}
 
 

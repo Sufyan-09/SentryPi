@@ -11,7 +11,7 @@
   /* Style-guide-only helpers: let one page show both densities side by side.
      The product switches these on <body> via applyMode(); here we scope them. */
   .d-home { --density-body: 1rem;    --density-gap: var(--space-6); --target-min: 44px; }
-  .d-pro  { --density-body: 0.875rem; --density-gap: var(--space-3); --target-min: 32px; }
+  .d-pro  { --density-body: 0.9375rem; --density-gap: var(--space-3); --target-min: 36px; }
   .sg { max-width: 1200px; margin: 0 auto; padding: var(--space-6); }
   .sg-section { border-top: 1px solid var(--border-subtle); padding: var(--space-6) 0; }
   .sg-swatch { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
@@ -69,7 +69,7 @@
   <header class="card" style="display:flex;gap:0.75rem;align-items:center">
     <span class="shield"><svg class="icon" aria-hidden="true"><use href="#shield-check"/></svg></span>
     <div>
-      <h1>Neural Midnight</h1>
+      <h1>Graphite and Brass</h1>
       <p class="muted small">SentryPi design-system reference. Toggle the density with the buttons below.</p>
     </div>
     <div class="mode-toggle" style="margin-left:auto" role="group" aria-label="Density">
@@ -82,11 +82,11 @@
     <h2>Colour</h2>
     <div class="sg-swatch">
       <div><div class="chip" style="background:var(--bg-void)"></div>--bg-void</div>
-      <div><div class="chip" style="background:var(--bg-navy)"></div>--bg-navy</div>
+      <div><div class="chip" style="background:var(--bg-rail)"></div>--bg-rail</div>
       <div><div class="chip" style="background:var(--bg-panel)"></div>--bg-panel</div>
       <div><div class="chip" style="background:var(--bg-elevated)"></div>--bg-elevated</div>
-      <div><div class="chip" style="background:var(--accent-cyan)"></div>--accent-cyan</div>
-      <div><div class="chip" style="background:var(--accent-violet)"></div>--accent-violet</div>
+      <div><div class="chip" style="background:var(--accent-brass)"></div>--accent-brass</div>
+      <div><div class="chip" style="background:var(--accent-reason)"></div>--accent-reason</div>
       <div><div class="chip" style="background:var(--status-ok)"></div>--status-ok</div>
       <div><div class="chip" style="background:var(--status-warn)"></div>--status-warn</div>
       <div><div class="chip" style="background:var(--status-crit)"></div>--status-crit</div>
@@ -97,9 +97,9 @@
 
   <section class="sg-section">
     <h2>Typography</h2>
-    <h1>Hero / page title (Space Grotesk)</h1>
+    <h1>Hero / page title</h1>
     <h2>Section heading</h2>
-    <h3>Card title (Inter)</h3>
+    <h3>Card title</h3>
     <p>Body copy in the current density. <span class="muted">Supporting text.</span></p>
     <p class="small">Caption / small text.</p>
     <p class="mono">AA:BB:CC:DD:EE:FF · 192.168.1.42 · SR-01 · 14:02:11Z</p>

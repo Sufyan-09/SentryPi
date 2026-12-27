@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import mimetypes
 import os
 import sys
 import threading
@@ -25,11 +26,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, redirect, request, send_from_directory
 
 from sentrypi.api.auth import LIMIT_DEFAULT, AuthService
 from sentrypi.api.events import init_socketio, register_events
-from sentrypi.api.routes import register_routes
+from sentrypi.api.routes import SESSION_COOKIE_NAME, register_routes
 from sentrypi.clock import Clock, FrozenClock
 from sentrypi.context import Application
 from sentrypi.settings import Settings, get_settings
@@ -49,6 +50,12 @@ def configure_logging(level: str = "INFO") -> None:
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+
+
+STATIC_TYPES = {
+    ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+    ".webp": "image/webp", ".woff2": "font/woff2",
+}
 
 
 def create_app(
@@ -109,6 +116,10 @@ def create_app(
     ctx.auth = auth
     auth.bootstrap(initial_password=initial_password)
 
+    # Flask guesses content types from the operating system's table, and some (Windows) call
+    # .mjs plain text. Browsers refuse to run a module that is not served as JavaScript.
+    for extension, content_type in STATIC_TYPES.items():
+        mimetypes.add_type(content_type, extension)
     flask_app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="")
     flask_app.config.update(
         JSON_SORT_KEYS=False,
@@ -150,6 +161,22 @@ def create_app(
 
     @flask_app.get("/")
     def index():
+        """The landing page; a browser that is signed in goes straight to the console."""
+        if request.cookies.get(SESSION_COOKIE_NAME):
+            response = redirect("/console")
+        else:
+            response = send_from_directory(STATIC_DIR, "landing.html")
+        response.headers["Vary"] = "Cookie"
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @flask_app.get("/welcome")
+    def welcome():
+        """The landing page, also while signed in."""
+        return send_from_directory(STATIC_DIR, "landing.html")
+
+    @flask_app.get("/console")
+    def console():
         return send_from_directory(STATIC_DIR, "index.html")
 
     @flask_app.errorhandler(404)
@@ -257,11 +284,14 @@ def _start_live_loop(ctx: Application, interval_s: float = 1.0) -> threading.Thr
 
     def loop() -> None:
         while True:
+            started = time.monotonic()
             try:
                 ctx.tick()
             except Exception:  # noqa: BLE001 - the loop must survive a bad tick
                 log.exception("tick failed")
-            time.sleep(interval_s)
+            # Work counts towards the interval, so a busy network does not slow the ticks
+            # down; the minimum leaves the web server some time when it does not fit.
+            time.sleep(max(0.05, interval_s - (time.monotonic() - started)))
 
     thread = threading.Thread(target=loop, name="sentrypi-tick", daemon=True)
     thread.start()

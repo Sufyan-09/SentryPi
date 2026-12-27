@@ -77,6 +77,7 @@ class AnomalyService:
         self.on_notice = on_notice
         self.states: dict[str, DeviceModelState] = {}
         self.history: dict[str, list[int]] = {}   # device -> [ts of recent rule hits]
+        self._pending: dict[str, tuple[float, str]] = {}   # device -> latest hit since its snapshot
 
     # ------------------------------------------------------------------
     # contamination guard
@@ -84,6 +85,7 @@ class AnomalyService:
     def on_rule_hit(self, device_id: str, ts: float, rule_id: str, window_s: int = 3600) -> int:
         """FR-14(1). Must complete before the rule pipeline returns."""
         affected = self.metrics.mark_contaminated(device_id, ts - window_s, ts, rule_id)
+        self.note_hit(device_id, ts, rule_id)
         self.history.setdefault(device_id, []).append(int(ts))
         if affected:
             log.info(
@@ -94,6 +96,23 @@ class AnomalyService:
             # FR-14(4): a rule hit after training means the model may be stale.
             state.retrain_queued = True
         return affected
+
+    def note_hit(self, device_id: str, ts: float, rule_id: str) -> None:
+        """Remember a hit for the snapshot still being collected (see ``on_snapshot``)."""
+        self._pending[device_id] = (ts, rule_id)
+
+    def on_snapshot(self, snapshot: MetricSnapshot) -> bool:
+        """Exclude a just-stored snapshot when a rule fired while it was being collected.
+
+        ``on_rule_hit`` can only mark rows that exist. The row holding the attack itself
+        is stored up to 15 minutes later, and used to be learned as normal.
+        """
+        hit = self._pending.pop(snapshot.device_id, None)
+        if hit is None:
+            return False
+        return bool(
+            self.metrics.mark_contaminated(snapshot.device_id, snapshot.ts, snapshot.ts, hit[1])
+        )
 
     def contamination_pct(self, device_id: str) -> float:
         return self.metrics.contaminated_fraction(device_id) * 100.0
