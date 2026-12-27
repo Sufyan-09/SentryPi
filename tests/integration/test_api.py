@@ -947,3 +947,38 @@ class TestThreatIntelApi:
         assert client.get("/api/v1/threatintel/lookup/192.168.1.5", headers=headers).status_code == 400
         assert client.get("/api/v1/threatintel/lookup/8.8.8.8", headers=headers).status_code == 409
         assert "threat_intel" in client.get("/api/v1/diagnostics", headers=headers).get_json()
+
+
+class TestDeviceTraffic:
+    def test_device_list_carries_hourly_traffic(self, api):
+        """The device list draws one trace per device, so each row brings its own series."""
+        client, ctx = api
+        headers = full_access(client)
+
+        from sentrypi.core.models import Device, MetricSnapshot
+
+        now = ctx.clock.now()
+        hour = int(now // 3600) * 3600
+        ctx.devices.upsert(Device(device_id="dev-traffic", mac="B8:27:EB:00:00:77", first_seen=now, last_seen=now))
+        # Older than the window, then two snapshots in one hour and one in the next.
+        for ts, sent in ((hour - 40 * 3600, 999), (hour - 7200, 10), (hour - 7100, 5), (hour - 3600, 7)):
+            ctx.metrics.upsert(MetricSnapshot("dev-traffic", ts, bytes_out=sent, bytes_in=1, dns_queries=2))
+
+        items = client.get("/api/v1/devices", headers=headers).get_json()
+        row = next(d for d in items if d["device_id"] == "dev-traffic")
+        assert [(p["ts"], p["bytes_out"]) for p in row["traffic"]["series"]] == [(hour - 7200, 15), (hour - 3600, 7)]
+        assert row["traffic"]["series"][0]["dns_queries"] == 4
+
+    def test_recent_hours_survive_a_long_history(self, api):
+        """Only the oldest 2000 snapshots used to be read, which hid today's traffic."""
+        _client, ctx = api
+
+        from sentrypi.core.models import Device, MetricSnapshot
+
+        now = ctx.clock.now()
+        ctx.devices.upsert(Device(device_id="dev-long", mac="B8:27:EB:00:00:78", first_seen=now, last_seen=now))
+        for i in range(2100):
+            ctx.metrics.upsert(MetricSnapshot("dev-long", now - 30 * 86400 + i * 60, bytes_out=1))
+        ctx.metrics.upsert(MetricSnapshot("dev-long", now - 60, bytes_out=42))
+        series = ctx.metrics.hourly_traffic(now - 86400, "dev-long")["dev-long"]
+        assert [p["bytes_out"] for p in series] == [42]

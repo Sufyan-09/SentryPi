@@ -276,6 +276,30 @@ class MetricRepo:
         )
         return [self._row(r) for r in rows]
 
+    def hourly_traffic(self, since: float, device_id: str | None = None) -> dict[str, list[dict[str, float]]]:
+        """Traffic per device and hour since ``since``, oldest hour first.
+
+        Summed by SQLite, so the dashboard can ask for every device at once without
+        loading a day of snapshots into Python.
+        """
+        where = "ts >= ?"
+        params: tuple[Any, ...] = (since,)
+        if device_id is not None:
+            where, params = "ts >= ? AND device_id = ?", (since, device_id)
+        rows = self.db.query(
+            "SELECT device_id, CAST(ts / 3600 AS INTEGER) * 3600 AS hour, SUM(bytes_out) AS bytes_out, "
+            "SUM(bytes_in) AS bytes_in, SUM(dns_queries) AS dns_queries "
+            f"FROM metric_snapshots WHERE {where} GROUP BY device_id, hour ORDER BY hour",  # noqa: S608  # nosec B608
+            params,
+        )
+        series: dict[str, list[dict[str, float]]] = {}
+        for row in rows:
+            series.setdefault(row["device_id"], []).append({
+                "ts": row["hour"], "bytes_out": float(row["bytes_out"] or 0),
+                "bytes_in": float(row["bytes_in"] or 0), "dns_queries": float(row["dns_queries"] or 0),
+            })
+        return series
+
     def clean_count(self, device_id: str) -> int:
         return int(
             self.db.scalar("SELECT COUNT(*) FROM clean_training_data WHERE device_id=?", (device_id,)) or 0

@@ -114,6 +114,9 @@ jobs:
           node --version
           node --check src/sentrypi/web/static/app.js
           node --check src/sentrypi/web/static/soc.js
+          node --check src/sentrypi/web/static/dial.js
+          node --check src/sentrypi/web/static/landing/landing.mjs
+          node --check src/sentrypi/web/static/landing/scene.mjs
 
       # Workflow files are code too: actionlint catches syntax, expression and embedded
       # shell mistakes (the old "--title: command not found" class of bug); zizmor audits

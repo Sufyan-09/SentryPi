@@ -1,4 +1,4 @@
-/* SentryPi — base layer (UI-P01 §6.3).
+/* SentryPi base layer.
  * Reset, document typography, focus visibility, the [hidden] guarantee,
  * motion preferences and small layout utilities. No component rules here.
  */
@@ -7,7 +7,7 @@
 *::before,
 *::after { box-sizing: border-box; }
 
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; background: var(--bg-void); }
 
 body {
   margin: 0;
@@ -29,16 +29,18 @@ h1, h2, h3 {
   margin: 0 0 var(--space-2);
   line-height: 1.25;
   font-family: var(--font-display);
-  font-weight: 600;
+  font-stretch: var(--stretch-display);
+  font-weight: 560;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
 h1 { font-size: 1.75rem; }
 h2 { font-size: 1.25rem; }
-h3 { font-size: 1.0625rem; font-family: var(--font-body); }
+h3 { font-size: 1rem; }
 
 p { margin: 0 0 var(--space-3); }
 
-a { color: var(--accent-cyan); }
+a { color: var(--accent-brass); }
 
 code, kbd, samp, pre, .mono, .technical { font-family: var(--font-mono); }
 
@@ -54,7 +56,7 @@ code, kbd, samp, pre, .mono, .technical { font-family: var(--font-mono); }
 /* ── focus: visible, never removed ─────────────────────────────── */
 :focus { outline: none; }
 :focus-visible {
-  outline: 2px solid var(--accent-cyan);
+  outline: 2px solid var(--accent-brass);
   outline-offset: 2px;
   border-radius: var(--radius-control);
 }
@@ -67,12 +69,11 @@ code, kbd, samp, pre, .mono, .technical { font-family: var(--font-mono); }
 .row.end { justify-content: flex-end; margin-top: var(--space-4); }
 .grid {
   display: grid;
-  gap: var(--space-4);
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--space-12);
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
 }
-.col-span-2 { grid-column: span 2; }
-.empty { color: var(--text-supporting); font-style: italic; }
-.error { color: var(--status-crit); font-size: 0.88rem; margin: var(--space-1) 0 0; }
+.empty { color: var(--text-supporting); }
+.error { color: var(--status-crit-text); font-size: 0.88rem; margin: var(--space-1) 0 0; }
 
 /* ── motion preference: no information depends on animation ────── */
 @media (prefers-reduced-motion: reduce) {

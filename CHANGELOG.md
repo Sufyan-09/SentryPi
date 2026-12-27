@@ -12,6 +12,14 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **Landing page.** `/` introduces SentryPi with a scroll-driven scene and leads to the console,
+  which moved to `/console`. A browser with a session cookie goes from `/` straight to
+  `/console`; `/welcome` always shows the landing page. Everything is served by the appliance.
+- **New console design (Graphite and Brass).** The Overview opens with a 24-hour dial and one
+  alert in full; the SOC tab is split into five views; devices show a traffic trace. Replaces
+  the Neural Midnight theme. See `docs/ui/DESIGN_SYSTEM.md`.
+- `scripts/contrast_report.py` measures the palette's contrast from the tokens.
+- `GET /api/v1/devices` includes each device's hourly traffic (`traffic`).
 - **All 21 rules from the FYP report.** Eleven were missing: bulb or sensor contacting many
   addresses, file sharing between home devices, ping flood, direct email, repeated contact
   with one address, SSH from smart-home devices, large UDP packets to many targets, many

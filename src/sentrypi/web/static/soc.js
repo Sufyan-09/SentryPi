@@ -30,6 +30,7 @@ const soc = {
   attack: null,
   attackDomain: 'enterprise',
   network: null,
+  view: 'alerts', // alerts | trends | network | rules | attack
 };
 
 const SOC_LIMIT = 300;
@@ -67,8 +68,16 @@ function socTitle(alert) {
 function socTime(ts) {
   if (!ts) return '—';
   const date = new Date(Number(ts) * 1000);
-  const sameDay = new Date().toDateString() === date.toDateString();
+  const sameDay = new Date(serverNow() * 1000).toDateString() === date.toDateString();
   return sameDay ? date.toLocaleTimeString() : date.toLocaleString();
+}
+
+/* The SOC shows one job at a time under a shared timeline. */
+function socShowView(name) {
+  soc.view = name;
+  $$('[data-soc-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.socView === name)));
+  $$('[data-soc-panel]').forEach((p) => { p.hidden = p.dataset.socPanel !== name; });
+  if (name === 'alerts' && soc.overview) renderSocTimeline(); // it is drawn to the width it is shown at
 }
 
 /* ── filters ───────────────────────────────────────────────────── */
@@ -286,7 +295,7 @@ function renderSocKpis() {
     socKpi('High', o.by_severity.high, windowLabel, o.by_severity.high ? 'warn' : ''),
     socKpi('All alerts', o.total, windowLabel),
     socKpi('Last 5 minutes', o.last_5m, o.last_5m ? 'new alerts' : 'quiet'),
-    socKpi('Sensors reporting', `${engines} of ${(o.sensors || []).length}`, 'see Sensors'),
+    socKpi('Sensors reporting', `${engines}/${(o.sensors || []).length}`, 'Suricata, Zeek, rules'),
   );
 }
 
@@ -419,15 +428,17 @@ function renderSocCategories() {
     const label = soc.categories[category] || (category === 'uncategorised' ? 'Other' : category);
     const bar = el('span', { class: 'soc-bar' });
     bar.style.width = `${Math.max(2, (count / max) * 100)}%`;
-    list.append(el('li', {
+    list.append(el('li', {}, el('button', {
+      type: 'button',
       class: 'soc-bar-row',
       title: 'Show these alerts',
       onclick: () => {
         if (category === 'uncategorised') return;
+        socShowView('alerts');
         $('#soc-filters [name="category"]').value = category;
         socRefreshAlerts().catch((e) => toast(e.message, 'error'));
       },
-    }, el('span', {}, label), el('span', { class: 'soc-bar-track' }, bar), el('span', { class: 'mono' }, String(count))));
+    }, el('span', {}, label), el('span', { class: 'soc-bar-track' }, bar), el('span', { class: 'mono' }, String(count)))));
   }
 }
 
@@ -487,11 +498,13 @@ function socRow(alert, fresh = false) {
   },
   el('td', { class: 'mono nowrap', title: new Date(alert.ts * 1000).toLocaleString() }, socTime(alert.ts)),
   el('td', { class: 'nowrap' }, el('span', { class: 'sev' }, icon(meta.icon), ` ${meta.label}`)),
-  el('td', {}, el('strong', {}, socTitle(alert)), alert.rule_id ? el('div', { class: 'mono small muted' }, alert.rule_id) : null),
-  el('td', { class: 'nowrap' }, SOC_ENGINES[alert.source] || alert.source),
-  el('td', {}, alert.device_name || '—'),
-  el('td', { class: 'mono small' }, socEndpoints(alert) || '—'),
-  el('td', { class: 'nowrap' }, el('span', { class: `pill ${status === 'new' ? 'warn' : ''}` }, SOC_STATUS_LABEL[status] || status)));
+  el('td', {}, el('strong', {}, socTitle(alert)),
+    el('div', { class: 'under' },
+      el('span', {}, SOC_ENGINES[alert.source] || alert.source),
+      alert.rule_id ? el('span', { class: 'mono' }, alert.rule_id) : null,
+      socEndpoints(alert) ? el('span', { class: 'mono' }, socEndpoints(alert)) : null)),
+  el('td', { class: 'col-device' }, alert.device_name || '—'),
+  el('td', { class: 'nowrap col-status' }, el('span', { class: `pill ${status === 'new' ? 'warn' : ''}` }, SOC_STATUS_LABEL[status] || status)));
   return row;
 }
 
@@ -500,7 +513,7 @@ function renderSocRows(freshIds = new Set()) {
   body.innerHTML = '';
   for (const alert of soc.alerts) body.append(socRow(alert, freshIds.has(alert.alert_id)));
   if (!soc.alerts.length) {
-    body.append(el('tr', {}, el('td', { colspan: '7' },
+    body.append(el('tr', {}, el('td', { colspan: '5' },
       el('div', { class: 'empty-state' }, icon('shield-check'), 'No alerts match these filters.'))));
   }
   const rule = soc.ruleFilter;
@@ -569,6 +582,7 @@ function socSelect(alert) {
 }
 
 function socFilterRule(source, ruleId, label) {
+  socShowView('alerts');
   soc.ruleFilter = { source, rule_id: ruleId, label };
   socRefreshAlerts().catch((e) => toast(e.message, 'error'));
   $('.soc-stream').scrollIntoView({ block: 'start' });
@@ -779,7 +793,8 @@ async function socOpenTechnique(id, scroll = false) {
     box.append(el('h3', {}, 'Threat groups known to use it'));
     box.append(el('p', { class: 'small' }, t.groups.map((g) => g.name).join(', ')));
   }
-  if (scroll) $('#soc-attack-card').scrollIntoView({ block: 'start' });
+  if (scroll) socShowView('attack');
+  box.scrollIntoView({ block: scroll ? 'center' : 'nearest' });
 }
 
 /* ── wiring ────────────────────────────────────────────────────── */
@@ -791,6 +806,7 @@ function socApplyMode(mode) {
 }
 
 function socWire() {
+  $$('[data-soc-view]').forEach((b) => b.addEventListener('click', () => socShowView(b.dataset.socView)));
   let typing = null;
   $('#soc-filters').addEventListener('submit', (event) => event.preventDefault());
   $('#soc-filters').addEventListener('input', (event) => {

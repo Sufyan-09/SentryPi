@@ -1,154 +1,117 @@
-# SentryPi design system (Neural Midnight)
+# SentryPi design system: Graphite and Brass
 
-The visual contract introduced by UI-P01. Every screen draws from these tokens and
-components. **No other file may contain a literal colour.**
+The visual contract for the landing page and the console. Every colour lives in `tokens.css`;
+**no other stylesheet may contain a literal colour** (a test enforces this).
 
-Files:
-
-| File | Role |
+| File (under `src/sentrypi/web/static/`) | Role |
 |---|---|
-| `src/sentrypi/web/static/css/tokens.css` | every token + the density switch |
-| `src/sentrypi/web/static/css/base.css` | reset, type, focus, `[hidden]`, utilities, `reduced-motion` |
-| `src/sentrypi/web/static/css/components.css` | all component styles |
-| `src/sentrypi/web/static/icons.svg` | the inline-SVG sprite (34 symbols) |
-| `docs/ui/styleguide.html` | living reference (open from the filesystem) |
-| `docs/ui/contrast-report.md` | measured WCAG ratios |
+| `css/tokens.css` | every token, the font faces and the density switch |
+| `css/base.css` | reset, type, focus, `[hidden]`, utilities, reduced motion |
+| `css/components.css` | the console |
+| `css/landing.css` | the landing page |
+| `dial.js` | the 24-hour dial on the Overview |
+| `landing/landing.mjs`, `landing/scene.mjs` | landing page scroll and its 3D scene |
+| `icons.svg` | the icon sprite |
+
+See also [styleguide.html](styleguide.html) (open it from the filesystem) and the
+[contrast report](contrast-report.md).
 
 ## Principles
 
-1. **Surfaces, not glow.** Depth comes from three navy steps (`--bg-void` → `--bg-panel` →
-   `--bg-elevated`) plus 1 px borders. Shadows appear on overlays only. No neon, no blur.
-2. **Colour is a vocabulary, and never the only signal.** Cyan means "you can act or focus
-   here". Violet is SentryPi's own reasoning. Green/amber/coral are status. Every status also
-   carries an icon and a word.
-3. **One density switch.** A single attribute on `<body>` (`data-mode`) drives Home vs Pro
-   spacing and target sizes. Components are written once.
-4. **Honest motion.** Only `opacity`, `transform`, colour. Fully suppressed under
-   `prefers-reduced-motion: reduce`.
-5. **Offline by construction.** No CDN, no `@import`, no external font or icon request.
+1. **Brass belongs to the owner.** It marks what you can act on, where you are, and the present
+   moment. It is never an alert colour, and alert colours are never decoration.
+2. **One thing at a time.** The console opens one alert in full, the most pressing, and lists the
+   rest as single lines. Depth sits behind a click: the drawer, *Show more*, the SOC sub-views.
+3. **Lines before boxes.** Rows are separated by space and a hairline. A panel surface is kept for
+   the one thing that needs attention.
+4. **Never colour alone.** Each severity has an icon shape and a word as well.
+5. **Honest motion.** Only `opacity`, `transform` and clip paths move, and
+   `prefers-reduced-motion: reduce` turns motion off. Nothing in the console loops.
+6. **Offline by construction.** Fonts and libraries are vendored. No CDN and no external request.
 
-## Density switch
+## Pages
 
-The client sets `document.body.dataset.mode` inside `applyMode()`. The app's existing value is
-`layman` (Home) / `pro`; `home` is accepted as an alias. Both are wired:
-
-```css
-body[data-mode="home"], body[data-mode="layman"] { --density-body: 1rem;    --target-min: 44px; }
-body[data-mode="pro"]                            { --density-body: 0.875rem; --target-min: 32px; }
-```
-
-Read `var(--density-body, 1rem)` and `var(--target-min, 32px)` in component rules so a page
-rendered before login (no `data-mode` yet) still gets sane values.
-
-## Tokens (source of truth: `tokens.css`)
-
-**Surfaces** `--bg-void #080D19` · `--bg-navy #0D1524` · `--bg-panel #101A2B` · `--bg-elevated #172338`
-**Text** `--text-primary #F2F6FF` · `--text-supporting #A6B4C9` · `--text-tertiary #8A98B0`
-**Accents** `--accent-cyan #48E6E8` (actions, links, focus only) · `--accent-violet #9A82FF` (SentryPi reasoning only) · `--on-accent #080D19`
-**Status** `--status-ok #62E6A7` · `--status-warn #FFC66D` · `--status-crit #FF6B81` · `--status-info #A6B4C9`
-**Borders** `--border-subtle #253249` (decorative only) · `--border-control #66758F` (inputs/buttons)
-**Spacing** `--space-1…16` = 4/8/12/16/24/32/48/64
-**Radius** control 6 · card 10 · overlay 16 · pill 999
-**Elevation** `--shadow-overlay` (overlays only)
-**Motion** `--motion-fast` 120ms · `--motion-base` 200ms · `--motion-exit` 140ms · `--ease-out`
-**Layout** breakpoints 480/768/1024/1440 · z-index sticky 10 / drawer 30 / modal 40 / toast 50
-**Type** `--font-display` Space Grotesk · `--font-body` Inter · `--font-mono` IBM Plex Mono
-
-Backward-compatible aliases (`--bg`, `--fg`, `--accent`, `--sev-*`, …) resolve to the tokens so
-legacy rules and the client's inline SVG keep working.
-
-### Severity mapping
-
-| Level | Token | Icon | Label |
-|---|---|---|---|
-| info | `--status-info` | `alert-info` (circle) | Info |
-| low | `--accent-cyan` | `alert-low` (dot) | Low |
-| medium | `--status-warn` | `alert-medium` (triangle) | Medium |
-| high | `--status-warn` (6 px bar) | `alert-high` (diamond) | High |
-| critical | `--status-crit` (6 px bar + tint) | `alert-critical` (octagon) | Critical |
-| healthy | `--status-ok` | `shield-check` | OK |
-
-High and Critical differ by **icon shape and weight**, not only colour, per the plan.
-
-## Icons
-
-`icons.svg` is a sprite of `<symbol>`s drawn in `stroke="currentColor"`. Use them as:
-
-```html
-<svg class="icon" aria-hidden="true"><use href="/icons.svg#alert-medium"/></svg>
-```
-
-- `.icon` sizes in text flow (1em) and inherits the surrounding colour; the `.shield .icon`
-  and `.empty-state .icon` rules override the size where needed.
-- Decorative icons are always `aria-hidden="true"`. An icon that carries meaning needs adjacent
-  text or an accessible name (this is why severity shows icon **and** word).
-- **Licensing:** the 34 symbols are original geometry authored for this project and covered by
-  the repository's MIT licence. No third-party icon licence applies. (The plan suggested an
-  open-licence set such as Lucide/Tabler; none was copied, so no attribution is required.)
-
-## Components
-
-| Class | Notes |
+| Path | Shows |
 |---|---|
-| `.card` / `.card-head` | panel surface, 1 px subtle border, radius 10 |
-| `button` / `.primary` / `.danger` / `.destructive-outline` / `.ghost` | min-height `--target-min`; loading via `aria-busy` + `disabled` |
-| `.pill` `.ok` `.warn` `.bad` | compact status chips (vitals, stream state) |
-| `.badge-*` | tinted severity badge (info/medium/high/critical/ok), tint ≤ 16 % (high 26 %) |
-| `.explanation` | violet left rule + `.label` for translated "what happened/why/what to do" |
-| `.feed` `.sev-*` | alert list; left border colour + 6 px weight for high/critical |
-| `.device-card` `.trust.*` | device grid; trust labels |
-| `.table` | sticky header, hover row, `aria-sort` and `aria-selected` hooks |
-| `.kv` / `.pre` | key-value pairs (mono values) and code block |
-| `.drawer` `.modal` `.popover` `.backdrop` | overlay surfaces; `[hidden]` always wins |
-| `.banner.info/.warning/.critical` | offline / stale / degraded notices |
-| `.toast` `.ok` `.error` | transient messages (never the only record of an action) |
-| `.skeleton` `.empty-state` | loading and empty states |
-| `.spark` `.map` | sparkline and network map |
+| `/` | the landing page, or a redirect to `/console` when the browser has a session cookie |
+| `/welcome` | the landing page, signed in or not |
+| `/console` | sign-in, then the console |
 
-## Do / don't
+## Colour
 
-| Do | Don't |
-|---|---|
-| Use tokens for every colour, space and radius | Write a hex, `rgba()` or `px` value in a component file |
-| Pair colour with an icon and a word | Convey severity by colour alone |
-| Use cyan for action/focus, violet for reasoning | Reuse cyan for status, or violet for buttons |
-| Keep Home ≥ 44 px targets, Pro ≥ 32 px | Shrink Pro controls below the 24 px WCAG floor |
-| Animate `opacity`/`transform` only | `backdrop-filter`, blur, infinite or looping animation |
-| Let `[hidden]` hide overlay surfaces | Add author `display` rules that override `hidden` |
+| Job | Token | Value |
+|---|---|---|
+| Page | `--bg-void` | `#14161A` |
+| Inputs, code, wells | `--bg-rail` | `#191C20` |
+| Panels | `--bg-panel` | `#1E2127` |
+| Drawer, dialogs | `--bg-elevated` | `#262A31` |
+| Dividers (decorative) | `--border-subtle` | `#2C3038` |
+| Control edges | `--border-control` | `#737986` |
+| Text | `--text-primary` | `#E8E4DC` |
+| Supporting text | `--text-supporting` | `#B8B2A6` |
+| Captions | `--text-tertiary` | `#8F8A80` |
+| Action, focus, now | `--accent-brass` | `#C2A15A` |
+| Critical (marks, fills) | `--status-crit` | `#C4553B` |
+| Critical (small text) | `--status-crit-text` | `#E58E76` |
+| Warning | `--status-warn` | `#D9913A` |
+| Healthy | `--status-ok` | `#6F9A7A` |
 
-## Fonts (self-hosted, offline) — pending installation
+`#C4553B` is too dark for small text on graphite, so critical *text* uses its lighter step.
+Text on a brass button is `--on-accent`. After changing a colour run
+`python scripts/contrast_report.py`.
 
-The system is configured for three families but **ships no font files** yet, so no `@font-face`
-exists and **no font request is ever made**. Browsers use the system fallback stack. To enable
-the intended type, place the files and add the `@font-face` block:
+### Severity
 
-```text
-src/sentrypi/web/static/fonts/
-  Inter-var.woff2            # variable, latin subset
-  SpaceGrotesk-var.woff2     # variable, latin subset
-  IBMPlexMono-Regular.woff2
-  IBMPlexMono-Medium.woff2
-  LICENSES/                  # OFL texts, one per family
-```
+| Level | Token | Icon |
+|---|---|---|
+| info | `--status-info` | `alert-info` (circle) |
+| low | `--text-supporting` | `alert-low` (dot) |
+| medium | `--status-warn` | `alert-medium` (triangle) |
+| high | `--status-warn` | `alert-high` (diamond) |
+| critical | `--status-crit` | `alert-critical` (octagon) |
 
-Then, at the top of `tokens.css`:
+## Type
 
-```css
-@font-face { font-family: "Inter"; src: url("/fonts/Inter-var.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
-@font-face { font-family: "Space Grotesk"; src: url("/fonts/SpaceGrotesk-var.woff2") format("woff2"); font-weight: 300 700; font-display: swap; }
-@font-face { font-family: "IBM Plex Mono"; src: url("/fonts/IBMPlexMono-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "IBM Plex Mono"; src: url("/fonts/IBMPlexMono-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
-```
+Archivo (variable, slightly widened for headings through `--stretch-display`) for everything
+people read, and IBM Plex Mono for addresses, rule IDs and times. Both are under the SIL Open Font
+License; the licence texts ship next to the files in `fonts/`.
 
-Inter, Space Grotesk and IBM Plex Mono are SIL Open Font License — **verify the licence text
-from the source you download from** and ship it under `fonts/LICENSES/`. The packaging glob
-(`web/static/**/*`) already ships new `.woff2` files; the asset test in
-`tests/integration/test_static_assets.py` fails if that glob is ever narrowed.
+## Density
 
-## Adding a component later
+The client sets `data-mode` on `<body>` (`layman` for Home, `pro` for Professional). That one
+attribute drives body size and target size: 44 px in Home, 36 px in Professional.
 
-1. Add any new colour/space as a **token** in `tokens.css`, not in the component file.
-2. Style it in `components.css` using `var(...)` only.
-3. If it needs an icon, add a `<symbol>` to `icons.svg` and reference it by id.
-4. Run `pytest -q tests/integration/test_static_assets.py` — it enforces no literal colours,
-   no external origins, a valid sprite and the packaged asset set.
+## The dial
+
+One day as a clock face: midnight at the top, one mark per alert at the hour it happened, the
+brass hand at the present time. The mark's length and colour show severity. Marks can be picked
+with a pointer; the same alerts are listed beside the dial, which is the keyboard and
+screen-reader route.
+
+## The landing page
+
+One pinned stage. The scroll takes a drawing of the appliance apart in layers, each layer standing
+for one job (watch, learn, explain, ask), and closes it again. Lenis smooths the scroll, and one
+animation loop drives everything. With reduced motion there is no smoothing or easing. Without
+WebGL a still image stands in. The case shown is an illustration, not a product photo, and the
+console screenshots (`landing/console-*.webp`) are the real console with simulated data: retake
+them when the console changes.
+
+## Third-party files
+
+| File | Version | Licence |
+|---|---|---|
+| `vendor/three.module.min.mjs` | three.js 0.170.0 | MIT (`vendor/three-LICENSE.txt`) |
+| `vendor/lenis.mjs` | Lenis 1.3.32 | MIT (`vendor/lenis-LICENSE.txt`) |
+| `fonts/Archivo-var.woff2` | | OFL (`fonts/Archivo-OFL.txt`) |
+| `fonts/IBMPlexMono-*.woff2` | | OFL (`fonts/IBMPlexMono-OFL.txt`) |
+
+Only the landing page loads three.js and Lenis; the console does not. The icons were drawn for
+this project.
+
+## Adding a component
+
+1. Add a new colour or space as a token in `tokens.css`.
+2. Style it in `components.css` with `var(...)` only.
+3. If it needs an icon, add a `<symbol>` to `icons.svg`.
+4. Run `pytest -q tests/integration/test_static_assets.py`.

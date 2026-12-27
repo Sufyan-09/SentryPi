@@ -114,7 +114,7 @@ sentrypi --scenario bulb_exfil --password 'Your-First-Password!' --port 5000
 # equivalently: python -m sentrypi.app --scenario bulb_exfil ...
 ```
 
-Open <http://127.0.0.1:5000> and sign in as `admin`. You will be made to change the seeded
+Open <http://127.0.0.1:5000/console> and sign in as `admin`. You will be made to change the seeded
 password first (`T-AU-01`). The `bulb_exfil` scenario then starts producing alerts.
 `sentrypi --help` lists all options. Other scenarios: `quiet_home`, `telnet_probe`,
 `dns_tunnel`, `c2_beacon_fanout`, `new_device_3am`, `arp_conflict`, `fragile_medical`.

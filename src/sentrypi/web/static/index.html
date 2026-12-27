@@ -3,58 +3,61 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
-<title>SentryPi — Home Network Security</title>
+<meta name="color-scheme" content="dark">
+<title>SentryPi console</title>
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/base.css">
 <link rel="stylesheet" href="/css/components.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 2l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V5z' fill='none' stroke='%2348E6E8' stroke-width='1.75'/><polyline points='8.5 12 11 14.5 15.5 9.5' fill='none' stroke='%2348E6E8' stroke-width='1.75'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 2l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V5z' fill='none' stroke='%23C2A15A' stroke-width='1.75'/><polyline points='8.5 12 11 14.5 15.5 9.5' fill='none' stroke='%23C2A15A' stroke-width='1.75'/></svg>">
 </head>
 <body>
 
 <!-- ───────────────────────── sign in ───────────────────────── -->
-<section id="login-view" class="centered" hidden>
-  <form id="login-form" class="card login-card">
-    <h1>SentryPi</h1>
-    <p class="muted">Home network security, running on your own hardware.</p>
+<section id="login-view" class="gate" hidden>
+  <form id="login-form" class="gate-form">
+    <a class="brand" href="/welcome"><span class="shield"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg></span> SentryPi</a>
+    <h1>Sign in</h1>
+    <p class="muted">This console runs on your own appliance.</p>
     <label>Username <input name="username" autocomplete="username" value="admin" required></label>
     <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
     <label id="totp-row" hidden>Two-factor code <input name="totp" inputmode="numeric" autocomplete="one-time-code"></label>
-    <button class="primary" type="submit">Sign in</button>
     <p id="login-error" class="error" role="alert" hidden></p>
+    <button class="primary" type="submit">Sign in</button>
     <details>
-      <summary class="muted">Lost your two-factor device?</summary>
+      <summary class="small">Lost your two-factor device?</summary>
       <p class="muted small">Enter your recovery key. It works once, then disables two-factor and forces a password reset.</p>
       <div class="row">
-        <input name="recovery" placeholder="Recovery key">
+        <input name="recovery" placeholder="Recovery key" aria-label="Recovery key">
         <button type="button" id="recovery-btn">Use key</button>
       </div>
     </details>
   </form>
+  <div class="gate-ring" id="gate-ring" aria-hidden="true"></div>
 </section>
 
 <!-- ───────────────────── forced password change ───────────────────── -->
-<section id="password-view" class="centered" hidden>
-  <form id="password-form" class="card login-card">
-    <h2>Choose a new password</h2>
+<section id="password-view" class="gate" hidden>
+  <form id="password-form" class="gate-form">
+    <h1>Choose a new password</h1>
     <p class="muted">The appliance ships with a one-time password. Replace it before going further.</p>
-    <label>Current password <input name="current" type="password" required></label>
-    <label>New password <input name="new" type="password" minlength="8" required></label>
-    <button class="primary" type="submit">Set password</button>
+    <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+    <label>New password <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
     <p id="password-error" class="error" role="alert" hidden></p>
+    <button class="primary" type="submit">Set password</button>
   </form>
 </section>
 
-<!-- ───────────────────────── dashboard ───────────────────────── -->
+<!-- ───────────────────────── console ───────────────────────── -->
 <div id="app" hidden>
-  <header>
-    <div class="brand">
-      <span class="shield"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg></span>
-      <strong>SentryPi</strong>
-      <span id="env-pill" class="pill">dev</span>
-      <span id="hal-pill" class="pill">mock</span>
-    </div>
-    <div id="vitals" class="vitals"></div>
+  <header class="topbar">
+    <a class="brand" href="/welcome" title="About SentryPi"><span class="shield"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg></span> <span class="brand-name">SentryPi</span></a>
+    <nav class="tabs" role="tablist" aria-label="Console">
+      <button class="tab active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
+      <button class="tab" data-tab="soc" role="tab" aria-selected="false" hidden>SOC</button>
+      <button class="tab" data-tab="devices" role="tab" aria-selected="false">Devices</button>
+      <button class="tab" data-tab="audit" role="tab" aria-selected="false">Activity log</button>
+      <button class="tab" data-tab="system" role="tab" aria-selected="false">System</button>
+    </nav>
     <div class="actions">
       <div class="mode-toggle" role="group" aria-label="Display mode">
         <button data-mode="layman" class="active">Home</button>
@@ -67,91 +70,91 @@
   <div id="consent-banner" class="banner warning" hidden></div>
   <div id="warnings"></div>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="overview" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-overview"/></svg> Overview</button>
-    <button class="tab" data-tab="soc" role="tab" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-bell"/></svg> SOC</button>
-    <button class="tab" data-tab="devices" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-devices"/></svg> Devices</button>
-    <button class="tab" data-tab="audit" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-audit"/></svg> Activity log</button>
-    <button class="tab" data-tab="system" role="tab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#nav-system"/></svg> System</button>
-  </nav>
-
   <main>
-    <!-- overview -->
+    <!-- overview: the last 24 hours as a dial, beside what needs the owner -->
     <section class="tab-panel active" data-panel="overview">
-      <div class="grid">
-        <div class="card col-span-2">
-          <div class="card-head">
-            <h2>Recent activity</h2>
+      <h1 class="visually-hidden">Overview</h1>
+      <div class="watch">
+        <div class="dial-col">
+          <div id="dial" class="dial">
+            <div id="dial-center" class="dial-center" aria-live="polite"></div>
+          </div>
+          <div id="severity-counts" class="counts" aria-label="Alerts in the last 24 hours, by severity"></div>
+          <p class="caption">A 24-hour clock. Each mark is an alert at the hour it happened, and the brass hand is now.</p>
+        </div>
+
+        <section class="block">
+          <div class="section-head">
+            <h2>What needs you</h2>
             <div class="row">
+              <span id="stream-state" class="pill ok">live</span>
               <select id="alert-filter" class="compact" aria-label="Which alerts to show">
                 <option value="open">Open</option>
                 <option value="all">All</option>
               </select>
-              <span id="stream-state" class="pill ok">live</span>
             </div>
           </div>
-          <ul id="alert-feed" class="feed" aria-live="polite"></ul>
-        </div>
+          <ul id="alert-feed" class="feed"></ul>
+          <button id="feed-more" class="ghost feed-more" hidden></button>
+        </section>
+      </div>
 
-        <div class="card">
-          <h2>Last 24 hours</h2>
-          <div id="severity-counts" class="counts"></div>
-          <h3 class="mt">Devices</h3>
-          <div id="device-counts" class="counts"></div>
-        </div>
-
-        <div class="card">
-          <h2>Network map</h2>
-          <p class="muted small">Countries that devices on this network sent data to in the last 24 hours. Marker size follows data volume.</p>
+      <div class="lower">
+        <section class="block">
+          <div class="section-head"><h2>Where your data goes</h2><span class="muted small">last 24 hours</span></div>
           <div id="map" class="map" role="img" aria-label="Map of countries this network sent data to"></div>
-          <p id="map-note" class="muted small"></p>
-          <ol id="map-list" class="map-list small"></ol>
-        </div>
-
-        <div class="card col-span-2">
-          <h2>Waiting on you</h2>
+          <ul id="map-list" class="map-list small"></ul>
+          <p id="map-note" class="muted small mt"></p>
+        </section>
+        <section class="block">
+          <div class="section-head"><h2>New on your network</h2></div>
           <ul id="queue-feed" class="feed"></ul>
-        </div>
+        </section>
       </div>
     </section>
 
     <!-- SOC: live security monitoring (Professional mode only) -->
     <section class="tab-panel" data-panel="soc">
-      <div id="soc-kpis" class="soc-kpis" aria-live="polite"></div>
+      <h1 class="visually-hidden">Security operations</h1>
+      <div class="subnav" role="tablist" aria-label="SOC views">
+        <button role="tab" data-soc-view="alerts" aria-selected="true">Alerts</button>
+        <button role="tab" data-soc-view="trends" aria-selected="false">Trends and sensors</button>
+        <button role="tab" data-soc-view="network" aria-selected="false">Network</button>
+        <button role="tab" data-soc-view="rules" aria-selected="false">Rules</button>
+        <button role="tab" data-soc-view="attack" aria-selected="false">ATT&amp;CK</button>
+      </div>
 
-      <div class="soc-layout">
-        <div class="card soc-timeline-card">
-          <div class="card-head">
-            <h2>Alerts over time</h2>
-            <div class="row">
-              <div id="soc-legend" class="soc-legend small"></div>
-              <select id="soc-window" class="compact" aria-label="Time window">
-                <option value="1h">Last hour</option>
-                <option value="6h">Last 6 hours</option>
-                <option value="24h">Last 24 hours</option>
-                <option value="7d">Last 7 days</option>
-              </select>
-            </div>
+      <div id="soc-kpis" class="soc-kpis" data-soc-panel="alerts"></div>
+
+      <div class="soc-timeline-card" data-soc-panel="alerts">
+        <div class="section-head">
+          <h2>Alerts over time</h2>
+          <div class="row wrap">
+            <div id="soc-legend" class="soc-legend small"></div>
+            <select id="soc-window" class="compact" aria-label="Time window">
+              <option value="1h">Last hour</option>
+              <option value="6h">Last 6 hours</option>
+              <option value="24h">Last 24 hours</option>
+              <option value="7d">Last 7 days</option>
+            </select>
           </div>
-          <div id="soc-timeline" class="soc-timeline" role="img" aria-label="Alerts per time bucket, split by severity"></div>
-          <div id="soc-tooltip" class="soc-tooltip small" hidden></div>
-          <details class="small">
-            <summary class="muted">Show as table</summary>
-            <table class="table"><thead><tr><th>From</th><th>Critical</th><th>High</th><th>Medium and lower</th></tr></thead>
-              <tbody id="soc-timeline-rows"></tbody></table>
-          </details>
         </div>
+        <div id="soc-timeline" class="soc-timeline" role="img" aria-label="Alerts per time bucket, split by severity"></div>
+        <div id="soc-tooltip" class="soc-tooltip small" hidden></div>
+        <details class="small">
+          <summary>Show as table</summary>
+          <table class="table"><thead><tr><th>From</th><th>Critical</th><th>High</th><th>Medium and lower</th></tr></thead>
+            <tbody id="soc-timeline-rows"></tbody></table>
+        </details>
+      </div>
 
-        <div class="card">
-          <h2>Sensors</h2>
-          <ul id="soc-sensors" class="soc-sensors"></ul>
-        </div>
-
-        <div class="card soc-stream">
-          <div class="card-head">
-            <h2>Live alerts <span id="soc-stream-state" class="pill ok">live</span></h2>
+      <div class="soc-layout" data-soc-panel="alerts">
+        <div class="soc-stream block">
+          <div class="section-head">
+            <h2>Live alerts</h2>
             <div class="row">
               <span id="soc-queued" class="pill warn" hidden></span>
+              <span id="soc-stream-state" class="pill ok">live</span>
               <button id="soc-pause" class="ghost small" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#act-pause"/></svg> <span>Pause</span></button>
             </div>
           </div>
@@ -182,38 +185,43 @@
           </form>
           <div class="soc-table-wrap">
             <table class="table soc-table">
-              <thead><tr><th>Time</th><th>Severity</th><th>Alert</th><th>Engine</th><th>Device</th><th>Source → destination</th><th>Status</th></tr></thead>
+              <thead><tr><th>Time</th><th>Severity</th><th>Alert</th><th class="col-device">Device</th><th class="col-status">Status</th></tr></thead>
               <tbody id="soc-rows"></tbody>
             </table>
           </div>
-          <p id="soc-count" class="muted small"></p>
+          <p id="soc-count" class="muted small mt"></p>
         </div>
 
-        <aside id="soc-detail" class="card soc-detail" aria-live="polite">
+        <aside id="soc-detail" class="soc-detail">
           <p class="muted">Select an alert to see its evidence, rule and history.</p>
         </aside>
+      </div>
 
-        <div class="card soc-wide soc-top">
-          <div>
-            <h2>By kind of activity</h2>
-            <ul id="soc-categories" class="soc-bars small"></ul>
-          </div>
-          <div>
-            <h2>Most frequent rules</h2>
-            <ol id="soc-top-rules" class="soc-ranked small"></ol>
-          </div>
-          <div>
-            <h2>Most affected devices</h2>
-            <ol id="soc-top-devices" class="soc-ranked small"></ol>
-          </div>
+      <div class="soc-trends" data-soc-panel="trends" hidden>
+        <section class="block">
+          <h2>Sensors</h2>
+          <ul id="soc-sensors" class="soc-sensors"></ul>
+        </section>
+        <section class="block">
+          <h2>By kind of activity</h2>
+          <ul id="soc-categories" class="soc-bars small"></ul>
+        </section>
+        <section class="block">
+          <h2>Most frequent rules</h2>
+          <ol id="soc-top-rules" class="soc-ranked small"></ol>
+        </section>
+        <section class="block">
+          <h2>Most affected devices</h2>
+          <ol id="soc-top-devices" class="soc-ranked small"></ol>
+        </section>
+      </div>
+
+      <div id="soc-network-card" data-soc-panel="network" hidden>
+        <div class="section-head">
+          <h2>Network activity <span class="muted small">recorded by Zeek</span></h2>
+          <span id="soc-network-counts" class="muted small"></span>
         </div>
-
-        <div class="card soc-wide" id="soc-network-card">
-          <div class="card-head">
-            <h2>Network activity <span class="muted small">(Zeek)</span></h2>
-            <span id="soc-network-counts" class="muted small"></span>
-          </div>
-          <form id="soc-network-filters" class="soc-filters" role="search">
+        <form id="soc-network-filters" class="soc-filters" role="search">
             <label class="soc-search"><span class="visually-hidden">Search network activity</span>
               <input name="q" type="search" maxlength="100" placeholder="Search host names, URLs, queries"></label>
             <input name="ip" class="compact" maxlength="45" placeholder="Address" aria-label="Address" spellcheck="false">
@@ -232,130 +240,128 @@
             </table>
           </div>
           <p id="soc-network-note" class="muted small"></p>
-        </div>
+      </div>
 
-        <div class="card soc-wide">
-          <div class="card-head">
-            <h2>Detection rules</h2>
-            <div class="row">
-              <select id="soc-rule-engine" class="compact" aria-label="Rule engine">
+      <div data-soc-panel="rules" hidden>
+        <div class="section-head">
+          <h2>Detection rules</h2>
+          <div class="row">
+            <select id="soc-rule-engine" class="compact" aria-label="Rule engine">
                 <option value="">Both kinds</option>
                 <option value="signature">Signatures (Suricata)</option>
                 <option value="rules">Behaviour rules</option>
               </select>
               <select id="soc-rule-category" class="compact" aria-label="Kind of activity"><option value="">All kinds</option></select>
-            </div>
           </div>
-          <p class="muted small">Signatures, run by Suricata, match single packets and connections; behaviour rules watch each device over time. Click a rule to list its alerts.</p>
-          <div class="soc-table-wrap">
+        </div>
+        <p class="muted small">Signatures, run by Suricata, match single packets and connections. Behaviour rules watch each device over time. Click a rule to list its alerts.</p>
+        <div class="soc-table-wrap">
             <table class="table soc-table">
               <thead><tr><th>Rule</th><th>Name</th><th>Kind</th><th>Severity</th><th>MITRE ATT&amp;CK</th><th>24 h</th><th>7 days</th><th>Last hit</th><th>State</th></tr></thead>
               <tbody id="soc-rule-rows"></tbody>
             </table>
           </div>
-        </div>
+      </div>
 
-        <div class="card soc-wide" id="soc-attack-card">
-          <div class="card-head">
-            <h2>MITRE ATT&amp;CK coverage</h2>
-            <div class="row">
-              <select id="soc-attack-domain" class="compact" aria-label="ATT&amp;CK matrix">
-                <option value="enterprise">Enterprise matrix</option>
-                <option value="ics">ICS matrix</option>
-              </select>
-            </div>
-          </div>
-          <p id="soc-attack-summary" class="muted small"></p>
-          <div id="soc-attack-matrix" class="soc-attack-matrix"></div>
-          <p class="small muted soc-attack-legend"><span class="soc-tech fired">fired in 7 days</span> <span class="soc-tech">detected, not seen</span> Click a technique for its description, mitigations and the rules that detect it.</p>
-          <div id="soc-attack-detail" class="soc-attack-detail" hidden></div>
+      <div id="soc-attack-card" data-soc-panel="attack" hidden>
+        <div class="section-head">
+          <h2>MITRE ATT&amp;CK coverage</h2>
+          <select id="soc-attack-domain" class="compact" aria-label="ATT&amp;CK matrix">
+            <option value="enterprise">Enterprise matrix</option>
+            <option value="ics">ICS matrix</option>
+          </select>
         </div>
+        <p id="soc-attack-summary" class="muted small"></p>
+        <div id="soc-attack-detail" class="soc-attack-detail" hidden></div>
+        <div id="soc-attack-matrix" class="soc-attack-matrix mt"></div>
+        <p class="small muted soc-attack-legend"><span class="soc-tech fired">fired in 7 days</span> <span class="soc-tech">detected, not seen</span></p>
       </div>
     </section>
 
     <!-- devices -->
     <section class="tab-panel" data-panel="devices">
-      <div id="device-grid" class="grid device-grid"></div>
+      <div class="panel-head">
+        <div><h1>Devices</h1><p class="muted">Each line is one device's traffic over the last 24 hours, scaled to itself. Open a device to name it, check it or stop it.</p></div>
+        <div id="device-counts" class="counts"></div>
+      </div>
+      <div id="device-grid" class="device-grid"></div>
     </section>
 
     <!-- audit -->
     <section class="tab-panel" data-panel="audit">
-      <div class="card">
-        <div class="card-head">
-          <h2>Activity log</h2>
-          <span id="audit-integrity" class="pill"></span>
-        </div>
-        <p class="muted small">
-          Every action that changes the network is recorded here and cannot be edited or
-          deleted. The log is also chained so tampering is detectable.
-        </p>
-        <table class="table">
-          <thead><tr><th>When</th><th>Action</th><th>Target</th><th>By</th><th>Result</th></tr></thead>
-          <tbody id="audit-rows"></tbody>
-        </table>
+      <div class="panel-head">
+        <div><h1>Activity log</h1><p class="muted">Every action that changes the network is recorded here and cannot be edited or deleted. The entries are chained, so tampering shows.</p></div>
+        <span id="audit-integrity" class="pill"></span>
       </div>
-      <div class="card">
-        <h2>Pending confirmations</h2>
+      <section class="block">
+        <div class="section-head"><h2>Waiting for confirmation</h2></div>
         <ul id="pending-feed" class="feed"></ul>
-      </div>
+      </section>
+      <section class="block spaced">
+        <div class="soc-table-wrap">
+          <table class="table">
+            <thead><tr><th>When</th><th>Action</th><th>Target</th><th>By</th><th>Result</th></tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table>
+        </div>
+      </section>
     </section>
 
     <!-- system -->
     <section class="tab-panel" data-panel="system">
-      <div class="grid">
-        <div class="card">
-          <h2>Appliance</h2>
+      <div class="panel-head"><h1>System</h1></div>
+      <div class="ledger">
+        <section>
+          <div><h2>Appliance</h2></div>
           <dl id="system-dl" class="kv"></dl>
-        </div>
-        <div class="card">
-          <h2>Rules</h2>
-          <p class="muted small">All rules run continuously. A rule marked "inert" is waiting for a data set.</p>
-          <ul id="rules-list" class="feed compact"></ul>
-        </div>
-        <div class="card">
-          <h2>Muted alerts</h2>
-          <p class="muted small">Alerts of these kinds are still recorded, but arrive closed and send no notification until the mute ends.</p>
-          <ul id="mutes-list" class="feed compact"></ul>
-        </div>
-        <div class="card">
-          <div class="card-head">
-            <h2>Backups</h2>
-            <button id="backup-now" class="ghost small">Back up now</button>
-          </div>
-          <p id="backup-note" class="muted small"></p>
-          <ul id="backups-list" class="feed compact"></ul>
-        </div>
-        <div class="card">
-          <h2>Privacy</h2>
+        </section>
+        <section>
+          <div><h2>Privacy</h2><p class="muted small">What leaves this appliance, and what never does.</p></div>
           <dl id="privacy-dl" class="kv"></dl>
-        </div>
-        <div class="card">
-          <h2>Diagnostics</h2>
-          <pre id="diagnostics" class="pre"></pre>
-        </div>
+        </section>
+        <section>
+          <div><h2>Backups</h2><p id="backup-note" class="muted small"></p><button id="backup-now">Back up now</button></div>
+          <ul id="backups-list" class="feed compact"></ul>
+        </section>
+        <section>
+          <div><h2>Muted alerts</h2><p class="muted small">Still recorded, but they arrive closed and send no notification until the mute ends.</p></div>
+          <ul id="mutes-list" class="feed compact"></ul>
+        </section>
+        <section>
+          <div><h2>Behaviour rules</h2><p class="muted small">All rules run continuously. Some wait for a data set first.</p></div>
+          <ul id="rules-list" class="feed compact"></ul>
+        </section>
+        <section>
+          <div><h2>Diagnostics</h2><p class="muted small">For support requests.</p></div>
+          <details><summary>Show raw diagnostics</summary><pre id="diagnostics" class="pre"></pre></details>
+        </section>
       </div>
     </section>
   </main>
 
-  <p class="footnote muted small">
-    SentryPi never blocks a device without a confirmation, never updates itself without
-    asking, and never sends your device addresses off this network.
-  </p>
+  <footer class="statusline">
+    <p>SentryPi never blocks a device without a confirmation, never updates itself without asking, and never sends your device addresses off this network.</p>
+    <div class="vitals">
+      <div id="vitals" class="vitals"></div>
+      <span id="env-pill" class="pill">dev</span>
+      <span id="hal-pill" class="pill">mock</span>
+    </div>
+  </footer>
 </div>
 
 <!-- ───────────────────────── drawers ───────────────────────── -->
 <div id="drawer-backdrop" class="backdrop" hidden></div>
 
 <aside id="device-drawer" class="drawer" aria-hidden="true" hidden>
-  <header class="drawer-head">
+  <div class="drawer-head">
     <h2 id="drawer-title">Device</h2>
     <button class="ghost" data-close-drawer aria-label="Close"><svg class="icon" aria-hidden="true"><use href="/icons.svg#act-close"/></svg></button>
-  </header>
+  </div>
   <div id="drawer-body" class="drawer-body"></div>
 </aside>
 
 <div id="modal" class="modal-backdrop" hidden>
-  <div class="card modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <h2 id="modal-title">Confirm</h2>
     <div id="modal-body"></div>
     <div class="row end">
@@ -367,6 +373,7 @@
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
+<script src="/dial.js"></script>
 <script src="/app.js"></script>
 <script src="/soc.js"></script>
 </body>

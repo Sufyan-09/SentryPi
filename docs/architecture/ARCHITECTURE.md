@@ -74,7 +74,7 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
 | `services/threatintel` | **Instantiated but unused:** reputation connectors (CrowdSec, OTX, AbuseIPDB) |
 | `storage/` | `Database` (one connection, RLock, WAL, migrations, online backup), repositories, cache, retention |
 | `sim/` | Built-in scenarios and the scenario runner |
-| `web/static/` | Build-free dashboard: `index.html`, `app.js`, CSS design tokens and an SVG icon sprite |
+| `web/static/` | Build-free front end: the landing page (`landing.html`), the console (`index.html`, `app.js`, `soc.js`, `dial.js`), design tokens, vendored fonts and libraries |
 
 ## One tick (`Application.tick`)
 

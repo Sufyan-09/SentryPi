@@ -50,7 +50,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/bridge` | session | default | Transparent-bridge state |
 | `POST` | `/bridge/activate` | session | default | Activate the bridge and nftables ruleset (watchdog rolls back if unverified). **Changes host networking on the real HAL** |
 | `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge |
-| `GET` | `/devices` | session | default | Device inventory with grace-period state and recent events |
+| `GET` | `/devices` | session | default | Device inventory with grace-period state, recent events and hourly traffic |
 | `GET` | `/devices/<device_id>` | session | default | One device |
 | `PATCH` | `/devices/<device_id>` | session | default | Owner edit: `name` (null clears), `labels`, `fragile` (true/false; the owner's choice overrides the classifier and the 72 h default) |
 | `POST` | `/devices/<device_id>/portscan` | session | 10 per minute | Ask to port-scan one device; returns a token to confirm |

@@ -64,7 +64,7 @@ def main() -> int:
 
     step("packaged dashboard and migrations are present")
     pkg = resources.files("sentrypi")
-    for rel in ("web/static/index.html", "web/static/app.js", "storage/migrations/001_initial.sql"):
+    for rel in ("web/static/index.html", "web/static/app.js", "web/static/landing.html", "storage/migrations/001_initial.sql"):
         assert pkg.joinpath(rel).is_file(), rel
 
     bindir = Path(sys.executable).parent
