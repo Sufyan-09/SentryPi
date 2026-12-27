@@ -224,6 +224,9 @@ class Detection:
 
     alert: Alert
     dedup_key: str
+    # False when the detection says nothing about the device's traffic being abnormal,
+    # so the anomaly baseline may keep learning from the period.
+    contaminates: bool = True
 
     def __post_init__(self) -> None:
         if not self.alert.dedup_key:

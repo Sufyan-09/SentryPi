@@ -45,7 +45,12 @@ from sentrypi.services.backup import BackupError, BackupService, RestoreResult
 from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.capture.destinations import DestinationTracker
-from sentrypi.services.discovery.registry import DiscoveryService, GracePolicy, OuiDb
+from sentrypi.services.discovery.registry import (
+    DiscoveryService,
+    GracePolicy,
+    OuiDb,
+    device_profile,
+)
 from sentrypi.services.dns_security.adapter import DnsSecurityAdapter
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.geomap import simulated_country
@@ -183,6 +188,7 @@ class Application:
             metric_repo=self.metrics,
             trust_lookup=self._trust_of,
             device_name_lookup=self._name_of,
+            profile_lookup=self._profile_of,
             tz=self.tz,
         )
         self.mitre.verify_coverage(
@@ -379,6 +385,10 @@ class Application:
         device = self.devices.get(device_id)
         return device.display_name if device else None
 
+    def _profile_of(self, device_id: str) -> frozenset[str]:
+        device = self.devices.get(device_id)
+        return device_profile(device) if device else frozenset()
+
     def _device_id_for_mac(self, mac: str) -> str | None:
         if not mac:
             return None
@@ -511,7 +521,7 @@ class Application:
                         Observation(kind="device_new", device_id=event.device_id, ts=meta.ts,
                                     fields={"detail": event.detail})
                     )
-            device_id = self._device_id_for_mac(meta.src_mac) or self._device_id_for_mac(meta.dst_mac)
+            device_id = self.aggregator.device_for(meta)
             observations.extend(self.aggregator.ingest(meta, device_id=device_id, now=meta.ts))
             self.destinations.observe(meta, device_id)
 
@@ -520,6 +530,7 @@ class Application:
         # device scan 86,400 times a day for no benefit.
         if now - self._last_policy >= 60:
             self._last_policy = now
+            self.aggregator.prune(now)
             for event in self.discovery.apply_policy(now):
                 observations.append(
                     Observation(kind=event.kind, device_id=event.device_id, ts=now,
@@ -538,6 +549,8 @@ class Application:
         for detection in detections:
             if self.pipeline.submit(detection, now=detection.alert.ts or now) is not None:
                 report.stored_alerts += 1
+        for device_id, rule_id in self.rules.ongoing:
+            self.anomaly.note_hit(device_id, now, rule_id)
 
         # 3b. Snort IDS (optional) — detection-only, flows through the same
         # pipeline as rule and anomaly detections.
@@ -741,6 +754,7 @@ class Application:
             if snapshot is None:
                 continue
             self.metrics.upsert(snapshot)
+            self.anomaly.on_snapshot(snapshot)
             snapshots.append(snapshot)
         report.snapshots = len(snapshots)
         for snapshot in snapshots:

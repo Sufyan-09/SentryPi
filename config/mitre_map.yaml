@@ -33,6 +33,7 @@ techniques:
   T1021.002: { name: "Remote Services: SMB/Windows Admin Shares", tactic: "Lateral Movement" }
   T1046: { name: "Network Service Discovery", tactic: "Discovery" }
   T1059.004: { name: "Command and Scripting Interpreter: Unix Shell", tactic: "Execution" }
+  T1071.003: { name: "Application Layer Protocol: Mail Protocols", tactic: "Command and Control" }
   T1078.001: { name: "Valid Accounts: Default Accounts", tactic: "Initial Access" }
   T1083: { name: "File and Directory Discovery", tactic: "Discovery" }
   T1090.003: { name: "Proxy: Multi-hop Proxy", tactic: "Command and Control" }
@@ -41,6 +42,7 @@ techniques:
   T1110: { name: "Brute Force", tactic: "Credential Access" }
   T1190: { name: "Exploit Public-Facing Application", tactic: "Initial Access" }
   T1496: { name: "Resource Hijacking", tactic: "Impact" }
+  T1498: { name: "Network Denial of Service", tactic: "Impact" }
   T1571: { name: "Non-Standard Port", tactic: "Command and Control" }
 
 # Suricata alert categories -> techniques. Applied before the default.
@@ -55,6 +57,7 @@ suricata_category_map:
 # Signals that are genuinely not a technique (availability/health, onboarding).
 non_technique_signals:
   - SR-16
+  - SR-31
   - HEALTH-*
   - OTA-*
   - ONBOARD-*

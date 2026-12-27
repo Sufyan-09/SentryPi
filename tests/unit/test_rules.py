@@ -1,4 +1,4 @@
-"""M07 — the 21 static rules (T-SR-01…T-SR-21).
+"""M07 — the static rules: the report's 21 (T-SR-01…T-SR-21) and SentryPi's own.
 
 Two levels of test:
 
@@ -10,7 +10,7 @@ Two levels of test:
   is the cooldown.
 
 This is the parametrised table the blueprint asks for (T-SR-01…21), written as data
-rather than as 21 near-identical functions.
+rather than as near-identical functions.
 """
 
 from __future__ import annotations
@@ -20,7 +20,19 @@ import pytest
 from sentrypi.core.models import Observation, Severity
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 
-SR_IDS = [f"SR-{i:02d}" for i in range(1, 22)]
+SR_IDS = [f"SR-{i:02d}" for i in range(1, 33)]
+
+# Blueprint section 8.2: the report's rule number -> severity.
+REPORT_SEVERITIES = {
+    1: "high", 2: "medium", 3: "medium", 4: "critical", 5: "info", 6: "high", 7: "critical",
+    8: "high", 9: "high", 10: "medium", 11: "high", 12: "critical", 13: "high", 14: "high",
+    15: "critical", 16: "medium", 17: "medium", 18: "high", 19: "info", 20: "high", 21: "medium",
+}
+# Report rule -> (window, threshold) where the report gives a number.
+REPORT_THRESHOLDS = {
+    1: (3600, 500 * 1024 * 1024), 2: (3600, 5), 3: (600, 200), 8: (300, 20), 10: (60, 100),
+    12: (3600, 500), 14: (60, 10), 16: (60, 10), 17: (60, 50), 20: (600, 30),
+}
 
 
 @pytest.fixture(scope="module")
@@ -37,6 +49,7 @@ def engine(specs, repos):
                     "domain_blocklist": {"evil.example.net"}},
         trust_lookup=lambda device_id: "verified",
         device_name_lookup=lambda device_id: "test-device",
+        profile_lookup=lambda device_id: frozenset({"iot", "bulb_or_sensor"}),
     )
 
 
@@ -51,8 +64,21 @@ DEV = "dev-test"
 
 
 class TestRuleSetIsComplete:
-    def test_all_21_rules_are_loaded(self, specs):
+    def test_all_rules_are_loaded(self, specs):
         assert [s.id for s in specs] == SR_IDS
+
+    def test_every_report_rule_is_implemented_once_with_its_severity(self, specs):
+        implemented = [(s.report_rule, s.severity.value) for s in specs if s.report_rule]
+        assert sorted(implemented) == sorted(REPORT_SEVERITIES.items())
+
+    def test_report_thresholds_are_not_silently_changed(self, specs):
+        actual = {s.report_rule: (s.window_s, s.distinct_threshold or s.threshold)
+                  for s in specs if s.report_rule in REPORT_THRESHOLDS}
+        assert actual == REPORT_THRESHOLDS
+
+    def test_every_rule_has_a_boundary_case_or_its_own_tests(self, specs):
+        elsewhere = {"SR-03", "SR-08", "SR-17", "SR-19", "SR-21"}
+        assert set(BOUNDARY_CASES) | elsewhere == {s.id for s in specs}
 
     def test_every_rule_has_a_description_and_severity(self, specs):
         for spec in specs:
@@ -83,6 +109,16 @@ def _metric(name, value, ts=NOW):
     return Observation(kind="metric", device_id=DEV, ts=ts, metric=name, value=value)
 
 
+def _contact(dport, dst_ip, *, external=False, lan=False):
+    return Observation(kind="port_contact", device_id=DEV, ts=NOW,
+                       fields={"dport": dport, "dst_ip": dst_ip, "external": external, "lan": lan})
+
+
+def _resumed(silence_s, burst_bytes):
+    return Observation(kind="traffic_resumed", device_id=DEV, ts=NOW,
+                       fields={"silence_s": silence_s, "burst_bytes": burst_bytes})
+
+
 BOUNDARY_CASES = {
     # SR-01 500 MB/hour
     "SR-01": ([_metric("bytes_out", 524_287_000)], [_metric("bytes_out", 524_288_001)]),
@@ -108,15 +144,15 @@ BOUNDARY_CASES = {
         [Observation(kind="external_contact", device_id=DEV, ts=NOW, fields={"dst_ip": "198.51.100.1"})],
         [Observation(kind="external_contact", device_id=DEV, ts=NOW, fields={"dst_ip": "203.0.113.9"})],
     ),
-    # SR-09 100 port contacts plus 20 distinct destinations
+    # SR-09 more than 20 distinct destinations, however many attempts
     "SR-09": (
-        [Observation(kind="port_contact", device_id=DEV, ts=NOW, fields={"dst_ip": f"203.0.113.{i % 19 + 1}"})
+        [Observation(kind="port_contact", device_id=DEV, ts=NOW, fields={"dst_ip": f"203.0.113.{i % 20 + 1}"})
          for i in range(99)],
-        [Observation(kind="port_contact", device_id=DEV, ts=NOW, fields={"dst_ip": f"203.0.113.{i % 40 + 1}"})
-         for i in range(101)],
+        [Observation(kind="port_contact", device_id=DEV, ts=NOW, fields={"dst_ip": f"203.0.113.{i + 1}"})
+         for i in range(21)],
     ),
-    # SR-10 2000 DNS queries/hour
-    "SR-10": ([_metric("dns_queries", 1_999)], [_metric("dns_queries", 2_001)]),
+    # SR-10 200 DNS queries in ten minutes
+    "SR-10": ([_metric("dns_queries", 200)], [_metric("dns_queries", 201)]),
     # SR-11 more than five long DNS labels (threshold 5, comparator >)
     "SR-11": (
         [Observation(kind="dns_query", device_id=DEV, ts=NOW, fields={"dns_name": "a" * 10 + ".example.net"})
@@ -148,12 +184,12 @@ BOUNDARY_CASES = {
         [],
         [Observation(kind="device_silent", device_id=DEV, ts=NOW, fields={"detail": "quiet"})],
     ),
-    # SR-18 50 refused connections
+    # SR-18 10 refused connections in a minute
     "SR-18": (
         [Observation(kind="connection_refused", device_id=DEV, ts=NOW, fields={"dport": 80})
-         for _ in range(50)],
+         for _ in range(10)],
         [Observation(kind="connection_refused", device_id=DEV, ts=NOW, fields={"dport": 80})
-         for _ in range(51)],
+         for _ in range(11)],
     ),
     # SR-20 an ARP identity conflict
     "SR-20": (
@@ -161,6 +197,47 @@ BOUNDARY_CASES = {
         [Observation(kind="arp_conflict", device_id=DEV, ts=NOW,
                      fields={"ip": "192.168.50.1", "mac_a": "AA:BB:CC:DD:EE:01",
                              "mac_b": "AA:BB:CC:DD:EE:02"})],
+    ),
+    # SR-22 bulb or sensor, more than 5 addresses in an hour
+    "SR-22": ([_metric("distinct_contacts", 5)], [_metric("distinct_contacts", 6)]),
+    # SR-23 file sharing with another home device; the same port on the internet is not it
+    "SR-23": ([_contact(445, "8.8.8.8", external=True)], [_contact(445, "192.168.1.9", lan=True)]),
+    # SR-24 100 pings a minute
+    "SR-24": ([_metric("icmp_packets", 100)], [_metric("icmp_packets", 101)]),
+    # SR-25 mail to an outside server; a mail server at home is fine
+    "SR-25": ([_contact(25, "192.168.1.9", lan=True)], [_contact(25, "8.8.8.8", external=True)]),
+    # SR-26 the same address over 500 times; 600 connections to two addresses are not that
+    "SR-26": (
+        [_contact(443, f"8.8.8.{i % 2}", external=True) for i in range(600)],
+        [_contact(443, "8.8.8.8", external=True) for _ in range(501)],
+    ),
+    # SR-27 SSH from a smart-home device
+    "SR-27": ([_contact(443, "8.8.8.8", external=True)], [_contact(22, "8.8.8.8", external=True)]),
+    # SR-28 large UDP packets to more than 10 addresses
+    "SR-28": (
+        [Observation(kind="udp_large", device_id=DEV, ts=NOW, fields={"dst_ip": f"8.8.8.{i % 10}"})
+         for i in range(50)],
+        [Observation(kind="udp_large", device_id=DEV, ts=NOW, fields={"dst_ip": f"8.8.8.{i}"})
+         for i in range(11)],
+    ),
+    # SR-29 50 open connections: a level, so samples are not added up
+    "SR-29": ([_metric("open_connections", 50)] * 3, [_metric("open_connections", 51)]),
+    # SR-30 UPnP to the internet
+    "SR-30": (
+        [Observation(kind="external_contact", device_id=DEV, ts=NOW, fields={"dst_ip": "8.8.8.8", "dport": 443})],
+        [Observation(kind="external_contact", device_id=DEV, ts=NOW, fields={"dst_ip": "8.8.8.8", "dport": 1900})],
+    ),
+    # SR-31 six quiet hours, then a burst: both parts are needed
+    "SR-31": (
+        [_resumed(21_599, 50_000_000), _resumed(90_000, 4_999_999)],
+        [_resumed(21_600, 5_000_000)],
+    ),
+    # SR-32 more than 30 different names; repeats do not count
+    "SR-32": (
+        [Observation(kind="dns_query", device_id=DEV, ts=NOW, fields={"dns_name": f"n{i % 30}.example.net"})
+         for i in range(90)],
+        [Observation(kind="dns_query", device_id=DEV, ts=NOW, fields={"dns_name": f"n{i}.example.net"})
+         for i in range(31)],
     ),
 }
 
@@ -204,9 +281,9 @@ class TestRuleClassification:
         assert sr21.severity is Severity.MEDIUM
         assert sr21.hours == (0, 1, 2, 3, 4)
 
-    def test_sr16_is_the_only_rule_with_no_technique(self, specs):
+    def test_only_quiet_period_rules_have_no_technique(self, specs):
         unmapped = sorted(s.id for s in specs if not s.mitre)
-        assert unmapped == ["SR-16"]
+        assert unmapped == ["SR-16", "SR-31"]
 
 
 class TestInertRulesAreVisible:
@@ -248,6 +325,32 @@ class TestTimeBoxedRules:
         assert [d for d in fire(engine, day_obs, day) if d.alert.rule_id == "SR-17"] == []
 
 
+    def test_sr21_only_fires_between_midnight_and_five(self, engine, frozen_time):
+        from datetime import datetime
+
+        for hour, expected in ((3, ["SR-21"]), (14, [])):
+            at = datetime(2023, 11, 15, hour, 30).timestamp()
+            engine._last_fired.clear()  # noqa: SLF001 - testing the gate, not the cooldown
+            obs = [Observation(kind="device_new", device_id=DEV, ts=at, fields={})]
+            assert [d.alert.rule_id for d in fire(engine, obs, at) if d.alert.rule_id == "SR-21"] == expected
+
+
+class TestDeviceScopedRules:
+    @pytest.mark.parametrize("rule_id", ["SR-22", "SR-27"])
+    def test_report_iot_rules_leave_other_devices_alone(self, specs, rule_id, frozen_time):
+        engine = RuleEngine(specs, profile_lookup=lambda _d: frozenset())
+        hits = fire(engine, BOUNDARY_CASES[rule_id][1], frozen_time)
+        assert rule_id not in {d.alert.rule_id for d in hits}
+
+    def test_sr08_needs_an_unreviewed_device_and_many_contacts(self, specs, frozen_time):
+        contacts = [Observation(kind="external_contact", device_id=DEV, ts=NOW, fields={"dst_ip": "8.8.8.8"})
+                    for _ in range(51)]
+        for trust, count, expected in (("unknown", 51, True), ("unknown", 50, False), ("verified", 51, False)):
+            engine = RuleEngine(specs, trust_lookup=lambda _d, t=trust: t)
+            hits = {d.alert.rule_id for d in fire(engine, contacts[:count], frozen_time)}
+            assert ("SR-08" in hits) is expected, (trust, count)
+
+
 class TestBaselineRules:
     def _seed_baseline(self, repos, value=1_000.0):
         """A real device row plus 30 clean hourly snapshots above the minimum sample count."""
@@ -286,6 +389,20 @@ class TestBaselineRules:
         )
         hits = [d for d in fire(engine, [observe], frozen_time) if d.alert.rule_id == "SR-03"]
         assert hits == []
+
+
+    def test_sr19_fires_on_three_times_the_usual_connection_rate(self, specs, repos, frozen_time):
+        from sentrypi.core.models import MetricSnapshot
+
+        device = repos.devices.ensure("B8:27:EB:11:22:33")
+        for i in range(30):
+            repos.metrics.upsert(MetricSnapshot(device.device_id, NOW - 86400 + i * 60, connections=25))
+        for count, expected in ((75, []), (76, ["SR-19"])):
+            engine = RuleEngine(specs, metric_repo=repos.metrics)
+            obs = Observation(kind="metric", device_id=device.device_id, ts=frozen_time,
+                              metric="connections", value=count)
+            hits = [d.alert.rule_id for d in fire(engine, [obs], frozen_time)]
+            assert [h for h in hits if h == "SR-19"] == expected
 
 
 class TestBlocklistMatching:

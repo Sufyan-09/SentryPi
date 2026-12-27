@@ -79,7 +79,7 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
         "Identify the device by its physical location, then confirm or block it.",
     ),
     "SR-09": (
-        "{device} tried to reach many addresses and ports in a very short time.",
+        "{device} tried to reach more than 20 different addresses in five minutes.",
         "Scanning like this is what a device does when it looks for other machines it can "
         "reach.",
         "Disconnect this device from the network and check it before reconnecting.",
@@ -159,6 +159,72 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
         "A new device joined your network overnight: {device}.",
         "Most homes do not add devices in the early hours, so this is worth checking.",
         "Review the device list and confirm whether you recognise this device.",
+    ),
+    "SR-22": (
+        "{device} contacted more than 5 different internet addresses in an hour.",
+        "A bulb or sensor normally talks to one or two services run by its maker, so extra "
+        "addresses can mean someone else is using it.",
+        "Restart the device and install its latest firmware. If this repeats, block it.",
+    ),
+    "SR-23": (
+        "{device} connected to the file sharing of another device in your home.",
+        "That is normal for a computer opening shared folders, but unwanted software also "
+        "spreads between devices this way.",
+        "If nobody was using shared files, disconnect this device and check it.",
+    ),
+    "SR-24": (
+        "{device} sent a very large number of ping messages in one minute.",
+        "Pings only check whether something is reachable, so a flood of them can slow down "
+        "the network or be aimed at someone else.",
+        "Check what is running on this device, and restart it if nobody started a network "
+        "test.",
+    ),
+    "SR-25": (
+        "{device} tried to send email directly to a mail server on the internet.",
+        "Home devices normally send email through a mail provider, so this is a common sign "
+        "of a device being used to send spam.",
+        "Disconnect the device and check it for unwanted software.",
+    ),
+    "SR-26": (
+        "{device} connected to the same internet address more than 500 times in an hour.",
+        "Constant contact with one address is how a device checks in with someone controlling "
+        "it from outside.",
+        "Disconnect the device from the network while you investigate.",
+    ),
+    "SR-27": (
+        "{device} opened a remote-login connection to another machine.",
+        "Smart-home devices have no reason to log in to other computers, so something may be "
+        "running on it that should not be.",
+        "Disconnect the device, reset it, and set a new password before using it again.",
+    ),
+    "SR-28": (
+        "{device} sent large bursts of data to many different addresses within a minute.",
+        "This is what a device does when it is made to take part in flooding other networks.",
+        "Disconnect the device and install its latest firmware before reconnecting it.",
+    ),
+    "SR-29": (
+        "{device} had more than 50 connections open at the same time.",
+        "Some apps do this, such as file-sharing programs, but so does software working in "
+        "the background without you knowing.",
+        "Check what is running on this device right now.",
+    ),
+    "SR-30": (
+        "{device} sent a message meant only for home networks out to the internet.",
+        "These messages help devices find each other at home; sent outside, they reveal what "
+        "you own or take part in flooding others.",
+        "Turn off UPnP on this device if it has that setting, and install its latest "
+        "firmware.",
+    ),
+    "SR-31": (
+        "{device} was silent for more than 6 hours and then suddenly sent a lot of data.",
+        "This is often a device waking up to sync, so it is only worth a quick look.",
+        "If the device should not have been in use, look at its recent activity.",
+    ),
+    "SR-32": (
+        "{device} looked up more than 30 different names in ten minutes.",
+        "Busy web browsing does this too, but it can also be a way of hiding data inside name "
+        "lookups.",
+        "If nobody was browsing on this device, check what is running on it.",
     ),
     "IF-01": (
         "{device} is behaving in a way it never has before.",

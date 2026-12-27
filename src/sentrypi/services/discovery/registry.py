@@ -117,6 +117,26 @@ def owner_decided_fragile(device: Device) -> bool:
     return device.fragile_reason in {OWNER_FRAGILE, OWNER_NOT_FRAGILE}
 
 
+# Device profiles two of the report's rules are limited to (SR-22, SR-27).
+BULB_OR_SENSOR = "bulb_or_sensor"
+IOT_DEVICE = "iot"
+_BULB_OR_SENSOR_HINTS = ("bulb", "lamp", "sensor", "espressif", "tuya", "shelly", "sonoff")
+
+
+def device_profile(device: Device) -> frozenset[str]:
+    """What kind of smart-home device this is, from its class, vendor (OUI) and names."""
+    if device.device_class in {DeviceClass.PHONE, DeviceClass.COMPUTER, DeviceClass.NAS, DeviceClass.ROUTER}:
+        return frozenset()
+    text = " ".join(
+        v for v in (device.vendor, device.hostname, device.model, device.name) if v
+    ).lower()
+    if device.device_class is DeviceClass.IOT or any(h in text for h in _BULB_OR_SENSOR_HINTS):
+        return frozenset({IOT_DEVICE, BULB_OR_SENSOR})
+    if device.device_class in FRAGILE_CLASS_HINTS or any(h in text for h in FRAGILE_VENDOR_HINTS):
+        return frozenset({IOT_DEVICE})
+    return frozenset()
+
+
 class GracePolicy:
     """FR-06: 24 h listen-only, 48 h review window, 72 h then default-fragile."""
 

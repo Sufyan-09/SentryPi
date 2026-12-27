@@ -6,13 +6,13 @@ what the table does not say, the open decisions, and the plan. Older status repo
 roadmaps and session hand-offs are in [`history/`](history/README.md) and are **not**
 current.
 
-Last checked: **2026-12-16**, branch `muneeb_main`, version `0.2.0` (untagged).
+Last checked: **2026-12-27**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 ## Verified now
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **800 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
+* **873 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
   more run the real engines and are deselected by default: 27 `suricata`
   [`pytest -m suricata`], 26 `zeek` [`pytest -m zeek`] and 27 `snort` [`pytest -m snort`,
   after `deploy/snort/build-snort3.sh`].
@@ -37,6 +37,15 @@ How each line was checked is given in brackets. Re-run these after any change.
   a Scapy packet source and Pi health readings. There is no mDNS or SSDP listener: devices
   are learned only from captured traffic. The `capture` extra installs `zeroconf`, but no code
   uses it yet.
+* **The report's detection limits are untested on real traffic.** All 21 report rules exist
+  with its thresholds, and some are low for a busy laptop: more than 20 addresses in 5
+  minutes (SR-09) or 30 names in 10 minutes (SR-32) can be ordinary browsing. Each hit also
+  keeps that period out of the device's learned baseline (FR-14), so such devices may
+  take long to train. Tune after the first days on a Pi.
+* **Live capture handles at most 500 packets per tick, about 500 a second.** Busier traffic
+  fills the capture queue and is dropped, so volume rules under-count it.
+* **Report rule 16 counts refused connections only.** Attempts that get no answer at all are
+  not counted as failed.
 * **Libraries with no runtime caller:** OTA updates only. Threat-intel lookups (alert
   enrichment, off until a provider key is set), backup and restore (dashboard, API and a
   daily backup), and operator-approved Nmap scans (device drawer) are wired in. The nightly
@@ -75,7 +84,7 @@ These need the project supervisor. They block the work listed next to them.
    alerts, acknowledging, the device drawer, a two-step block, the audit log and the SOC
    tab. Suricata and Zeek also run for real in CI (since 2026-12-20).
 5. **SOC features.** Started: the SOC tab (live alerts, timeline, filters, evidence, rule
-   catalogue) and a defined detection rule set of 23 Snort 3 signatures and 21 behaviour
+   catalogue) and a defined detection rule set of 23 Snort 3 signatures and 32 behaviour
    rules, each with a kind and MITRE techniques ([`architecture/SOC.md`](architecture/SOC.md)).
    Since then: response actions (isolate device, block address), Snort sensor health
    (process, installed rules, community ruleset), classification of community/Suricata/Zeek
