@@ -41,7 +41,7 @@ DESCRIPTIONS = {
     ("GET", "/api/v1/snort/status"): "Snort adapter status",
     ("GET", "/api/v1/rules"): "Loaded static detection rules",
     ("GET", "/api/v1/mitre"): "MITRE ATT&CK coverage of the loaded rules",
-    ("GET", "/api/v1/devices"): "Device inventory with grace-period state and recent events",
+    ("GET", "/api/v1/devices"): "Device inventory with grace-period state, recent events and hourly traffic",
     ("GET", "/api/v1/devices/<device_id>"): "One device",
     ("PATCH", "/api/v1/devices/<device_id>"): "Owner edit: `name` (null clears), `labels`, `fragile` (true/false; the owner's choice overrides the classifier and the 72 h default)",
     ("POST", "/api/v1/devices/<device_id>/verify"): "Mark a device trusted or untrusted",

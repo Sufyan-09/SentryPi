@@ -1,0 +1,130 @@
+/* SentryPi landing page. Colours come from tokens.css only.
+ *
+ * Anything the scroll writes every frame (landing.mjs) has no CSS transition here:
+ * the two would fight and the motion would lag.
+ */
+
+html { overflow-x: clip; }
+.landing { overflow-x: clip; font-size: 1.0625rem; --gutter: clamp(20px, 5vw, 88px); }
+.landing h1, .landing h2 { margin: 0; font-weight: 520; line-height: 1; letter-spacing: -0.035em; text-wrap: balance; }
+.landing h2 { font-size: clamp(2.25rem, 4.6vw, 4.5rem); }
+.landing p { margin: 0; }
+.landing a { color: inherit; }
+.skip { position: fixed; top: -60px; left: var(--gutter); z-index: 20; background: var(--bg-elevated); padding: 12px 16px; border-radius: var(--radius-control); }
+.skip:focus { top: 12px; }
+
+.button {
+  display: inline-flex; align-items: center; min-height: 48px; padding: 0 26px; border-radius: var(--radius-pill); white-space: nowrap;
+  background: var(--accent-brass); font-weight: 600; text-decoration: none; transition: background-color var(--motion-fast) var(--ease-out);
+}
+.landing a.button { color: var(--on-accent); }
+.button:hover { background: var(--accent-brass-bright); }
+.button.small { min-height: 40px; padding: 0 20px; font-size: 0.9375rem; }
+.button:focus-visible { border-radius: var(--radius-pill); }
+.quiet { color: var(--text-supporting); text-underline-offset: 5px; text-decoration-color: var(--border-control); padding-block: 12px; }
+.quiet:hover { text-decoration-color: var(--accent-brass); }
+
+/* ── nav ───────────────────────────────────────────────────────── */
+.nav { position: fixed; inset: 0 0 auto; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 16px var(--gutter); }
+.nav::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--bg-void); opacity: var(--nav-solid, 0); border-bottom: 1px solid var(--border-subtle); }
+.nav-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-stretch: var(--stretch-display); text-decoration: none; min-height: 40px; }
+.nav-brand .icon { width: 1.4rem; height: 1.4rem; color: var(--accent-brass); }
+.nav nav { display: flex; gap: 32px; font-size: 0.9375rem; }
+.nav nav a { color: var(--text-supporting); text-decoration: none; padding: 8px 0; transition: color var(--motion-fast) var(--ease-out); }
+.nav nav a:hover { color: var(--text-primary); }
+
+/* ── the stage ─────────────────────────────────────────────────── */
+.stage { position: relative; height: 720svh; }
+.stage-pin { position: sticky; top: 0; height: 100svh; overflow: hidden; }
+.anchor { position: absolute; top: 132svh; }
+#scene, .stage-poster { position: absolute; inset: 0; width: 100%; height: 100%; }
+#scene { opacity: 0; }
+.scene-ready #scene { opacity: 1; }
+.stage-poster { object-fit: cover; }
+.scene-ready .stage-poster { visibility: hidden; }
+.beat { position: absolute; left: var(--gutter); top: 50%; width: min(440px, 36vw); transform: translateY(-50%); }
+.beat h2 { font-size: clamp(2.25rem, 3.7vw, 3.75rem); }
+.beat p { margin-top: 24px; color: var(--text-supporting); line-height: 1.55; text-wrap: pretty; }
+.hero { width: min(620px, 46vw); }
+.hero h1 { font-size: clamp(2.75rem, 5.9vw, 6rem); line-height: 0.96; }
+.hero p { max-width: 44ch; font-size: 1.1875rem; }
+.cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; margin-top: 40px; }
+.js .beat:not(.hero) { opacity: 0; visibility: hidden; }
+.rail { position: absolute; right: calc(var(--gutter) / 2); top: 50%; height: 120px; width: 2px; transform: translateY(-50%); background: var(--border-subtle); }
+.rail span { position: absolute; inset: 0; background: var(--accent-brass); transform-origin: top; transform: scaleY(0); }
+
+/* ── console views ─────────────────────────────────────────────── */
+.views { position: relative; height: 300svh; }
+.views-pin { position: sticky; top: 0; height: 100svh; display: grid; align-content: center; gap: clamp(24px, 4vh, 48px); padding: 84px var(--gutter) 32px; }
+.views-copy { display: flex; justify-content: space-between; align-items: end; gap: 32px; width: 100%; max-width: 1240px; margin: 0 auto; }
+.views-text { position: relative; display: grid; width: min(460px, 42vw); }
+.views-text p { grid-area: 1 / 1; color: var(--text-supporting); }
+.views-text strong { color: var(--text-primary); font-weight: 600; }
+.js .views-text p[data-view="pro"] { opacity: 0; }
+.screen { position: relative; justify-self: center; aspect-ratio: 16 / 10; width: min(100%, 1240px, calc((100svh - 260px) * 1.6)); border-radius: 14px; overflow: hidden; outline: 1px solid var(--border-subtle); }
+.screen img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.screen-pro { position: absolute; inset: 0; }
+.js .screen-pro { clip-path: inset(0 0 0 100%); }
+.screen-edge { position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--accent-brass); opacity: 0; }
+
+/* ── promises ──────────────────────────────────────────────────── */
+.promises { padding: clamp(120px, 24vh, 260px) var(--gutter); display: grid; gap: clamp(56px, 12vh, 120px); }
+.promises p { font-size: clamp(2rem, 5.2vw, 5.25rem); line-height: 1.02; letter-spacing: -0.035em; font-weight: 520; max-width: 17ch; text-wrap: balance; font-stretch: var(--stretch-display); }
+.promises p:nth-child(2) { justify-self: center; }
+.promises p:nth-child(3) { justify-self: end; }
+
+/* ── what's inside ─────────────────────────────────────────────── */
+.inside { padding: clamp(72px, 12vh, 140px) var(--gutter); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 48px clamp(40px, 7vw, 120px); }
+.inside h2 { position: sticky; top: 120px; align-self: start; }
+.inside dl { margin: 0; }
+.inside dl > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px 32px; padding: 26px 0; border-top: 1px solid var(--border-subtle); }
+.inside dt { font-size: 1.25rem; font-weight: 560; letter-spacing: -0.01em; }
+.inside dd { margin: 0; color: var(--text-supporting); max-width: 46ch; }
+
+/* ── close ─────────────────────────────────────────────────────── */
+.close { position: relative; min-height: 100svh; display: grid; place-items: center; overflow: clip; padding: 120px var(--gutter); }
+.close-ring { position: absolute; width: max(118vmin, 880px); aspect-ratio: 1; top: 50%; left: 50%; translate: -50% -50%; }
+.close-ring svg { width: 100%; height: 100%; }
+.dial-face { fill: none; }
+.dial-tick { stroke: var(--border-control); stroke-width: 0.8; opacity: 0.55; }
+.dial-tick.hour { stroke: var(--accent-brass); opacity: 1; stroke-width: 1.4; }
+.close-copy { position: relative; display: grid; justify-items: center; gap: 40px; text-align: center; max-width: 720px; }
+
+.foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px 32px; padding: 28px var(--gutter); border-top: 1px solid var(--border-subtle); color: var(--text-supporting); font-size: 0.875rem; }
+
+/* ── reveals: only once a script can show them ─────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  .js .glide { opacity: 0; transform: translateY(36px); transition: opacity 900ms var(--ease-out), transform 1100ms var(--ease-out); }
+  .js .glide.in { opacity: 1; transform: none; }
+  .js .hero h1, .js .hero p, .js .hero .cta { animation: hero-in 1100ms var(--ease-out) both; }
+  .js .hero p { animation-delay: 120ms; }
+  .js .hero .cta { animation-delay: 220ms; }
+  @keyframes hero-in { from { opacity: 0; transform: translateY(28px); } to { opacity: 1; transform: none; } }
+}
+
+/* ── phones and narrow windows ─────────────────────────────────── */
+@media (max-width: 860px) {
+  .nav nav { display: none; }
+  .stage { height: 640svh; }
+  .beat, .hero { width: auto; right: var(--gutter); top: auto; bottom: max(36px, 6svh); transform: none; }
+  .beat p { margin-top: 16px; }
+  .hero p { font-size: 1.0625rem; }
+  .hero h1 { font-size: clamp(2.5rem, 11.4vw, 4rem); }
+  .cta { margin-top: 24px; }
+  .rail { display: none; }
+  .views-copy { display: grid; gap: 20px; }
+  .views-text { width: auto; min-height: 5.5em; }
+  .inside, .inside dl > div { grid-template-columns: minmax(0, 1fr); }
+  .inside h2 { position: static; }
+}
+@media (max-width: 700px) {
+  .screen { aspect-ratio: 390 / 560; width: min(100%, calc((100svh - 330px) * 0.696)); }
+}
+
+/* No script: every beat reads as an ordinary page. */
+html:not(.js) .stage, html:not(.js) .views { height: auto; }
+html:not(.js) .stage-pin, html:not(.js) .views-pin { position: static; height: auto; }
+html:not(.js) .beat { position: static; transform: none; padding: 48px var(--gutter); }
+html:not(.js) .stage-poster { position: static; height: auto; }
+html:not(.js) .screen-pro { position: static; display: block; }
+html:not(.js) .screen { aspect-ratio: auto; }

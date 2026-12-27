@@ -12,21 +12,24 @@ No new dependency is used; the WSGI test client is Flask's own.
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 
 PASSWORD = "Seed-Password-12345"
-STATIC = Path(__file__).resolve().parents[2] / "src" / "sentrypi" / "web" / "static"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+STATIC = REPO_ROOT / "src" / "sentrypi" / "web" / "static"
 CSS_DIR = STATIC / "css"
 
 # The token block the design system is required to define (UI-P01 §5).
 REQUIRED_TOKENS = {
-    "--bg-void", "--bg-navy", "--bg-panel", "--bg-elevated",
+    "--bg-void", "--bg-rail", "--bg-panel", "--bg-elevated",
     "--text-primary", "--text-supporting", "--text-tertiary",
-    "--accent-cyan", "--accent-violet", "--on-accent",
-    "--status-ok", "--status-warn", "--status-crit", "--status-info",
+    "--accent-brass", "--accent-reason", "--on-accent",
+    "--status-ok", "--status-warn", "--status-crit", "--status-crit-text", "--status-info",
     "--border-subtle", "--border-control",
     "--space-1", "--space-2", "--space-3", "--space-4",
     "--space-6", "--space-8", "--space-12", "--space-16",
@@ -37,6 +40,9 @@ REQUIRED_TOKENS = {
     "--z-sticky", "--z-drawer", "--z-modal", "--z-toast",
     "--font-body", "--font-display", "--font-mono",
 }
+
+# Every stylesheet that must draw its colours from tokens.css.
+STYLESHEETS = ("base.css", "components.css", "landing.css")
 
 HEX = re.compile(r"#[0-9A-Fa-f]{3,8}\b")
 LOCAL_REF = re.compile(r"""(?:href|src)=["'](/[^"']+)["']""")
@@ -63,10 +69,12 @@ def index_html() -> str:
 # --------------------------------------------------------------------------- #
 # 1. every referenced asset is served with a sensible content type
 # --------------------------------------------------------------------------- #
-def test_every_referenced_asset_is_served(client, index_html):
+@pytest.mark.parametrize("name", ["index.html", "landing.html"])
+def test_every_referenced_asset_is_served(client, name):
+    index_html = (STATIC / name).read_text(encoding="utf-8")
     # Strip URL fragments: /icons.svg#shield-check is a request for /icons.svg.
     refs = sorted({m.split('#', 1)[0] for m in LOCAL_REF.findall(index_html)})
-    assert refs, "index.html references no local assets"
+    assert refs, f"{name} references no local assets"
     for ref in refs:
         response = client.get(ref)
         response.close()  # send_file streams the file; close it so no handle leaks
@@ -89,7 +97,7 @@ def test_three_stylesheets_in_order_and_old_file_gone(client, index_html):
 # --------------------------------------------------------------------------- #
 # 2. nothing leaves the origin
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("name", ["index.html"])
+@pytest.mark.parametrize("name", ["index.html", "landing.html"])
 def test_html_has_no_external_origins(name):
     text = (STATIC / name).read_text(encoding="utf-8")
     offenders = {u for u in ABSOLUTE_URL.findall(text) if u.rstrip("/") not in URL_ALLOWED}
@@ -114,8 +122,9 @@ def test_no_font_or_asset_request_leaves_the_origin(client):
 # --------------------------------------------------------------------------- #
 # 3. the CSP must not have been weakened
 # --------------------------------------------------------------------------- #
-def test_content_security_policy_not_weakened(client):
-    response = client.get("/")
+@pytest.mark.parametrize("path", ["/", "/welcome", "/console"])
+def test_content_security_policy_not_weakened(client, path):
+    response = client.get(path)
     assert response.status_code == 200
     csp = response.headers.get("Content-Security-Policy", "")
     assert "unsafe-eval" not in csp
@@ -145,7 +154,7 @@ def test_density_switches_on_the_body_mode_attribute():
 # --------------------------------------------------------------------------- #
 # 5. no colour literal escapes the token file
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("name", ["base.css", "components.css"])
+@pytest.mark.parametrize("name", STYLESHEETS)
 def test_no_hex_literals_outside_tokens(name):
     text = (CSS_DIR / name).read_text(encoding="utf-8")
     offenders = HEX.findall(text)
@@ -153,7 +162,7 @@ def test_no_hex_literals_outside_tokens(name):
 
 
 def test_rgba_literals_stay_in_tokens_too():
-    for name in ("base.css", "components.css"):
+    for name in STYLESHEETS:
         text = (CSS_DIR / name).read_text(encoding="utf-8")
         assert "rgba(" not in text, f"{name} hard-codes an rgba colour"
 
@@ -168,7 +177,9 @@ def test_package_data_covers_new_asset_types(repo_root):
         "package-data no longer globs web/static/**/* — new .css/.svg/.woff2 files "
         "would be missing from an installed package"
     )
-    for relative in ("css/tokens.css", "css/base.css", "css/components.css", "icons.svg"):
+    for relative in ("css/tokens.css", "css/base.css", "css/components.css", "css/landing.css", "icons.svg",
+                     "landing.html", "dial.js", "landing/scene.mjs", "vendor/three.module.min.mjs",
+                     "vendor/lenis.mjs", "fonts/Archivo-var.woff2"):
         assert (STATIC / relative).is_file(), f"missing asset: {relative}"
 
 
@@ -181,7 +192,7 @@ def test_hidden_attribute_always_wins():
 
 
 def test_no_forbidden_effects_in_css():
-    for name in ("base.css", "components.css"):
+    for name in STYLESHEETS:
         text = (CSS_DIR / name).read_text(encoding="utf-8")
         assert "backdrop-filter" not in text
         assert "filter: blur" not in text
@@ -239,6 +250,56 @@ def test_no_emoji_glyphs_remain_in_client_or_markup(index_html):
     for glyph in ("ℹ", "▲", "⚠", "⛔", "&#128737;"):
         assert glyph not in client_js, f"emoji glyph {glyph!r} still in app.js"
         assert glyph not in index_html, f"emoji glyph {glyph!r} still in index.html"
+
+
+# --------------------------------------------------------------------------- #
+# 9. landing page, console and what the browser is sent where
+# --------------------------------------------------------------------------- #
+def test_signed_out_visitors_get_the_landing_page(client):
+    page = client.get("/")
+    assert page.status_code == 200 and b'class="landing"' in page.data
+    assert "Cookie" in page.headers["Vary"], "a cache must not serve one visitor's answer to another"
+    assert b'id="login-form"' in client.get("/console").data
+
+
+def test_signed_in_browsers_skip_the_landing_page(client):
+    client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+    response = client.get("/")
+    assert response.status_code == 302 and response.headers["Location"].endswith("/console")
+    assert b'class="landing"' in client.get("/welcome").data, "/welcome shows it even when signed in"
+
+
+def test_page_modules_and_fonts_have_usable_types(client):
+    """A module served with a non-JavaScript type is refused by the browser (nosniff)."""
+    for path in ("/landing/landing.mjs", "/landing/scene.mjs", "/vendor/lenis.mjs", "/vendor/three.module.min.mjs"):
+        response = client.get(path)
+        response.close()
+        assert "javascript" in response.headers["Content-Type"], path
+    response = client.get("/fonts/Archivo-var.woff2")
+    response.close()
+    assert response.status_code == 200
+
+
+def test_vendored_code_and_fonts_ship_their_licences():
+    for relative in ("vendor/three-LICENSE.txt", "vendor/lenis-LICENSE.txt",
+                     "fonts/Archivo-OFL.txt", "fonts/IBMPlexMono-OFL.txt"):
+        assert (STATIC / relative).stat().st_size > 500, relative
+
+
+def test_palette_meets_its_contrast_targets():
+    """Also fails when the committed report no longer matches the tokens."""
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "contrast_report.py"), "--check"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_brass_is_never_an_alert_colour():
+    """The palette's one rule: brass marks what the owner can act on, never a severity."""
+    text = (CSS_DIR / "tokens.css").read_text(encoding="utf-8")
+    for token in re.findall(r"(--(?:sev|status)-[a-z-]+):\s*([^;]+);", text):
+        assert "brass" not in token[1] and "#C2A15A" not in token[1].upper(), token
 
 
 # --------------------------------------------------------------------------- #

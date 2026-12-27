@@ -4,6 +4,7 @@
 Starts a mock appliance replaying ``bulb_exfil`` on a free port, then drives the actual
 UI as a user would:
 
+0. the landing page draws its scene, follows the scroll and leads to the console;
 1. the login screen renders, and the seeded password is accepted;
 2. the forced first-login password change appears (T-AU-01) and works;
 3. the main view loads and live alerts arrive in the feed;
@@ -134,8 +135,18 @@ def main() -> int:
             page.on("requestfailed", on_failed)
             page.on("response", on_response)
 
-            print("==> login screen; a wrong password is refused")
+            print("==> landing page: the scene renders and the scroll moves it; it leads to the console")
             page.goto(base + "/")
+            expect(page.locator("h1")).to_be_visible()
+            expect(page.locator("html.scene-ready")).to_have_count(1, timeout=30_000)
+            page.evaluate("window.scrollTo(0, document.querySelector('.stage').offsetHeight * 0.22)")
+            expect(page.locator(".beat[data-beat='1'] h2")).to_be_visible(timeout=15_000)
+            expect(page.locator(".beat.hero")).to_be_hidden()
+            page.evaluate("window.scrollTo(0, 0)")
+            page.locator(".nav a.button").click()
+            page.wait_for_url(base + "/console")
+
+            print("==> login screen; a wrong password is refused")
             expect(page.locator("#login-view")).to_be_visible()
             expect(page.locator("#app")).to_be_hidden()
             expected_401.add(f"{base}/api/v1/auth/login")
@@ -154,17 +165,28 @@ def main() -> int:
 
             print("==> dashboard and live alerts")
             expect(page.locator("#app")).to_be_visible(timeout=10_000)
-            expect(page.locator("#alert-feed > *").first).to_be_visible(timeout=60_000)
+            expect(page.locator("#alert-feed > li[data-alert-id]").first).to_be_visible(timeout=60_000)
+            expect(page.locator("#dial .dial-mark").first).to_be_attached(timeout=15_000)
+
+            def show_all_alerts() -> None:
+                """The feed lists a few alerts and folds the rest behind a button."""
+                more = page.locator("#feed-more")
+                if more.is_visible() and "more" in more.inner_text():
+                    more.click()
+
 
             print("==> Home (Layman) mode hides rule IDs (T-UI-02)")
             page.click(".mode-toggle button[data-mode=layman]")
             page.wait_for_timeout(1500)
+            show_all_alerts()
             layman_text = page.locator("#alert-feed").inner_text()
             if RULE_ID.search(layman_text):
                 problems.append(f"rule ID visible in Layman mode: {RULE_ID.search(layman_text)[0]}")
 
             print("==> Professional mode shows rule IDs")
             page.click(".mode-toggle button[data-mode=pro]")
+            page.wait_for_timeout(1500)
+            show_all_alerts()
             page.wait_for_function(
                 "() => /\\bSR-\\d{2}\\b/.test(document.querySelector('#alert-feed').innerText)",
                 timeout=15_000,
@@ -200,6 +222,8 @@ def main() -> int:
             expect(page.locator(f'#alert-feed > li[data-alert-id="{alert_id}"]')).to_have_count(
                 0, timeout=10_000)
             page.select_option("#alert-filter", "all")
+            page.wait_for_timeout(1000)
+            show_all_alerts()
             expect(page.locator("#alert-feed", has_text="resolved")).to_be_visible(timeout=10_000)
             page.select_option("#alert-filter", "open")
 
@@ -277,14 +301,18 @@ def main() -> int:
             page.locator("#soc-rows tr[data-alert-id]").first.click()
             expect(page.locator("#soc-detail h3", has_text=re.compile(r"^Evidence$"))).to_be_visible(timeout=5_000)
             expect(page.locator("#soc-detail h3", has_text="Network evidence (Zeek)")).to_be_visible(timeout=5_000)
+            page.click("[data-soc-view=rules]")
             page.select_option("#soc-rule-engine", "signature")
             expect(page.locator("#soc-rule-rows tr").first).to_contain_text("1:1000", timeout=5_000)
             # The simulated Suricata feed fills the SOC on mock hardware.
+            page.click("[data-soc-view=trends]")
             expect(page.locator("#soc-sensors")).to_contain_text("simulated", timeout=10_000)
+            page.click("[data-soc-view=attack]")
             expect(page.locator("#soc-attack-matrix .soc-tech").first).to_be_visible(timeout=10_000)
             page.locator("#soc-attack-matrix .soc-tech", has_text="Brute Force").first.click()
             expect(page.locator("#soc-attack-detail")).to_contain_text("Mitigations", timeout=5_000)
             # Zeek's replayed traffic fills the network activity view, and it searches.
+            page.click("[data-soc-view=network]")
             expect(page.locator("#soc-network-rows tr").first).to_be_visible(timeout=10_000)
             page.select_option("#soc-network-filters select[name=kind]", "dns")
             expect(page.locator("#soc-network-rows tr").first).to_contain_text("DNS", timeout=5_000)
