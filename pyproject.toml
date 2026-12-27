@@ -56,9 +56,11 @@ markers = [
   "lab: needs a Linux network-namespace lab",
   "pi: needs real Raspberry Pi hardware",
   "snort: needs Snort 3 installed (deploy/snort/build-snort3.sh); run with -m snort",
+  "suricata: needs Suricata 7 installed (apt install suricata); run with -m suricata",
+  "zeek: needs Zeek 6 or newer installed (deploy/zeek/README.md); run with -m zeek",
   "slow: long-running soak or benchmark",
 ]
-addopts = "-m 'not lab and not pi and not snort'"
+addopts = "-m 'not lab and not pi and not snort and not suricata and not zeek'"
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]

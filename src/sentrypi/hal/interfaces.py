@@ -167,6 +167,10 @@ class SystemHealth(Protocol):
 
     def luks_status(self) -> dict[str, Any] | None: ...
 
+    def process_running(self, name: str) -> bool | None:
+        """Whether a process with this command name runs; None where that cannot be seen."""
+        ...
+
 
 @runtime_checkable
 class Watchdog(Protocol):

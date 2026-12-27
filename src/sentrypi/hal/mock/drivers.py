@@ -50,6 +50,9 @@ class Faults:
         name, _, value = spec.partition("=")
         self._flags[name.strip()] = value.strip()
 
+    def present(self, name: str) -> bool:
+        return name in self._flags
+
     def enabled(self, name: str, default: bool = False) -> bool:
         raw = self._flags.get(name)
         if raw is None:
@@ -272,6 +275,13 @@ class MockHealth:
         if self.faults.enabled("luks_absent"):
             return {"encrypted": False, "device": None}
         return {"encrypted": True, "device": "/dev/mock/nvme0n1p3", "cipher": "aes-xts-plain64"}
+
+    def process_running(self, name: str) -> bool | None:
+        """Scripted with the ``process:<name>`` fault (on = running); unknown otherwise."""
+        key = f"process:{name}"
+        if not self.faults.present(key):
+            return None
+        return self.faults.enabled(key)
 
 
 class MockWatchdog:

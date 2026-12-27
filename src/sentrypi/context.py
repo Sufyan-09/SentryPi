@@ -58,11 +58,13 @@ from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
+from sentrypi.services.soc.catalog import DetectionCatalog
 from sentrypi.services.suricata.adapter import SuricataAdapter
 from sentrypi.services.threatintel import ThreatIntelEnricher, ThreatIntelManager
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
 from sentrypi.services.zeek.adapter import ZeekAdapter
 from sentrypi.settings import Settings
+from sentrypi.sim.ids_replay import SimulatedIdsFeed
 from sentrypi.storage.cache import build_cache
 from sentrypi.storage.db import Database
 from sentrypi.storage.repos import (
@@ -71,6 +73,7 @@ from sentrypi.storage.repos import (
     CveRepo,
     DeviceRepo,
     MetricRepo,
+    NetworkEventRepo,
     OtaRepo,
     PendingActionRepo,
     RemediationRepo,
@@ -154,6 +157,7 @@ class Application:
             retention_days=settings.retention_days,
             warn_pct=settings.disk_warn_pct,
             prune_pct=settings.disk_prune_pct,
+            network_retention_days=settings.zeek_retention_days,
         )
 
         # --- hardware --------------------------------------------------
@@ -184,6 +188,9 @@ class Application:
         self.mitre.verify_coverage(
             [s.id for s in self.rules.specs],
             {s.id: list(s.mitre) for s in self.rules.specs},
+        )
+        self.soc_catalog = DetectionCatalog.load(
+            self.rules, settings.config_dir / "suricata" / "rules" / "sentrypi.rules"
         )
         self.aggregator = MetricAggregator(bus=self.bus, mac_to_device=self._device_id_for_mac)
         self.anomaly = AnomalyService(
@@ -225,6 +232,7 @@ class Application:
             translator=self.llm,
             notifier=self.notifier,
             mutes=self.alert_mutes,
+            catalog=self.soc_catalog,
         )
 
         # --- optional Snort IDS -----------------------------------------
@@ -235,13 +243,38 @@ class Application:
         )
 
         # --- optional Suricata IDS (reads eve.json) -----------------------
+        # On mock hardware the simulated feed writes recorded real Suricata alerts into
+        # a local eve.json and the same adapter follows it (sentrypi.sim.ids_replay).
+        self.sim_ids: SimulatedIdsFeed | None = None
+        suricata_settings: Any = settings
+        zeek_settings: Any = settings
+        if settings.sim_ids:
+            if settings.hal != "mock":
+                raise ValueError("SENTRYPI_SIM_IDS is only allowed with HAL=mock")
+            sim_log = settings.data_dir / "sim" / "suricata" / "eve.json"
+            sim_zeek = settings.data_dir / "sim" / "zeek"
+            self.sim_ids = SimulatedIdsFeed(
+                settings.config_dir / "suricata" / "sim" / "recorded_eve.jsonl",
+                sim_log,
+                self.devices,
+                zeek_recorded=settings.config_dir / "zeek" / "sim" / "recorded_zeek.jsonl",
+                zeek_dir=sim_zeek,
+            )
+            suricata_settings = settings.model_copy(
+                update={"suricata_enabled": True, "suricata_eve_log": str(sim_log)}
+            )
+            zeek_settings = settings.model_copy(
+                update={"zeek_enabled": True, "zeek_log_dir": str(sim_zeek)}
+            )
         self.suricata = SuricataAdapter(
-            settings, pipeline=self.pipeline, checkpoints=self.settings_repo
+            suricata_settings, pipeline=self.pipeline, checkpoints=self.settings_repo
         )
 
         # --- optional Zeek protocol visibility ---------------------------
+        self.network_events = NetworkEventRepo(self.db)
         self.zeek = ZeekAdapter(
-            settings, pipeline=self.pipeline, devices=self.devices, checkpoints=self.settings_repo
+            zeek_settings, pipeline=self.pipeline, devices=self.devices,
+            checkpoints=self.settings_repo, network=self.network_events,
         )
 
         # --- optional threat intelligence --------------------------------
@@ -511,7 +544,9 @@ class Application:
         snort_submitted = self.snort.poll(now=now)
         report.detections += snort_submitted
 
-        # 3b'. Suricata IDS (optional) — eve.json alert records, detection-only.
+        # 3b'. Suricata IDS, the signature engine — eve.json alert records, detection-only.
+        if self.sim_ids is not None:
+            self.sim_ids.tick(now)
         report.detections += self.suricata.poll(now=now)
 
         # 3c. Zeek IDS (optional) — protocol-level detection, flows through the same
@@ -818,6 +853,7 @@ class Application:
     # ------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
         return {
+            "now": self.clock.now(),  # the appliance clock; ahead of wall time in simulation
             "env": self.settings.env,
             "hal": self.hal.mode,
             "topology": self.settings.topology,

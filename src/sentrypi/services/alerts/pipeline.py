@@ -50,6 +50,7 @@ class AlertPipeline:
         translator: Any = None,
         notifier: Any = None,
         mutes: Any = None,
+        catalog: Any = None,
     ) -> None:
         self.alerts = alerts
         self.devices = devices
@@ -59,6 +60,9 @@ class AlertPipeline:
         self.translator = translator
         self.notifier = notifier
         self.mutes = mutes
+        # SOC detection catalogue: what kind of attack each rule detects, and the MITRE
+        # techniques of Snort signatures (Snort's alert output carries neither).
+        self.catalog = catalog
         self.stats: dict[str, int] = {
             "received": 0, "stored": 0, "deduplicated": 0, "notified": 0, "suppressed": 0,
         }
@@ -78,12 +82,22 @@ class AlertPipeline:
         if alert.device_id and not alert.device_name:
             device = self.devices.get(alert.device_id)
             alert.device_name = device.display_name if device else None
+        # A SentryPi signature's own techniques (the catalogue's @soc line) come first.
+        if self.catalog is not None and not alert.mitre:
+            alert.mitre = self.catalog.mitre_for(alert.source, alert.rule_id)
         if self.mitre is not None and alert.rule_id and not alert.mitre:
             alert.mitre = [t.id for t in self.mitre.resolve(list(alert.mitre))] or []
             if not alert.mitre:
                 # Rules carry their own technique list in YAML; Suricata events and
                 # system alerts are resolved by category.
                 alert.mitre = self._resolve_mitre(alert)
+
+        if self.catalog is not None:
+            category, techniques = self.catalog.classify(alert)
+            if not alert.mitre:
+                alert.mitre = techniques
+            if category:
+                alert.evidence.setdefault("soc_category", category)
 
         # 2b. owner mutes (blueprint 8.3): a muted alert is still stored as evidence,
         # but arrives closed and nobody's phone buzzes for it.
@@ -149,15 +163,18 @@ class AlertPipeline:
         sev = int(event.get("alert", {}).get("severity", 3))
         severity = {1: Severity.CRITICAL, 2: Severity.HIGH, 3: Severity.MEDIUM}.get(sev, Severity.LOW)
         src_ip = event.get("src_ip")
+        # The home device is the source of outbound alerts and the destination of
+        # inbound ones (a scan or exploit aimed at it); the source wins when both are.
         device = None
-        if src_ip:
-            for candidate in self.devices.list(limit=1000):
-                if candidate.ip == src_ip:
-                    device = candidate
-                    break
+        addresses = [a for a in (src_ip, event.get("dest_ip")) if a]
+        if addresses:
+            by_ip = {c.ip: c for c in self.devices.list(limit=1000) if c.ip}
+            device = next((by_ip[a] for a in addresses if a in by_ip), None)
         # flow_id alone is shared by every signature that fires on one flow; using
         # it as the primary key let a second alert overwrite the first.
         signature_id = event.get("alert", {}).get("signature_id")
+        gid = event.get("alert", {}).get("gid", 1)
+        rule_id = f"{gid}:{signature_id}" if signature_id is not None else None
         ts = _eve_timestamp(event.get("timestamp"), now)
         # The ID names one alert *event*. Signature + flow alone is not enough: the same
         # signature can fire again on a long flow after the cooldown, and alerts are
@@ -177,20 +194,38 @@ class AlertPipeline:
             source="suricata",
             device_id=device.device_id if device else None,
             device_name=device.display_name if device else None,
-            rule_id=None,
+            rule_id=rule_id,
             mitre=[],
             evidence={
+                "sensor": "suricata",
                 "category": category,
-                "signature_id": event.get("alert", {}).get("signature_id"),
+                "classification": category,
+                "signature_id": signature_id,
+                "gid": gid,
+                "rev": event.get("alert", {}).get("rev"),
+                "priority": sev,
+                "action": event.get("alert", {}).get("action"),
                 "src_ip": src_ip,
+                "src_port": event.get("src_port"),
+                # dst_* as the other sensors write it; dest_* as Suricata does.
+                "dst_ip": event.get("dest_ip"),
+                "dst_port": event.get("dest_port"),
                 "dest_ip": event.get("dest_ip"),
                 "dest_port": event.get("dest_port"),
+                "protocol": event.get("proto"),
                 "proto": event.get("proto"),
+                "app_proto": event.get("app_proto"),
+                "direction": event.get("direction"),
+                "flow_id": event.get("flow_id"),
+                "interface": event.get("in_iface"),
                 "mitre": [],
             },
             dedup_key=f"suricata|{event.get('alert', {}).get('signature_id')}|{src_ip}",
         )
-        if self.mitre is not None:
+        # SentryPi's own signatures carry their techniques in the catalogue (applied in
+        # submit); the category map is for other rulesets such as Emerging Threats.
+        known = self.catalog is not None and self.catalog.signature(rule_id) is not None
+        if self.mitre is not None and not known:
             alert.mitre = self.mitre.for_suricata_category(category)
         return self.submit(Detection(alert=alert, dedup_key=alert.dedup_key or ""), now=now)
 

@@ -883,3 +883,97 @@ class OtaRepo:
         return [dict(r) for r in self.db.query(
             "SELECT * FROM ota_history ORDER BY ts DESC LIMIT ?", (limit,)
         )]
+
+
+# ---------------------------------------------------------------------------
+NETWORK_EVENT_KINDS = ("conn", "dns", "http", "ssl")
+_NETEV_COLUMNS = (
+    "ts", "kind", "uid", "src_ip", "src_port", "dst_ip", "dst_port", "proto", "service",
+    "device_id", "summary", "bytes_out", "bytes_in", "duration", "data",
+)
+
+
+class NetworkEventRepo:
+    """Zeek's record of network activity (conn, dns, http, ssl), for the SOC."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def insert_many(self, events: Sequence[dict[str, Any]]) -> int:
+        if not events:
+            return 0
+        rows = [
+            tuple(_j(e.get("data") or {}) if c == "data" else e.get(c) for c in _NETEV_COLUMNS)
+            for e in events
+        ]
+        self.db.executemany(
+            f"INSERT INTO network_events ({', '.join(_NETEV_COLUMNS)}) "  # noqa: S608  # nosec B608 - fixed column names
+            f"VALUES ({', '.join('?' for _ in _NETEV_COLUMNS)})",
+            rows,
+        )
+        return len(rows)
+
+    def search(
+        self,
+        *,
+        kinds: Sequence[str] | None = None,
+        ip: str | None = None,
+        ips: Sequence[str] | None = None,
+        uid: str | None = None,
+        device_id: str | None = None,
+        text: str | None = None,
+        since: float | None = None,
+        before: float | None = None,
+        limit: int = 200,
+    ) -> builtins.list[dict[str, Any]]:
+        sql = "SELECT * FROM network_events WHERE 1=1"
+        params: list[Any] = []
+        if kinds:
+            sql += f" AND kind IN ({','.join('?' for _ in kinds)})"
+            params.extend(kinds)
+        wanted = [a for a in ([ip] if ip else []) + list(ips or []) if a]
+        if wanted:
+            marks = ",".join("?" for _ in wanted)
+            sql += f" AND (src_ip IN ({marks}) OR dst_ip IN ({marks}))"
+            params.extend(wanted * 2)
+        if uid:
+            sql += " AND uid = ?"
+            params.append(uid)
+        if device_id:
+            sql += " AND device_id = ?"
+            params.append(device_id)
+        if text:
+            pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            sql += " AND (summary LIKE ? ESCAPE '\\' OR service LIKE ? ESCAPE '\\')"
+            params.extend([pattern, pattern])
+        if since is not None:
+            sql += " AND ts >= ?"
+            params.append(since)
+        if before is not None:
+            sql += " AND ts < ?"
+            params.append(before)
+        sql += " ORDER BY ts DESC LIMIT ?"
+        params.append(limit)
+        return [self._row(r) for r in self.db.query(sql, params)]
+
+    def counts_since(self, since: float) -> dict[str, int]:
+        return {
+            str(r["kind"]): int(r["n"])
+            for r in self.db.query(
+                "SELECT kind, COUNT(*) AS n FROM network_events WHERE ts >= ? GROUP BY kind", (since,)
+            )
+        }
+
+    def latest_ts(self) -> float | None:
+        row = self.db.query_one("SELECT MAX(ts) AS ts FROM network_events")
+        return float(row["ts"]) if row and row["ts"] is not None else None
+
+    def purge_before(self, cutoff_ts: float) -> int:
+        return int(self.db.execute("DELETE FROM network_events WHERE ts < ?", (cutoff_ts,)).rowcount or 0)
+
+    @staticmethod
+    def _row(row: Any) -> dict[str, Any]:
+        out = {c: row[c] for c in _NETEV_COLUMNS if c != "data"}
+        out["id"] = row["id"]
+        out["data"] = _loads(row["data"], {})
+        return out

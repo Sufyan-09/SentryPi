@@ -1,6 +1,7 @@
 # MITRE ATT&CK mapping for SentryPi alerts (M09 / FR-25 / T-MT-01)
 #
-# Scope note (OQ-10): the FYP report cites T0814/T0830/T0839/T0843/T0871/T0885 as
+# Scope note (OQ-10): the FYP report cites T0814/T0830/T0839/T0843/T0871/T0885 (MITRE has since
+# revoked T0839 in favour of T1693.002, which the rules now use) as
 # "ATT&CK for ICS/IoT". Those IDs belong to the ICS matrix; there is no separate
 # "ATT&CK for IoT" or "Hardware" matrix at attack.mitre.org. We keep the report's
 # IDs because they are valid ICS techniques, and resolve tactic names from the ICS
@@ -9,10 +10,13 @@
 # Sentinel: rules with no honest mapping use the empty list, and the UI shows
 # "No published technique" rather than inventing one (T-MT-01 expects exactly that).
 
+# Names and tactics now come from the offline ATT&CK library (config/mitre/attack.json.gz,
+# every current Enterprise and ICS technique; scripts/update_mitre_attack.py). The list
+# below is only the fallback used when that file is missing.
 techniques:
   T0814: { name: "Denial of Service", tactic: "Impact" }
   T0830: { name: "Adversary-in-the-Middle", tactic: "Collection" }
-  T0839: { name: "Module Firmware", tactic: "Persistence" }
+  T1693.002: { name: "Modify Firmware: Module Firmware", tactic: "Persistence" }  # was T0839, revoked in ATT&CK 20
   T0840: { name: "Network Connection Enumeration", tactic: "Discovery" }
   T0843: { name: "Program Download", tactic: "Lateral Movement" }
   T0846: { name: "Remote System Discovery", tactic: "Discovery" }
@@ -21,6 +25,23 @@ techniques:
   T0885: { name: "Commonly Used Port", tactic: "Command and Control" }
   T1041: { name: "Exfiltration Over C2 Channel", tactic: "Exfiltration" }
   T0871: { name: "Execution through API", tactic: "Execution" }
+
+  # Enterprise ATT&CK techniques used by the Snort 3 rule set
+  # (config/snort/rules/sentrypi.rules). Network signatures describe attacks on
+  # ordinary IP devices, which the Enterprise matrix covers and the ICS matrix does not.
+  T1021: { name: "Remote Services", tactic: "Lateral Movement" }
+  T1021.002: { name: "Remote Services: SMB/Windows Admin Shares", tactic: "Lateral Movement" }
+  T1046: { name: "Network Service Discovery", tactic: "Discovery" }
+  T1059.004: { name: "Command and Scripting Interpreter: Unix Shell", tactic: "Execution" }
+  T1078.001: { name: "Valid Accounts: Default Accounts", tactic: "Initial Access" }
+  T1083: { name: "File and Directory Discovery", tactic: "Discovery" }
+  T1090.003: { name: "Proxy: Multi-hop Proxy", tactic: "Command and Control" }
+  T1095: { name: "Non-Application Layer Protocol", tactic: "Command and Control" }
+  T1105: { name: "Ingress Tool Transfer", tactic: "Command and Control" }
+  T1110: { name: "Brute Force", tactic: "Credential Access" }
+  T1190: { name: "Exploit Public-Facing Application", tactic: "Initial Access" }
+  T1496: { name: "Resource Hijacking", tactic: "Impact" }
+  T1571: { name: "Non-Standard Port", tactic: "Command and Control" }
 
 # Suricata alert categories -> techniques. Applied before the default.
 suricata_category_map:

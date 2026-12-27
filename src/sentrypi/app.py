@@ -62,8 +62,12 @@ def create_app(
     initial_password: str | None = None,
     activate_bridge: bool = False,
     production: bool | None = None,
+    sim_ids: bool | None = None,
 ) -> Flask:
     settings = settings or get_settings()
+    # Simulated IDS feed (mock hardware only): off unless asked for, here or in settings.
+    if sim_ids is not None and sim_ids != bool(settings.sim_ids):
+        settings = settings.model_copy(update={"sim_ids": sim_ids})
     configure_logging(settings.log_level)
 
     # Production mode: refuse the Werkzeug development server. A production
@@ -265,6 +269,15 @@ def _start_live_loop(ctx: Application, interval_s: float = 1.0) -> threading.Thr
     return thread
 
 
+def _sim_ids_default(flag: bool | None, settings: Settings) -> bool:
+    """The command line replays recorded Snort alerts on mock hardware unless told not to."""
+    if flag is not None:
+        return flag
+    if settings.sim_ids is not None:
+        return settings.sim_ids
+    return settings.hal == "mock"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sentrypi", description="SentryPi appliance server")
     parser.add_argument("--host", default=os.environ.get("SENTRYPI_HOST", "127.0.0.1"))
@@ -283,6 +296,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--activate-bridge", action="store_true", help="bring br0 up at startup")
     parser.add_argument("--password", default=os.environ.get("SENTRYPI_INITIAL_PASSWORD"),
                         help="initial admin password (first boot only)")
+    parser.add_argument(
+        "--sim-ids", dest="sim_ids", action="store_true", default=None,
+        help="replay recorded Snort alerts into the SOC view (default: on for HAL=mock)",
+    )
+    parser.add_argument("--no-sim-ids", dest="sim_ids", action="store_false",
+                        help="do not replay recorded Snort alerts")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument(
         "--production",
@@ -303,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         activate_bridge=args.activate_bridge,
         initial_password=args.password,
         production=production,
+        sim_ids=_sim_ids_default(args.sim_ids, settings),
     )
 
     # Production mode: never start the Werkzeug development server. Operators

@@ -14,11 +14,18 @@ from __future__ import annotations
 
 import os
 import shutil
-import struct
 import subprocess
 from pathlib import Path
 
 import pytest
+from tests.integration.attack_pcaps import (
+    PKT_TIME,
+    RULE_CASES,
+    normal_home_traffic,
+    tcp_syn,
+    udp_dns_query,
+    write_pcap,
+)
 
 from sentrypi.core.models import Severity
 from sentrypi.services.snort.adapter import SnortAdapter
@@ -35,58 +42,6 @@ pytestmark = [
     pytest.mark.snort,
     pytest.mark.skipif(SNORT is None, reason="Snort 3 is not installed"),
 ]
-
-PKT_TIME = 1_765_828_801  # 2025-12-15T20:00:01Z
-
-
-# --------------------------------------------------------------------------- pcap writer
-def _checksum(data: bytes) -> int:
-    if len(data) % 2:
-        data += b"\0"
-    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    return ~total & 0xFFFF
-
-
-def _ip(src: str, dst: str, proto: int, payload: bytes) -> bytes:
-    def addr(a: str) -> bytes:
-        return bytes(int(x) for x in a.split("."))
-
-    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, 0, 64, proto, 0, addr(src), addr(dst))
-    header = header[:10] + struct.pack("!H", _checksum(header)) + header[12:]
-    return header + payload
-
-
-def _l4_checksum(src: str, dst: str, proto: int, segment: bytes) -> int:
-    pseudo = bytes(int(x) for x in src.split(".")) + bytes(int(x) for x in dst.split("."))
-    pseudo += struct.pack("!BBH", 0, proto, len(segment))
-    return _checksum(pseudo + segment)
-
-
-def tcp_syn(src: str, sport: int, dst: str, dport: int) -> bytes:
-    seg = struct.pack("!HHIIBBHHH", sport, dport, 1000, 0, 5 << 4, 0x02, 64240, 0, 0)
-    seg = seg[:16] + struct.pack("!H", _l4_checksum(src, dst, 6, seg)) + seg[18:]
-    return _ip(src, dst, 6, seg)
-
-
-def udp_dns_query(src: str, sport: int, dst: str, name: str) -> bytes:
-    qname = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
-    dns = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
-    seg = struct.pack("!HHHH", sport, 53, 8 + len(dns), 0) + dns
-    seg = seg[:6] + struct.pack("!H", _l4_checksum(src, dst, 17, seg)) + seg[8:]
-    return _ip(src, dst, 17, seg)
-
-
-def write_pcap(path: Path, packets: list[bytes]) -> None:
-    eth = bytes.fromhex("020000000001" "020000000002" "0800")
-    with path.open("wb") as fh:
-        fh.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
-        for i, pkt in enumerate(packets):
-            frame = eth + pkt
-            fh.write(struct.pack("<IIII", PKT_TIME + i, 250_000, len(frame), len(frame)))
-            fh.write(frame)
-
 
 # --------------------------------------------------------------------------- test
 @pytest.fixture
@@ -173,3 +128,40 @@ def test_snort_alerts_reach_sentrypi(snort_conf: Path, tmp_path: Path):
     assert onion.severity is Severity.MEDIUM  # rule sets priority:3
     assert onion.ts == PKT_TIME + 1.25
     assert onion.evidence["src_ip"] == "192.168.1.51"
+
+
+def _sids_fired(snort_conf: Path, tmp_path: Path, packets: list[bytes], step: float) -> list[int]:
+    import json
+
+    pcap = tmp_path / "case.pcap"
+    write_pcap(pcap, packets, step=step)
+    logdir = tmp_path / "caselog"
+    logdir.mkdir(exist_ok=True)
+    result = run_snort(
+        snort_conf, "-r", str(pcap), "-l", str(logdir),
+        env={"SENTRYPI_RULE_DIR": str(snort_conf / "rules"), "TZ": "UTC"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    log_file = logdir / "alert_json.txt"
+    if not log_file.exists():
+        return []
+    return [int(json.loads(line)["sid"]) for line in log_file.read_text().splitlines() if line.strip()]
+
+
+def test_every_sentrypi_rule_has_a_case():
+    from sentrypi.services.soc.catalog import parse_snort_rules
+
+    sids = {r.sid for r in parse_snort_rules(ROOT / "config" / "snort" / "rules" / "sentrypi.rules")}
+    assert sids == set(RULE_CASES)
+
+
+@pytest.mark.parametrize("sid", sorted(RULE_CASES))
+def test_rule_fires_on_its_attack(snort_conf: Path, tmp_path: Path, sid: int):
+    packets, step = RULE_CASES[sid]
+    fired = _sids_fired(snort_conf, tmp_path, packets, step)
+    assert set(fired) == {sid}, f"expected only {sid}, got {fired}"
+
+
+def test_normal_home_traffic_fires_nothing(snort_conf: Path, tmp_path: Path):
+    packets = normal_home_traffic()
+    assert _sids_fired(snort_conf, tmp_path, packets, 0.05) == []

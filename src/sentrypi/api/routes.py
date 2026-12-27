@@ -30,6 +30,7 @@ from sentrypi.api.auth import (
     AuthService,
     bearer_token,
 )
+from sentrypi.api.soc import register_soc_routes
 from sentrypi.core.events import EV_ALERT_UPDATED
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES, OWNER_ALERT_STATUSES
 from sentrypi.services.backup import BackupError
@@ -624,6 +625,9 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def mitre():
         declared = {s.id: list(s.mitre) for s in ctx.rules.specs}
         return _ok(_filter_for_mode(ctx.mitre.coverage_report(declared), g.mode))
+
+    # --------------------------------------------------------------- SOC view
+    register_soc_routes(get, ctx)
 
     # --------------------------------------------------------------- devices
     @get("/api/v1/devices")

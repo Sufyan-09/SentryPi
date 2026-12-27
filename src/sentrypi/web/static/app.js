@@ -77,9 +77,20 @@ function bytes(value) {
   return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
 }
 
+/* The appliance's clock, in epoch seconds. In simulation it runs ahead of the browser's
+ * (--speed), so "how long ago" must be measured against the server's now, not the
+ * browser's. noteServerNow() records the difference from any response that carries it. */
+let serverClockOffset = 0;
+function noteServerNow(now) {
+  if (Number.isFinite(Number(now))) serverClockOffset = Number(now) - Date.now() / 1000;
+}
+function serverNow() {
+  return Date.now() / 1000 + serverClockOffset;
+}
+
 function ago(ts) {
   if (!ts) return '—';
-  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts)));
+  const seconds = Math.max(0, Math.floor(serverNow() - Number(ts)));
   if (seconds < 60) return `${seconds}s ago`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
@@ -90,6 +101,41 @@ function toast(message, kind = '') {
   const node = el('div', { class: `toast ${kind}` }, message);
   $('#toasts').append(node);
   setTimeout(() => node.remove(), 6000);
+  return node;
+}
+
+/* A burst of serious alerts (a scan, an exploit run) becomes one toast that counts
+ * up, instead of a column of toasts covering the page. */
+let alertToastNode = null;
+let alertToastCount = 0;
+
+function alertToast(alert) {
+  if (alertToastNode && alertToastNode.isConnected) {
+    alertToastCount += 1;
+    alertToastNode.textContent = `${alertToastCount} new serious alerts. Latest: ${alert.title}`;
+    return;
+  }
+  alertToastCount = 1;
+  alertToastNode = toast(alert.title);
+}
+
+/* Run `fn` at most once per `ms`, always once more after the last call (trailing).
+ * Live events can arrive many per second during a scan; reloading for each one ran
+ * into the API's per-client rate limit (30 requests a minute) and showed 429 errors. */
+function throttle(fn, ms) {
+  let last = 0;
+  let timer = null;
+  return () => {
+    if (timer) return;
+    const wait = Math.max(0, last + ms - Date.now());
+    timer = setTimeout(() => {
+      timer = null;
+      last = Date.now();
+      // Every throttled call reloads from the API; one still pending at sign-out
+      // would only earn a 401.
+      if (state.authenticated) fn();
+    }, wait);
+  };
 }
 
 /* ── API ────────────────────────────────────────────────────────── */
@@ -214,23 +260,37 @@ function connectStream() {
   stream.addEventListener('hello', () => setStreamState('live', 'ok'));
   stream.addEventListener('alert.new', (event) => {
     const alert = JSON.parse(event.data);
+    announce('alert', { type: 'new', alert });
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
     const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
     if (exists || hidden) return;
-    if (alert.severity === 'high' || alert.severity === 'critical') toast(alert.title);
+    if (alert.severity === 'high' || alert.severity === 'critical') alertToast(alert);
     // Ask the server rather than inserting the event's copy: the event can arrive after
     // the owner has already resolved that alert, and its stale "new" status would put a
     // closed alert back in the open list.
-    refreshAlerts().catch(() => {});
+    refreshAlertsSoon();
   });
-  stream.addEventListener('alert.translated', () => refreshAlerts());
-  stream.addEventListener('alert.updated', () => refreshAlerts());
+  stream.addEventListener('alert.translated', () => refreshAlertsSoon());
+  stream.addEventListener('alert.updated', (event) => {
+    announce('alert', { type: 'updated', alert: JSON.parse(event.data) });
+    refreshAlertsSoon();
+  });
   stream.addEventListener('device.updated', () => refreshDevices());
   stream.addEventListener('system.status', (event) => renderVitals(JSON.parse(event.data)));
   stream.addEventListener('error', () => {
     setStreamState('reconnecting', 'warn');
+    announce('stream', { live: false });
   });
-  stream.addEventListener('open', () => setStreamState('live', 'ok'));
+  stream.addEventListener('open', () => {
+    setStreamState('live', 'ok');
+    announce('stream', { live: true });
+  });
+}
+
+/* Other views (soc.js) follow the same stream, tab and mode changes through these
+ * document events instead of opening a second EventSource. */
+function announce(name, detail) {
+  document.dispatchEvent(new CustomEvent(`sentrypi:${name}`, { detail }));
 }
 
 async function refreshToken() {
@@ -820,12 +880,12 @@ function closeDrawer() {
 
 /* ── remediation (two-phase) ────────────────────────────────────── */
 
-async function requestRemediation(action, target, deviceId, label) {
+async function requestRemediation(action, target, deviceId, label, alertId) {
   let request;
   try {
     request = await api('/api/v1/remediation/request', {
       method: 'POST',
-      body: JSON.stringify({ action, target, device_id: deviceId }),
+      body: JSON.stringify({ action, target, device_id: deviceId, alert_id: alertId || null }),
     });
   } catch (error) {
     toast(error.message, 'error');
@@ -1083,6 +1143,8 @@ async function refreshAlerts() {
   renderFeed(state.alerts);
 }
 
+const refreshAlertsSoon = throttle(() => refreshAlerts().catch(() => {}), 3000);
+
 async function refreshDevices() {
   state.devices = await api('/api/v1/devices');
   renderDevices();
@@ -1103,6 +1165,7 @@ async function refreshAll() {
     state.devices = devices;
     state.counts = counts;
     state.status = status;
+    noteServerNow(status.now);
 
     $('#env-pill').textContent = status.env;
     $('#hal-pill').textContent = status.hal;
@@ -1229,13 +1292,29 @@ function applyMode(mode) {
   document.body.dataset.mode = mode;
   renderFeed(state.alerts);
   renderDevices();
+  announce('mode', { mode });
 }
 
 function setMode(mode) {
   applyMode(mode);
   api('/api/v1/settings/mode', { method: 'POST', body: JSON.stringify({ mode }) })
-    .then(() => refreshMap())
+    .then(() => {
+      refreshMap();
+      // The stream is filtered by the mode the session had when it connected, so
+      // reconnect; otherwise live alerts keep arriving without their technical detail.
+      if (state.authenticated) connectStream();
+    })
     .catch(() => {});
+}
+
+function selectTab(name) {
+  const tab = $(`.tab[data-tab="${name}"]`);
+  if (!tab) return;
+  $$('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+  $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
+  if (name === 'audit') refreshAudit();
+  if (name === 'system') refreshSystem();
+  announce('tab', { tab: name });
 }
 
 function wire() {
@@ -1258,12 +1337,7 @@ function wire() {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   });
   $$('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      $$('.tab').forEach((t) => t.classList.toggle('active', t === tab));
-      $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab.dataset.tab));
-      if (tab.dataset.tab === 'audit') refreshAudit();
-      if (tab.dataset.tab === 'system') refreshSystem();
-    });
+    tab.addEventListener('click', () => selectTab(tab.dataset.tab));
   });
   $('[data-close-drawer]').addEventListener('click', closeDrawer);
   $('#drawer-backdrop').addEventListener('click', closeDrawer);

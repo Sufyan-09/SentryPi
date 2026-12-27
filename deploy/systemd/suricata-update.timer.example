@@ -1,0 +1,13 @@
+# Runs suricata-update.service once a day, at a random time so appliances do not all
+# download at once (EXAMPLE; installed by deploy/suricata/setup-suricata.sh).
+
+[Unit]
+Description=Daily Emerging Threats Open rules update for Suricata
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=4h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
