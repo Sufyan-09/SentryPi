@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import mimetypes
 import os
 import sys
 import threading
@@ -49,6 +50,12 @@ def configure_logging(level: str = "INFO") -> None:
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+
+
+STATIC_TYPES = {
+    ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+    ".webp": "image/webp", ".woff2": "font/woff2",
+}
 
 
 def create_app(
@@ -109,6 +116,10 @@ def create_app(
     ctx.auth = auth
     auth.bootstrap(initial_password=initial_password)
 
+    # Flask guesses content types from the operating system's table, and some (Windows) call
+    # .mjs plain text. Browsers refuse to run a module that is not served as JavaScript.
+    for extension, content_type in STATIC_TYPES.items():
+        mimetypes.add_type(content_type, extension)
     flask_app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="")
     flask_app.config.update(
         JSON_SORT_KEYS=False,

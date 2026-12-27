@@ -11,6 +11,7 @@ No new dependency is used; the WSGI test client is Flask's own.
 
 from __future__ import annotations
 
+import mimetypes
 import re
 import subprocess
 import sys
@@ -278,6 +279,20 @@ def test_page_modules_and_fonts_have_usable_types(client):
     response = client.get("/fonts/Archivo-var.woff2")
     response.close()
     assert response.status_code == 200
+
+
+def test_module_types_do_not_depend_on_the_operating_system(settings):
+    """Windows maps .mjs to text/plain; the app's own table must win."""
+    from sentrypi.app import create_app
+
+    mimetypes.add_type("text/plain", ".mjs")
+    try:
+        app = create_app(settings, simulate=True, scenario=None, notify=False, initial_password=PASSWORD)
+        response = app.test_client().get("/landing/landing.mjs")
+        response.close()
+        assert "javascript" in response.headers["Content-Type"]
+    finally:
+        mimetypes.add_type("text/javascript", ".mjs")
 
 
 def test_vendored_code_and_fonts_ship_their_licences():
