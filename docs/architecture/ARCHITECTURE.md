@@ -5,6 +5,8 @@ or only partly wired, it says so.
 
 ## Deployment shape
 
+There are two. **In the path** (`SENTRYPI_TOPOLOGY=behind_router` or `downstream_of_router`):
+
 ```
  modem ── eth0 ─┐                                   ┌─ USB GbE ── home router / switch
                 │   br0 (transparent bridge)        │
@@ -20,6 +22,23 @@ or only partly wired, it says so.
               │   the ONLY process allowed to run `ip` / `nft`                │
               └──────────────────────────────────────────────────────────────┘
 ```
+
+**Passive** (`SENTRYPI_TOPOLOGY=passive`): one interface, no helper, no bridge.
+
+```
+ router ── switch or virtual network ── devices
+                     │ mirror port, or a shared segment
+                     │ enpXsY  (SENTRYPI_CAPTURE_INTERFACE, promiscuous, never sent to)
+        ┌────────────┴───────────────────────────────────────────┐
+        │ sentrypi-passive.service (user `sentrypi`, CAP_NET_RAW) │
+        └────────────┬───────────────────────────────────────────┘
+                     │ management interface: the dashboard
+```
+
+The bridge driver is replaced by one that refuses everything (`hal/passive.py`), so no
+request can reach the kernel's firewall or the helper, whatever the API is asked.
+
+In the path:
 
 * The application never runs as root. Every privileged operation (bridge creation,
   nftables changes) is a narrow, validated request to `deploy/sentrypi_helper.py`. The
@@ -89,8 +108,11 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
 6. **Housekeeping.** Run health checks (their detections go through the pipeline) and
    retention.
 
-`ScanScheduler` (02:00 vulnerability scans) is constructed but **not called** from the
-tick, so scans currently run only on demand (`POST /api/v1/scan/run`).
+The daily feed refresh, the 02:00 vulnerability scan and the daily backup are started from the
+tick on background threads. Each has a setting and is on by default only when `env=prod`.
+
+What the packet counters, the visibility verdict and device times mean is in
+[`CAPTURE_AND_TIME.md`](CAPTURE_AND_TIME.md).
 
 Every alert source, from rules and anomalies to IDS adapters and scans, produces the same
 `Detection(Alert, dedup_key)`. Every one passes through the same pipeline, so

@@ -122,7 +122,7 @@ class ServiceAnnouncement:
 
 @dataclass(frozen=True, slots=True)
 class HealthReading:
-    cpu_temp_c: float
+    cpu_temp_c: float | None  # None: this machine has no sensor, such as a virtual one
     throttled: bool
     throttled_flags: int
     disk_used_pct: float

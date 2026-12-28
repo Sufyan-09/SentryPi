@@ -65,6 +65,7 @@ class EventBus:
 EV_ALERT_NEW = "alert.new"
 EV_ALERT_TRANSLATED = "alert.translated"
 EV_ALERT_UPDATED = "alert.updated"
+EV_ALERT_SUMMARY = "alert.summary"  # the severity counts, at most once per tick
 EV_METRICS_TICK = "metrics.tick"
 EV_DEVICE_UPDATED = "device.updated"
 EV_SYSTEM = "system.status"

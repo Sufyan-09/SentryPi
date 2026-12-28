@@ -12,16 +12,19 @@ import socket
 import subprocess
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 import pytest
 from scapy.layers.dhcp import BOOTP, DHCP
 from scapy.layers.dns import DNS, DNSRR
 from scapy.layers.inet import IP, TCP, UDP, fragment
+from scapy.layers.inet6 import IPv6
 from scapy.layers.l2 import ARP, Dot1Q, Ether
 from scapy.packet import Raw
 
 from sentrypi.context import Application
 from sentrypi.hal.real import capture
+from sentrypi.services.capture import visibility
 
 pytestmark = pytest.mark.lab
 
@@ -31,6 +34,7 @@ DEVICES = {  # name: (last MAC byte, address)
     "plug": (0x13, "10.10.10.13"), "broker": (0x20, "10.10.10.20"), "desktop": (0x30, "10.10.10.30"),
 }
 WEB = "93.184.216.34"
+IP6TABLES = Path("/proc/sys/net/bridge/bridge-nf-call-ip6tables")
 
 
 def mac(name):
@@ -52,6 +56,11 @@ class Segment:
         run("link", "add", BRIDGE, "type", "bridge")
         stack.callback(subprocess.run, ["ip", "link", "del", BRIDGE], check=False)
         run("link", "set", BRIDGE, "up")
+        # A kernel without IPv6 drops it on every bridge when bridged packets go through
+        # ip6tables, which would test this machine's settings rather than SentryPi.
+        if IP6TABLES.exists() and (before := IP6TABLES.read_text()).strip() != "0":
+            IP6TABLES.write_text("0")
+            stack.callback(IP6TABLES.write_text, before)
         self.sockets = {}
         for i, name in enumerate(DEVICES):
             run("link", "add", f"spt{i}", "type", "veth", "peer", "name", f"spt{i}b")
@@ -136,7 +145,8 @@ def test_six_real_devices(segment):
     counts = app.capture_status()
     ours = 1 + 6 + 20 + 200 + 81 + 80
     assert counts["received"] >= ours and counts["dropped"] == 0
-    assert counts["analysed"] == counts["packets"], "everything captured was analysed"
+    assert counts["packets"] == counts["analysed"] + counts["unsupported"], "everything is accounted for"
+    assert counts["malformed"] == 0
     camera = app.traffic.device(found["camera"].device_id, app.clock.now())
     assert camera["packets_out"] == 202 and camera["bytes_out"] > 200 * 900
     assert camera["services"][0]["port"] == 554
@@ -165,7 +175,7 @@ def test_six_real_devices(segment):
 
 
 def test_the_kernel_filter(segment):
-    """Announcements arrive whole; other frames are cut to their headers; the rest is not copied."""
+    """Announcements arrive whole; other frames are cut to their headers; the rest is only counted."""
     source = segment.app.hal.packet_source
     kept: list[tuple[int, int]] = []
     add_block = source.merger.add_block
@@ -188,7 +198,7 @@ def test_the_kernel_filter(segment):
            Ether(src=mac("plug"), dst=mac("broker")) / Dot1Q(vlan=3) / base[IP] / UDP(sport=1, dport=2) / big]
     # The second half of a fragmented packet has no ports, whatever its first bytes look like.
     second = fragment(base / UDP(sport=1, dport=2) / Raw(b"\x14\xe9" * 1000), fragsize=1000)[1]
-    ignored = Ether(src=mac("plug"), dst=mac("broker"), type=0x86DD) / Raw(b"\x60" + b"\0" * 900)
+    counted = Ether(src=mac("plug"), dst=mac("broker")) / IPv6(src="fe80::13", dst="fe80::20") / UDP(sport=5353, dport=9) / Raw(b"\0" * 900)
 
     def captured_of(*frames):
         kept.clear()
@@ -201,7 +211,9 @@ def test_the_kernel_filter(segment):
     # The kernel takes the VLAN tag off before the filter sees the frame.
     lengths = [len(bytes(f)) - 4 * (Dot1Q in f) for f in (*cut, second)]
     assert captured_of(*cut, second) == [(capture.SNAPLEN, length) for length in lengths]
-    assert captured_of(ignored) == []
+    before = source.merger.unsupported_ipv6
+    assert captured_of(counted) == [(capture.COUNT_SNAPLEN, len(bytes(counted)))]
+    assert source.merger.unsupported_ipv6 >= before + 1
 
 
 def test_a_large_announcement_names_the_device(segment):
@@ -213,3 +225,46 @@ def test_a_large_announcement_names_the_device(segment):
     tick(segment.app)
     device = segment.app.devices.get_by_mac(mac("plug").upper())
     assert (device.hostname, device.device_class.value) == ("office", "printer")
+
+
+@pytest.mark.parametrize("hub", [True, False], ids=["hub", "switch"])
+def test_what_the_position_lets_it_hear(segment, monkeypatch, hub):
+    """The same traffic on a shared segment and behind a learning switch, IPv6 included."""
+    monkeypatch.setattr(visibility, "SETTLE_S", 0.0)
+    if hub:  # forget every address at once: each frame goes to every port, as on a hub
+        run("link", "set", BRIDGE, "type", "bridge", "ageing_time", "0")
+    else:  # listen on a port of its own instead of on the bridge itself
+        run("link", "add", "sptap", "type", "veth", "peer", "name", "sptapb")
+        run("link", "set", "sptapb", "master", BRIDGE)
+        run("link", "set", "sptapb", "up")
+        run("link", "set", "sptap", "up")
+        segment.app.stop()
+        settings = segment.app.settings.model_copy(update={"capture_interface": "sptap"})
+        segment.app = Application(settings, notify=False)
+        segment.app.start()
+    app = segment.app
+    try:
+        time.sleep(0.5)
+        for name in DEVICES:  # everybody is known to the switch
+            segment.send(name, arp(name))
+        for _ in range(10):
+            for name in ("router", "camera", "sensor", "plug"):
+                segment.send(name, arp(name))
+        segment.send("camera", *[to("camera", "broker") / TCP(sport=50001, dport=1883, flags="PA") / Raw(b"x") for _ in range(100)])
+        segment.send("sensor", *[Ether(src=mac("sensor"), dst=mac("broker")) / IPv6(src="fe80::12", dst="fe80::20")
+                                 / UDP(sport=5, dport=6) / Raw(b"x" * 50) for _ in range(40)])
+        time.sleep(1.6)
+        tick(app)
+        status = app.capture_status()
+        seen = status["visibility"]
+        assert status["state"] == "capturing", "the socket is healthy either way"
+        assert status["packets"] == status["analysed"] + status["unsupported"] and status["dropped"] == 0
+        assert seen["window"]["group_from_others"] >= 46
+        if hub:
+            assert (seen["state"], seen["window"]["unicast_third_party"]) == ("third_party_visible", 140)
+            assert status["unsupported_ipv6"] >= 40
+        else:
+            assert (seen["state"], seen["window"]["unicast_third_party"]) == ("limited", 0)
+    finally:
+        if not hub:
+            run("link", "del", "sptap")

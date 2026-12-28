@@ -29,6 +29,7 @@ server.
 | `SENTRYPI_GRACE_LISTEN_H` | `int` | `24` |
 | `SENTRYPI_GRACE_REVIEW_H` | `int` | `48` |
 | `SENTRYPI_GRACE_FRAGILE_H` | `int` | `72` |
+| `SENTRYPI_NOTIFY_ENABLED` | `bool | None` | *(empty)* |
 | `SENTRYPI_NTFY_BASE` | `str` | `'https://ntfy.sh'` |
 | `SENTRYPI_NTFY_TOPIC_PREFIX` | `str` | `'sentrypi'` |
 | `SENTRYPI_NTFY_TOPIC_SECRET` | `str` | *(empty)* |
@@ -113,4 +114,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-100 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+101 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

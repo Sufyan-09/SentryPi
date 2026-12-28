@@ -17,7 +17,8 @@ How each line was checked is given in brackets. Re-run these after any change.
   [`pytest -m suricata`], 26 `zeek` [`pytest -m zeek`] and 27 `snort` [`pytest -m snort`,
   after `deploy/snort/build-snort3.sh`].
 * **Six devices on a real Linux bridge** are found, named, counted and followed through a lost
-  link, with SentryPi listening passively. Needs root and is not run in CI
+  link, with SentryPi listening passively. The same traffic heard on a hub and behind a learning
+  switch is told apart. Needs root and is not run in CI
   [`sudo python -m pytest -m lab`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
 * **A clean install works**: `cryptography` is declared in `pyproject.toml` and pinned in
@@ -45,7 +46,9 @@ How each line was checked is given in brackets. Re-run these after any change.
 * **Passive placement sees only what reaches its interface.** With
   `SENTRYPI_TOPOLOGY=passive` SentryPi listens on `SENTRYPI_CAPTURE_INTERFACE` (a mirror port
   or a shared segment). On an ordinary switch port that is broadcasts and its own traffic
-  only. It cannot block there, and refuses to pretend to.
+  only, and the console warns after about ten minutes. It cannot block there, and refuses to
+  pretend to. How much it does *not* hear cannot be measured. See
+  [`architecture/CAPTURE_AND_TIME.md`](architecture/CAPTURE_AND_TIME.md).
 * **The report's detection limits are untested on real traffic.** All 21 report rules exist
   with its thresholds, and some are low for a busy laptop: more than 20 addresses in 5
   minutes (SR-09) or 30 names in 10 minutes (SR-32) can be ordinary browsing. Each hit also
@@ -56,7 +59,8 @@ How each line was checked is given in brackets. Re-run these after any change.
   of new connections costs more, because each is examined: 10,000 a second without loss,
   while at 40,000 most were dropped. Dropped packets are counted in `capture.dropped`
   (`GET /api/v1/capture`), logged once a minute and shown in the System tab.
-* **IPv6 traffic is not analysed.** Live capture reads IPv4 and ARP only.
+* **IPv6 traffic is counted, not analysed.** Live capture reads IPv4 and ARP. The console shows
+  how many IPv6 packets went by; no rule looks at them.
 * **Report rule 16 counts refused connections only.** Attempts that get no answer at all are
   not counted as failed.
 * **Libraries with no runtime caller:** OTA updates only. Threat-intel lookups (alert

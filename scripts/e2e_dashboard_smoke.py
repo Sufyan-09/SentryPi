@@ -8,7 +8,8 @@ UI as a user would:
 1. the login screen renders, and the seeded password is accepted;
 2. the forced first-login password change appears (T-AU-01) and works;
 3. the main view loads, live alerts arrive in the feed and change the severity counts
-   without a reload;
+   without a reload; three tabs opened side by side stay correct within the rate limit,
+   and a hidden one releases its event stream;
 4. Home (Layman) mode shows no rule IDs; Professional mode shows them (T-UI-02);
 5. monitoring consent is recorded; an alert can be acknowledged, another resolved
    (it leaves the open list), and another dismissed with a 24-hour mute, which then
@@ -101,7 +102,8 @@ def main() -> int:
         chrome = find_chrome(args.chrome)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=chrome, headless=True) if chrome else pw.chromium.launch()
-            page = browser.new_page(viewport={"width": 1366, "height": 900})
+            context = browser.new_context(viewport={"width": 1366, "height": 900})
+            page = context.new_page()
             # The first page load probes GET /api/v1/auth/session without a cookie; that
             # 401 is the expected "not signed in" answer, so only it is tolerated.
             expected_401 = {f"{base}/api/v1/auth/session"}
@@ -195,6 +197,40 @@ def main() -> int:
                 problems.append(f"overview counts {shown} differ from the API's {summary}")
             if not page.evaluate("window.sameDocument === true"):
                 problems.append("the page reloaded while waiting for a live alert")
+
+            print("==> three open tabs all follow the alerts within the API's rate limit")
+            refused: list[str] = []
+            context.on("response", lambda r: refused.append(r.url) if r.status == 429 else None)
+            others = [context.new_page() for _ in range(2)]
+            for other in others:
+                other.on("pageerror", lambda e: problems.append(f"page error in a second tab: {e}"))
+                other.goto(base + "/console")
+                expect(other.locator("#app")).to_be_visible(timeout=15_000)
+            page.wait_for_timeout(20_000)
+            for other in [page, *others]:
+                for _ in range(10):
+                    shown = other.evaluate(counts_js)
+                    summary = page.request.get(f"{base}/api/v1/alerts/summary").json()["last_24h"]
+                    if shown == summary:
+                        break
+                    other.wait_for_timeout(1500)
+                else:
+                    problems.append(f"with three tabs open, one shows {shown} and the API {summary}")
+            if refused:
+                problems.append(f"the API refused {len(refused)} requests of three tabs: {sorted(set(refused))}")
+
+            print("==> a hidden tab lets go of its event stream and catches up when it is shown")
+            hidden = others[0]
+            hide_js = """(hide) => {
+                Object.defineProperty(document, 'hidden', { value: hide, configurable: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+            }"""
+            hidden.evaluate(hide_js, True)
+            hidden.wait_for_function("() => stream === null", timeout=15_000)
+            hidden.evaluate(hide_js, False)
+            hidden.wait_for_function("() => stream !== null && streamLive", timeout=15_000)
+            for other in others:
+                other.close()
 
             print("==> Home (Layman) mode hides rule IDs (T-UI-02)")
             page.click(".mode-toggle button[data-mode=layman]")

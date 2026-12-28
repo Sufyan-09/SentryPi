@@ -370,6 +370,14 @@ class DiscoveryService:
         for role_mac, verdict in self.roles.observe(meta):
             self.apply_class(role_mac, verdict)
 
+    def observe_sent(self, mac: str, ts: float) -> None:
+        """A frame that is counted but not read, such as IPv6: its sender is still there.
+
+        It moves ``last_seen`` of a known device. It says too little to register a new one.
+        """
+        previous = self._activity.get(mac)
+        self._activity[mac] = (ts, None) if previous is None else (max(previous[0], ts), previous[1])
+
     def flush_activity(self, now: float, *, force: bool = False) -> int:
         """Write pending ``last_seen`` values, at most every ``LAST_SEEN_INTERVAL_S``."""
         if not self._activity or (not force and 0 <= now - self._activity_written < LAST_SEEN_INTERVAL_S):
