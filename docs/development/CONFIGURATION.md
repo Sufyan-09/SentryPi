@@ -14,7 +14,9 @@ server.
 |---|---|---|
 | `SENTRYPI_ENV` | `Literal['dev', 'prod']` | `'dev'` |
 | `SENTRYPI_HAL` | `Literal['mock', 'lab', 'real']` | `'mock'` |
-| `SENTRYPI_TOPOLOGY` | `Literal['behind_router', 'downstream_of_router']` | `'behind_router'` |
+| `SENTRYPI_TOPOLOGY` | `Literal['behind_router', 'downstream_of_router', 'passive']` | `'behind_router'` |
+| `SENTRYPI_CAPTURE_INTERFACE` | `str | None` | *(empty)* |
+| `SENTRYPI_LAB_REPLAY` | `bool` | `False` |
 | `SENTRYPI_DATA_DIR` | `Path` | `data` |
 | `SENTRYPI_DB_PATH` | `Path` | `data/sentrypi.db` |
 | `SENTRYPI_CONFIG_DIR` | `Path` | `<repository>/config` |
@@ -111,4 +113,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-98 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+100 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

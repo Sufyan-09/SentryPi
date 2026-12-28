@@ -620,6 +620,9 @@ async function renderSocDetail() {
     ? el('button', { class: 'link', onclick: () => openDevice(alert.device_id) }, alert.device_name || alert.device_id)
     : (alert.device_name || ''));
   add('Traffic', socEndpoints(alert));
+  if (Array.isArray(e.destinations)) {
+    add('Contacted', e.destinations.map((d) => `${d.dst_ip}${d.dst_port ? `:${d.dst_port}` : ''} (${d.count}×)`).join(', '));
+  }
   add('Protocol', e.protocol || e.proto || '');
   add('Classification', e.classification || '');
   if (status !== 'new') add('Status by', [alert.status_by, alert.status_note].filter(Boolean).join(': '));
@@ -655,11 +658,12 @@ async function renderSocDetail() {
   // Response: the same REQUEST -> CONFIRM -> EXECUTE -> AUDIT flow as the device drawer,
   // with the alert linked in the activity log. Nothing is applied until confirmed.
   const respond = [];
-  if (alert.device_id) {
+  const blocked = blockingUnavailable();
+  if (alert.device_id && !blocked) {
     respond.push(el('button', { class: 'small', onclick: () => socIsolateDevice(alert) }, 'Isolate device…'));
   }
   const remote = socRemoteAddress(e);
-  if (remote) {
+  if (remote && !blocked) {
     respond.push(el('button', { class: 'small', onclick: () => requestRemediation('block_ip', remote, alert.device_id || null, `Block ${remote}`, alert.alert_id) }, `Block ${remote}…`));
   }
   if (respond.length) {

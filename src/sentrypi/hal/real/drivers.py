@@ -389,6 +389,25 @@ class PiIdentity:
             raise HalError(f"cannot read device serial from {self.source}", operation="identity.serial") from exc
         raise HalError("serial line not found", operation="identity.serial", detail=self.source)
 
+    def hostname(self) -> str | None:
+        return socket.gethostname() or None
+
+    def own_macs(self, net: Path = Path("/sys/class/net")) -> set[str]:
+        """Read every time: an interface can be added, or change its address, while running."""
+        macs: set[str] = set()
+        try:
+            interfaces = list(net.iterdir())
+        except OSError:
+            return macs
+        for interface in interfaces:
+            try:
+                mac = normalise_mac((interface / "address").read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                continue  # no address (a tunnel), or the interface just went away
+            if mac != "00:00:00:00:00:00":  # loopback
+                macs.add(mac)
+        return macs
+
 
 class PiAccessPoint:
     """AP mode for onboarding Scenario B (FR-04), via hostapd + dnsmasq."""

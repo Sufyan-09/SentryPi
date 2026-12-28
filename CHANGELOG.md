@@ -12,6 +12,17 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **Passive placement.** `SENTRYPI_TOPOLOGY=passive` with `SENTRYPI_CAPTURE_INTERFACE` listens on
+  a mirror port or shared segment without a bridge. Blocking is refused there, with the reason,
+  instead of reporting success for a rule no traffic passes.
+- **Packet capture is visible.** `GET /api/v1/capture` and the System tab show packets received,
+  analysed and lost (by the kernel and by SentryPi), the interface's state and its last error.
+  Each device has live counters, protocols and services. The Overview says "Not listening"
+  instead of "All quiet" while no packets arrive.
+- **Devices are identified passively** from DHCP, mDNS and SSDP and from what they do (gateway,
+  video, printing, MQTT). The drawer gives the reason for each kind.
+- SR-08 alerts list the addresses contacted. Alerts about SentryPi's own traffic say so; they are
+  still raised.
 - **Landing page.** `/` introduces SentryPi with a scroll-driven scene and leads to the console,
   which moved to `/console`. A browser with a session cookie goes from `/` straight to
   `/console`; `/welcome` always shows the landing page. Everything is served by the appliance.
@@ -132,6 +143,10 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Changed
+- **`SENTRYPI_HAL=lab` captures real traffic.** It used to replay a scripted scenario; set
+  `SENTRYPI_LAB_REPLAY=1` for that. A simulated console now says so in a banner.
+- SR-08 counts connections, not packets. Its limit (50 an hour) is unchanged.
+- Devices without a name are shown as the manufacturer and the end of their MAC address.
 - **Six existing rules now use the FYP report's limits and severities.** New device (SR-05)
   is info, was medium. Many addresses in a short time (SR-09) fires above 20 addresses in 5
   minutes whatever the number of attempts, and is high, was critical. DNS volume (SR-10) is
@@ -141,6 +156,15 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **`last_seen` stayed at the time of discovery.** It now follows every frame a device sends and is
+  saved every 15 seconds. This also caused false "silent device" alerts (SR-16) for verified
+  devices that never stopped sending.
+- **The Overview's severity counts went stale** until the page was reloaded. They are now fetched
+  with the alert list, and use the same query as the SOC tab.
+- The router was recorded with the address of the first internet server that answered.
+- A device's address was never updated when it got a new lease.
+- Silence while SentryPi itself was off is no longer reported as a silent device.
+- The self-protection report claimed a separate management interface without checking.
 - **Live capture missed almost all traffic on a busy network.** It read 500 packets a tick
   and slowed down as traffic grew. The new driver reads the kernel's packet ring directly
   and merges each conversation's packets into one record a second, keeping packet and byte

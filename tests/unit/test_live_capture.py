@@ -172,8 +172,8 @@ class TestSource:
             def read_block(self, _timeout_s):
                 time.sleep(0.01)
 
-            def new_drops(self):
-                return 0
+            def new_counts(self):
+                return 0, 0
 
             def close(self):
                 pass
@@ -190,6 +190,48 @@ class TestSource:
         finally:
             source.stop()
         assert source.running is False
+
+    def test_what_was_lost_and_why_reaches_the_status(self, monkeypatch):
+        """Kernel drops, queue drops and a failed interface are counted, also across a reopen."""
+        monkeypatch.setattr(capture, "RETRY_S", 0.01)
+        frame = bytes(OUT / ARP(psrc=LAN, pdst=PEER))
+        opened = []
+
+        class Ring:
+            def __init__(self, _interface):
+                opened.append(self)
+                self.blocks = [block_of([(T0, frame, len(frame))] * 5)] if len(opened) == 1 else []
+
+            def read_block(self, _timeout_s):
+                if self.blocks:
+                    return self.blocks.pop()
+                if len(opened) == 1:
+                    raise OSError(100, "Network is down")
+                time.sleep(0.01)
+
+            def new_counts(self):
+                return (12, 7) if self is opened[0] else (0, 0)
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(capture, "_Ring", Ring)
+        monkeypatch.setattr(socket, "AF_PACKET", 17, raising=False)
+        source = BridgeCapture("eth9", max_records=3)
+        source.start()
+        try:
+            deadline = time.monotonic() + 5
+            while (len(opened) < 2 or source.error) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            status = source.status()
+        finally:
+            source.stop()
+        assert (status["received"], status["packets"]) == (12, 5)
+        assert (status["dropped_kernel"], status["dropped_queue"], status["dropped"]) == (7, 2, 9)
+        assert status["error"] is None, "it recovered"
+        assert "Network is down" in status["last_error"] and status["failures"] == 1
+        assert status["link"] == "missing"
+        assert source.status()["state"] == "stopped"
 
     def test_other_systems_are_told_it_needs_linux(self, monkeypatch):
         monkeypatch.delattr(socket, "AF_PACKET", raising=False)

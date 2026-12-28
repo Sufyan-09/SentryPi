@@ -155,9 +155,10 @@ rules:
   - id: SR-08
     name: unverified_device_external
     category: new-device
-    description: An unverified device opened a lot of outside connections.
+    description: An unverified device opened more than 50 outside connections in an hour.
     type: event
-    match: { kind: external_contact, device_trust_in: [unknown, new] }
+    # Connections, not packets: one download is one connection, however large it is.
+    match: { kind: external_connection, device_trust_in: [unknown, new] }
     window_s: 3600
     comparator: ">"
     threshold: 50

@@ -105,9 +105,12 @@ def is_local_address(value: str | None) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class ServiceAnnouncement:
-    """Normalised mDNS / SSDP output (M05)."""
+    """What a device says about itself: mDNS, SSDP or DHCP, normalised (M05).
 
-    kind: str            # mdns | ssdp
+    ``raw`` may carry ``vendor``, ``class`` and ``vendor_class`` (DHCP option 60).
+    """
+
+    kind: str            # mdns | ssdp | dhcp
     mac: str | None
     ip: str | None
     hostname: str | None = None
@@ -224,9 +227,15 @@ class Watchdog(Protocol):
 
 @runtime_checkable
 class DeviceIdentity(Protocol):
-    """Stable device identity for the ntfy topic hash and recovery key (FR-22)."""
+    """Who this appliance is: a stable serial (FR-22), its host name and its own MACs."""
 
     def serial(self) -> str: ...
+
+    def hostname(self) -> str | None: ...
+
+    def own_macs(self) -> set[str]:
+        """MAC addresses of this machine's network interfaces, upper case."""
+        ...
 
 
 @runtime_checkable

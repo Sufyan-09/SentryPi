@@ -1,0 +1,285 @@
+"""Regressions found by running SentryPi on a passive interface in a live lab (2026-12-28).
+
+Each class is one finding: ``last_seen`` that never moved, an Overview summary that went
+stale, invisible capture losses, SR-08 counting packets, devices that stayed "unknown", and
+a deployment that listens without being in the traffic's path. Packets go through
+``Application.tick`` as the capture driver would deliver them.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from sentrypi.clock import FrozenClock
+from sentrypi.context import Application
+from sentrypi.core.models import Alert, Severity
+from sentrypi.hal.interfaces import PacketMeta
+from sentrypi.services.capture.traffic import MAX_SERVICES, DeviceTraffic
+from sentrypi.services.discovery.registry import LAST_SEEN_INTERVAL_S, OuiDb
+from sentrypi.settings import Settings
+
+T0 = 1_700_000_000.0
+CAMERA, ROUTER, BROKER, SELF = (f"08:00:27:AA:AA:{n}" for n in ("11", "01", "20", "50"))
+CAMERA_IP, ROUTER_IP, BROKER_IP, SELF_IP = (f"10.10.10.{n}" for n in (11, 1, 20, 50))
+OUTSIDE = "8.8.8.8"  # documentation ranges count as local addresses
+
+
+def packet(ts, src=CAMERA, dst=ROUTER, src_ip=CAMERA_IP, dst_ip=OUTSIDE, **kw):
+    fields = {"proto": "tcp", "sport": 50000, "dport": 443, "flags": "ACK", "length": 100,
+              "is_outbound": True, **kw}
+    return PacketMeta(ts=ts, src_mac=src, dst_mac=dst, src_ip=src_ip, dst_ip=dst_ip, **fields)
+
+
+def arp(ts, mac, ip):
+    return packet(ts, src=mac, dst="FF:FF:FF:FF:FF:FF", src_ip=ip, dst_ip="10.10.10.254",
+                  proto="arp", sport=None, dport=None, flags="")
+
+
+@pytest.fixture
+def app(settings):
+    """An appliance with no scenario: every packet is one the test sends."""
+    application = Application(settings, clock=FrozenClock(start=T0), notify=False)
+    yield application
+    application.stop()
+
+
+class TestLastSeen:
+    def test_it_advances_within_the_interval_and_first_seen_stays(self, app):
+        for second in range(0, 121):
+            app.tick(T0 + second, packets=[packet(T0 + second)])
+            device = app.devices.get_by_mac(CAMERA)
+            assert device.first_seen == T0
+            assert T0 + second - device.last_seen <= LAST_SEEN_INTERVAL_S
+
+    def test_writes_are_batched(self, app, monkeypatch):
+        written = []
+        record = app.devices.record_activity
+        monkeypatch.setattr(app.devices, "record_activity", lambda rows: (written.append(len(rows)), record(rows)))
+        for second in range(60):
+            app.tick(T0 + second, packets=[packet(T0 + second + i / 1000) for i in range(100)])
+        assert len(written) <= 60 / LAST_SEEN_INTERVAL_S + 1, "one write per interval, not per packet"
+
+    def test_a_device_that_only_receives_does_not_look_alive(self, app):
+        app.tick(T0, packets=[packet(T0), packet(T0, src=ROUTER, dst=CAMERA, src_ip=ROUTER_IP, dst_ip=CAMERA_IP)])
+        for minute in range(1, 11):
+            ts = T0 + minute * 60
+            app.tick(ts, packets=[packet(ts, src=ROUTER, dst=CAMERA, src_ip=ROUTER_IP, dst_ip=CAMERA_IP)])
+        assert app.devices.get_by_mac(CAMERA).last_seen == T0
+        assert app.devices.get_by_mac(ROUTER).last_seen == T0 + 600
+
+    def test_it_survives_a_restart(self, app, settings):
+        app.tick(T0, packets=[packet(T0)])
+        app.tick(T0 + 5, packets=[packet(T0 + 5)])  # still waiting for the next write
+        app.stop()
+        again = Application(settings, clock=FrozenClock(start=T0 + 10), notify=False)
+        try:
+            device = again.devices.get_by_mac(CAMERA)
+            assert (device.first_seen, device.last_seen) == (T0, T0 + 5)
+            again.tick(T0 + 100, packets=[packet(T0 + 100)])
+            device = again.devices.get_by_mac(CAMERA)
+            assert (device.first_seen, device.last_seen) == (T0, T0 + 100)
+        finally:
+            again.stop()
+
+    def test_an_old_packet_never_moves_it_back(self, app):
+        app.tick(T0 + 100, packets=[packet(T0 + 100)])
+        app.tick(T0 + 200, packets=[packet(T0 + 50)])
+        assert app.devices.get_by_mac(CAMERA).last_seen == T0 + 100
+
+    def test_the_router_does_not_get_a_web_servers_address(self, app):
+        reply = packet(T0, src=ROUTER, dst=CAMERA, src_ip=OUTSIDE, dst_ip=CAMERA_IP, is_outbound=False)
+        app.tick(T0, packets=[reply])
+        assert app.devices.get_by_mac(ROUTER).ip is None
+        app.tick(T0 + 20, packets=[arp(T0 + 20, ROUTER, ROUTER_IP)])
+        assert app.devices.get_by_mac(ROUTER).ip == ROUTER_IP
+
+    def test_a_new_lease_is_learned_but_a_spoofed_address_is_not(self, app):
+        app.tick(T0, packets=[arp(T0, CAMERA, CAMERA_IP), arp(T0, BROKER, BROKER_IP)])
+        app.tick(T0 + 20, packets=[arp(T0 + 20, CAMERA, "10.10.10.99")])
+        assert app.devices.get_by_mac(CAMERA).ip == "10.10.10.99"
+        app.tick(T0 + 40, packets=[arp(T0 + 40, CAMERA, BROKER_IP)])
+        assert app.devices.get_by_mac(CAMERA).ip == "10.10.10.99", "the broker still uses that address"
+
+    def test_a_verified_device_that_keeps_sending_is_not_called_silent(self, app):
+        app.tick(T0, packets=[packet(T0)])
+        app.discovery.verify_device(app.devices.get_by_mac(CAMERA).device_id, trusted=True)
+        for hour in range(1, 30):
+            app.tick(T0 + hour * 3600, packets=[packet(T0 + hour * 3600)])
+        assert not [a for a in app.alerts.list(limit=200) if a.rule_id == "SR-16"]
+
+
+class TestSeveritySummary:
+    def test_overview_and_soc_count_the_same_alerts(self, app):
+        from sentrypi.services.soc.stats import SocStats
+
+        for i, severity in enumerate(("low", "medium", "high", "high", "critical")):
+            for age, day in ((i, "today"), (3 * 86400, "older")):
+                app.alerts.insert(Alert(alert_id=f"{day}-{i}", ts=T0 - age - i, severity=Severity(severity),
+                                     title="t", source="rule", rule_id="SR-01"))
+        app.alerts.set_status("today-2", "resolved", ts=T0, actor="owner")
+        summary = app.alerts.counts_by_severity(T0 - 86400)
+        assert summary == {"critical": 1, "high": 2, "medium": 1, "low": 1, "info": 0}
+        assert SocStats(app.alerts).overview(T0, "24h")["by_severity"] == summary
+        still_open = app.alerts.counts_by_severity(T0 - 86400, statuses=("new", "acknowledged"))
+        assert still_open["high"] == 1
+
+
+class TestTrafficCounters:
+    def test_a_local_packet_counts_for_both_devices(self, app):
+        app.tick(T0, packets=[arp(T0, CAMERA, CAMERA_IP), arp(T0, BROKER, BROKER_IP)])
+        app.tick(T0 + 1, packets=[packet(T0 + 1, dst=BROKER, dst_ip=BROKER_IP, dport=1883, packets=4, length=400)])
+        camera, broker = (app.traffic.device(app.devices.get_by_mac(m).device_id, T0 + 1) for m in (CAMERA, BROKER))
+        assert (camera["packets_out"], camera["bytes_out"], camera["packets_in"]) == (5, 500, 0)
+        assert (broker["packets_in"], broker["bytes_in"]) == (4, 400)
+        assert {"proto": "tcp", "port": 1883, "role": "client", "packets": 4, "bytes": 400} in camera["services"]
+        assert {"proto": "tcp", "port": 1883, "role": "server", "packets": 4, "bytes": 400} in broker["services"]
+        assert camera["protocols"] == {"arp": 1, "tcp": 4}
+
+    def test_internet_traffic_is_not_counted_for_the_router(self, app):
+        app.tick(T0, packets=[arp(T0, ROUTER, ROUTER_IP), packet(T0, packets=50, length=5000)])
+        router = app.traffic.device(app.devices.get_by_mac(ROUTER).device_id, T0)
+        assert router["packets_in"] == 0
+
+    def test_the_last_minute_empties_and_the_total_stays(self):
+        traffic = DeviceTraffic()
+        traffic.observe(packet(T0), "a", None)
+        assert traffic.device("a", T0 + 1)["last_minute"] == {"packets": 1, "bytes": 100}
+        later = traffic.device("a", T0 + 120)
+        assert later["last_minute"] == {"packets": 0, "bytes": 0} and later["packets_out"] == 1
+
+    def test_a_port_scan_cannot_grow_it_without_limit(self):
+        traffic = DeviceTraffic()
+        for port in range(1, 5000):
+            traffic.observe(packet(T0, sport=60000, dport=port), "scanner", None)
+        services = traffic.device("scanner", T0)["services"]
+        assert len(services) == MAX_SERVICES + 1
+        assert sum(s["packets"] for s in services) == 4999
+
+
+class TestSr08:
+    """More than 50 outside connections in an hour by an unreviewed device."""
+
+    @staticmethod
+    def hits(app):
+        return [a for a in app.alerts.list(limit=200) if a.rule_id == "SR-08"]
+
+    def test_one_download_is_one_connection(self, app):
+        app.tick(T0, packets=[packet(T0, flags="SYN"), packet(T0, packets=5000, length=5_000_000),
+                              packet(T0, src=ROUTER, dst=CAMERA, src_ip=OUTSIDE, dst_ip=CAMERA_IP,
+                                     sport=443, dport=50000, packets=5000, is_outbound=False)])
+        assert self.hits(app) == []
+
+    def test_many_connections_still_alert_and_say_where_to(self, app):
+        app.tick(T0, packets=[packet(T0 + i / 10, sport=40000 + i, flags="SYN") for i in range(51)])
+        (alert,) = self.hits(app)
+        assert alert.evidence["destinations"][0] == {"dst_ip": OUTSIDE, "dst_port": 443, "count": 51}
+        assert alert.evidence["direction"] == "outbound"
+
+    def test_connections_from_the_internet_do_not_count(self, app):
+        app.tick(T0, packets=[packet(T0, flags="SYN"), *(
+            packet(T0 + i / 10, src=ROUTER, dst=CAMERA, src_ip=OUTSIDE, dst_ip=CAMERA_IP,
+                   sport=40000 + i, dport=80, flags="SYN", is_outbound=False) for i in range(60))])
+        assert self.hits(app) == []
+
+    def test_a_steady_udp_stream_is_one_connection(self, app):
+        for minute in range(60):
+            ts = T0 + minute * 60
+            app.tick(ts, packets=[packet(ts, proto="udp", dport=123, flags="")])
+        assert self.hits(app) == []
+
+    def test_sentrypis_own_traffic_is_labelled_not_ignored(self, app, monkeypatch):
+        monkeypatch.setattr(app.hal.identity, "own_macs", lambda: {SELF})
+        monkeypatch.setattr(app.hal.identity, "hostname", lambda: "sentrypi")
+        app._find_self()  # noqa: SLF001 - what start() does
+        app.tick(T0, packets=[packet(T0 + i / 10, src=SELF, src_ip=SELF_IP, sport=40000 + i, flags="SYN")
+                              for i in range(51)])
+        (alert,) = self.hits(app)
+        assert alert.evidence["device_role"] == "monitoring_appliance"
+        assert app.devices.get_by_mac(SELF).display_name == "sentrypi"
+        assert app.devices.get_by_mac(SELF).trust.value != "verified", "nobody reviewed it"
+
+
+class TestIdentification:
+    def classify(self, app, *packets):
+        app.tick(T0, packets=[arp(T0, CAMERA, CAMERA_IP), arp(T0, ROUTER, ROUTER_IP), *packets])
+        return app.devices.get_by_mac(CAMERA), app.devices.get_by_mac(ROUTER)
+
+    def test_the_router_is_known_by_what_it_carries(self, app):
+        _, router = self.classify(app, packet(T0, packets=10), packet(
+            T0, src=ROUTER, dst=CAMERA, src_ip=OUTSIDE, dst_ip=CAMERA_IP, packets=10, is_outbound=False))
+        assert (router.device_class.value, router.class_source) == ("router", "gateway")
+        assert "internet" in router.class_reason
+
+    def test_faked_public_addresses_do_not_make_a_router(self, app):
+        camera, _ = self.classify(app, packet(T0, src_ip=OUTSIDE, dst_ip=ROUTER_IP, packets=500, is_outbound=False))
+        assert camera.device_class.value == "unknown"
+
+    def test_a_video_server_is_a_camera(self, app):
+        camera, _ = self.classify(app, packet(T0, dst_ip=ROUTER_IP, sport=554, dport=40000, packets=10))
+        assert (camera.device_class.value, camera.class_source) == ("camera", "port")
+
+    def test_a_port_scan_names_nobody(self, app):
+        scan = [packet(T0, dst_ip=ROUTER_IP, dport=1883, sport=40000 + i, flags="SYN") for i in range(50)]
+        refused = packet(T0, src=ROUTER, dst=CAMERA, src_ip=ROUTER_IP, dst_ip=CAMERA_IP,
+                         sport=554, dport=40000, flags="RST|ACK", packets=50)
+        assert {d.device_class.value for d in self.classify(app, *scan, refused)} == {"unknown"}
+
+    def test_better_evidence_wins_and_weaker_does_not_undo_it(self, app):
+        from sentrypi.services.discovery.classify import from_identity
+
+        self.classify(app)
+        assert app.discovery.apply_class(CAMERA, from_identity(vendor="Espressif Inc."))
+        assert app.discovery.apply_class(CAMERA, from_identity(hostname="front-door-camera"))
+        assert not app.discovery.apply_class(CAMERA, from_identity(vendor="Espressif Inc."))
+        assert app.devices.get_by_mac(CAMERA).device_class.value == "camera"
+
+    def test_plain_names_stay_unknown(self):
+        from sentrypi.services.discovery.classify import from_identity
+
+        for name in ("ubuntu", "debian-vm", "localhost", "campus", "catview", "lab-node-3"):
+            assert from_identity(vendor="VirtualBox (virtual)", hostname=name) is None, name
+
+    def test_a_virtual_card_says_so_instead_of_naming_a_manufacturer(self, app):
+        camera, _ = self.classify(app)
+        assert camera.vendor == "VirtualBox (virtual)"
+        assert camera.display_name == "VirtualBox (virtual) AA:11"
+
+    def test_an_installed_ieee_registry_is_used(self, tmp_path):
+        registry = tmp_path / "oui.txt"
+        registry.write_text("28-CD-C1   (hex)\t\tRaspberry Pi Trading Ltd\n08-00-27   (hex)\t\tPCS Systemtechnik\n")
+        table = OuiDb(tmp_path / "absent.txt", system_paths=(registry,))
+        assert table.lookup("28:CD:C1:00:00:01") == "Raspberry Pi Trading Ltd"
+        assert table.lookup(CAMERA) == "VirtualBox (virtual)"
+
+
+class TestPassivePlacement:
+    def test_it_needs_an_interface(self):
+        with pytest.raises(ValueError, match="SENTRYPI_CAPTURE_INTERFACE"):
+            Settings(hal="real", topology="passive")
+        assert Settings(hal="real", topology="passive", capture_interface="enp0s8").capture_interface == "enp0s8"
+
+    def test_a_block_is_refused_because_it_would_do_nothing(self, settings):
+        from sentrypi.services.remediation.service import RemediationError
+
+        app = Application(settings.model_copy(update={"topology": "passive"}),
+                          clock=FrozenClock(start=T0), notify=False)
+        try:
+            with pytest.raises(RemediationError, match="only listening"):
+                app.remediation.request(action="block_mac", target=CAMERA, actor="owner")
+            assert app.remediation.describe_availability()["actions"] == []
+        finally:
+            app.stop()
+
+
+class TestNoSimulatedData:
+    @pytest.mark.parametrize("hal", ["real", "lab"])
+    def test_real_hardware_and_lab_mode_listen_to_an_interface(self, settings, hal):
+        from sentrypi.hal import load_hal
+
+        live = settings.model_copy(update={"hal": hal, "capture_interface": "enp0s8"})
+        source = load_hal(live, scenario="bulb_exfil").packet_source
+        assert source.interface == "enp0s8"
+        assert not hasattr(source, "traffic"), "a scripted scenario must not reach a live console"
+
+    def test_a_simulation_says_so(self, application):
+        assert application.capture_status()["simulated"] is True

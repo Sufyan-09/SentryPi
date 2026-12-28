@@ -81,6 +81,8 @@ PRO_KEYS = {
     "vendor",
     "model",
     "services",
+    "class_reason",
+    "class_source",
 }
 
 # --- Cookie session / CSRF / SSE ticket constants ---
@@ -613,6 +615,24 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def status():
         return _ok(ctx.status())
 
+    @get("/api/v1/capture")
+    def capture():
+        """Live capture: packets received, analysed and dropped, interface state, and each device's traffic since start."""
+        now = ctx.clock.now()
+        names = {d.device_id: d.display_name for d in ctx.devices.list(limit=5000)}
+        return _ok(_filter_for_mode(
+            {
+                "now": now,
+                "source": ctx.capture_status(),
+                "devices": [
+                    {"device_id": device_id, "display_name": names[device_id],
+                     "is_appliance": device_id in ctx.appliance_ids, **traffic}
+                    for device_id, traffic in ctx.traffic.snapshot(now).items() if device_id in names
+                ],
+            },
+            g.mode, _DEVICE_KEYS,
+        ))
+
     @get("/api/v1/snort/status")
     def snort_status():
         return _ok(ctx.snort.status())
@@ -640,6 +660,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             item["traffic"] = {"series": traffic.get(device.device_id, [])}
             item["grace"] = ctx.grace.describe(device, now)
             item["recent"] = ctx.devices.events(device.device_id, limit=10)
+            item["is_appliance"] = device.device_id in ctx.appliance_ids
             payload.append(item)
         return _ok(_filter_for_mode(payload, g.mode, _DEVICE_KEYS))
 
@@ -662,6 +683,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                         (m for m in ctx.anomaly.summary() if m["device_id"] == device_id), None
                     ),
                     "traffic": _device_traffic(ctx, device_id, now),
+                    "live": ctx.traffic.device(device_id, now),
+                    "is_appliance": device_id in ctx.appliance_ids,
                 },
                 g.mode,
                 _DEVICE_KEYS,
@@ -801,6 +824,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         now = ctx.clock.now()
         return _ok(
             {
+                "now": now,
+                "open": ctx.alerts.counts_by_severity(statuses=OPEN_ALERT_STATUSES),
                 "last_24h": ctx.alerts.counts_by_severity(now - 86400),
                 "last_7d": ctx.alerts.counts_by_severity(now - 7 * 86400),
                 "pending_translation": len(ctx.alerts.pending_translation(50)),
@@ -951,6 +976,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         # later MAC/IP block silently applying to tables that did not exist.
         from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH
 
+        if ctx.settings.topology == "passive":
+            return _error("unavailable", "SentryPi is placed passively and does not bridge traffic", 409)
         report = ctx.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
         return _ok(report.to_dict())
 
@@ -1203,24 +1230,40 @@ def _onboarding_warnings(ctx: Any) -> list[dict[str, str]]:
                 ),
             }
         )
-    warnings.append(
-        {
-            "id": "OQ-02",
-            "level": "info",
-            "title": "A powered-off appliance is not bypassed",
-            "detail": (
-                "If the appliance loses power, traffic does not flow through it. Keep a "
-                "way to reconnect the router directly until a hardware bypass is fitted."
-            ),
-        }
-    )
-    if ctx.hal.mode != "real":
+    if ctx.settings.topology == "passive":
+        warnings.append(
+            {
+                "id": "PASSIVE",
+                "level": "info",
+                "title": "Listening only",
+                "detail": (
+                    "SentryPi watches this network without sitting in the traffic's path. It "
+                    "detects and alerts, but blocking has to be done on your router."
+                ),
+            }
+        )
+    else:
+        warnings.append(
+            {
+                "id": "OQ-02",
+                "level": "info",
+                "title": "A powered-off appliance is not bypassed",
+                "detail": (
+                    "If the appliance loses power, traffic does not flow through it. Keep a "
+                    "way to reconnect the router directly until a hardware bypass is fitted."
+                ),
+            }
+        )
+    if ctx.capture_status()["simulated"]:
         warnings.append(
             {
                 "id": "SIM",
-                "level": "info",
-                "title": f"Running in {ctx.hal.mode} mode",
-                "detail": "Bridge, capture and firewall effects are simulated on this machine.",
+                "level": "critical",
+                "title": "Simulated data",
+                "detail": (
+                    "Everything shown here comes from a scripted scenario, not from your network. "
+                    "Set SENTRYPI_HAL=real to watch real traffic."
+                ),
             }
         )
     return warnings

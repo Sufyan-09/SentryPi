@@ -221,7 +221,7 @@ class OnboardingService:
                     "title": "Full vendor database not installed",
                     "detail": (
                         "Only a small built-in list of common manufacturers is available. "
-                        "Place the IEEE OUI registry at config/oui.txt to name more devices."
+                        "Install the IEEE list (apt install ieee-data) to name more devices."
                     ),
                 }
             )

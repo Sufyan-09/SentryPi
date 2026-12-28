@@ -12,7 +12,7 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
-from sentrypi.core.models import Alert
+from sentrypi.core.models import OPEN_ALERT_STATUSES, Alert
 from sentrypi.storage.repos import AlertRepo
 
 SEVERITY_ORDER = ("info", "low", "medium", "high", "critical")
@@ -34,17 +34,8 @@ class SocStats:
     def overview(self, now: float, window: str = "1h") -> dict[str, Any]:
         span, bucket = WINDOWS[window]
         since = now - span
-        by_severity = {s: 0 for s in SEVERITY_ORDER}
-        for row in self.db.query(
-            "SELECT severity, COUNT(*) AS n FROM alerts WHERE ts >= ? GROUP BY severity", (since,)
-        ):
-            by_severity[row["severity"]] = int(row["n"])
-        open_by_severity = {s: 0 for s in SEVERITY_ORDER}
-        for row in self.db.query(
-            "SELECT severity, COUNT(*) AS n FROM alerts WHERE status IN ('new','acknowledged') "
-            "GROUP BY severity"
-        ):
-            open_by_severity[row["severity"]] = int(row["n"])
+        by_severity = self.alerts.counts_by_severity(since)
+        open_by_severity = self.alerts.counts_by_severity(statuses=OPEN_ALERT_STATUSES)
         by_source = {
             row["source"]: int(row["n"])
             for row in self.db.query(

@@ -73,7 +73,7 @@ Status legend:
 | Network map: internet traffic by country (last 24 h) | Verified (simulated locations on the mock HAL) | Needs `GeoLite2-Country.mmdb` in `SENTRYPI_DATA_DIR` on a real install; without it traffic shows as "location unknown". Never looked up online |
 | Authentication | Verified | One account; bcrypt; JWT sessions; idle timeout; TOTP; single-use recovery key; login rate limit; CSRF; forced first-login password change |
 | Two-phase remediation with hash-chained audit log and rollback | Verified | `services/remediation`. The audit log is append-only by SQLite trigger |
-| Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned. The owner can rename a device, label it and set or clear its fragile flag |
+| Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned. The owner can rename a device, label it and set or clear its fragile flag. Names and kinds come from DHCP, mDNS, SSDP and observed behaviour, read passively |
 | Dashboard (static HTML/CSS/vanilla JS) with Home and Professional modes | Verified | A headless-Chrome test in CI covers login, the forced password change, live alerts, both modes and sign-out. The first-login flow was broken until 0.2.0 |
 | Live events over SSE and Socket.IO | Verified | The opt-in SSE ticket flow was fixed in 0.2.0 |
 | Snort IDS ingestion (JSON alert log) | Verified | Opt-in; Snort runs as its own service. 23 SentryPi signatures, each tested against the real Snort 3 binary in CI |

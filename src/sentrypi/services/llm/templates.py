@@ -269,9 +269,21 @@ def _humanise_bytes(value: float) -> float:
     return value / (1024 * 1024)
 
 
+#: ``evidence["device_role"]`` of an alert about the SentryPi appliance itself.
+APPLIANCE_ROLE = "monitoring_appliance"
+APPLIANCE_ADVICE = (
+    "This device is SentryPi itself. It contacts the internet for its own updates, threat "
+    "lists and notifications, so some traffic is expected.",
+    "In Professional mode, compare the destinations with what SentryPi is set up to use. If "
+    "you do not recognise them, take the appliance off the network and check it.",
+)
+
+
 def render_template(alert: Alert) -> str:
     """Produce the three-field plain-English card for an alert."""
     what, why, action = TEMPLATES.get(alert.rule_id or "", GENERIC)
+    if (alert.evidence or {}).get("device_role") == APPLIANCE_ROLE:
+        why, action = APPLIANCE_ADVICE
     ctx = _context(alert)
     try:
         what_text = what.format(**ctx)

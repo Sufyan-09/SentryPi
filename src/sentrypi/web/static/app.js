@@ -20,6 +20,9 @@ const state = {
   openAlert: null, // the one alert shown in full; the rest are single lines
   showAllAlerts: false,
   devices: [],
+  counts: null, // GET /alerts/summary, always fetched together with the feed
+  capture: null, // packet capture state, pushed with system.status
+  openDeviceId: null, // the device in the drawer
   limits: {},
   lastEventId: 0,
 };
@@ -263,22 +266,28 @@ function connectStream() {
   stream.addEventListener('alert.new', (event) => {
     const alert = JSON.parse(event.data);
     announce('alert', { type: 'new', alert });
+    // Every new alert changes the severity counts, also one the feed's filter hides. Ask
+    // the server rather than inserting the event's copy: the event can arrive after the
+    // owner has already resolved that alert, and its stale "new" status would put a
+    // closed alert back in the open list.
+    refreshAlertsSoon();
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
     const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
     if (exists || hidden) return;
     if (alert.severity === 'high' || alert.severity === 'critical') alertToast(alert);
-    // Ask the server rather than inserting the event's copy: the event can arrive after
-    // the owner has already resolved that alert, and its stale "new" status would put a
-    // closed alert back in the open list.
-    refreshAlertsSoon();
   });
   stream.addEventListener('alert.translated', () => refreshAlertsSoon());
   stream.addEventListener('alert.updated', (event) => {
     announce('alert', { type: 'updated', alert: JSON.parse(event.data) });
     refreshAlertsSoon();
   });
-  stream.addEventListener('device.updated', () => refreshDevices());
-  stream.addEventListener('system.status', (event) => renderVitals(JSON.parse(event.data)));
+  stream.addEventListener('device.updated', () => refreshDevicesSoon());
+  stream.addEventListener('system.status', (event) => {
+    const payload = JSON.parse(event.data);
+    if (payload.capture) state.capture = payload.capture;
+    renderVitals(payload);
+    if (!$('#dial').classList.contains('hovering')) renderDialCenter(null);
+  });
   stream.addEventListener('error', () => {
     setStreamState('reconnecting', 'warn');
     announce('stream', { live: false });
@@ -286,6 +295,8 @@ function connectStream() {
   stream.addEventListener('open', () => {
     setStreamState('live', 'ok');
     announce('stream', { live: true });
+    // Alerts raised while the stream was down were not pushed to this page.
+    refreshAlertsSoon();
   });
 }
 
@@ -498,12 +509,23 @@ function renderDialCenter(alert) {
   }
   const waiting = state.alerts.filter((a) => alertStatus(a) === 'new').length;
   const devices = state.devices.length;
-  const watching = `Watching ${devices} device${devices === 1 ? '' : 's'}`;
+  const trouble = captureTrouble();
+  const watching = trouble || `Watching ${devices} device${devices === 1 ? '' : 's'}`;
   box.replaceChildren(...(waiting
     ? [el('div', { class: 'dial-figure' }, waiting >= 100 ? '99+' : String(waiting)),
       el('div', { class: 'dial-title' }, waiting === 1 ? 'alert needs you' : 'alerts need you')]
-    : [el('div', { class: 'dial-figure word' }, 'All quiet')]),
+    // Silence only means "quiet" while packets can be heard.
+    : [el('div', { class: 'dial-figure word' }, trouble ? 'Not listening' : 'All quiet')]),
   el('div', { class: 'dial-sub' }, watching));
+}
+
+/** What stops SentryPi from hearing the network, in plain words, or null. */
+function captureTrouble() {
+  const capture = state.capture;
+  if (!capture || !['error', 'stopped', 'quiet'].includes(capture.state)) return null;
+  if (capture.state === 'stopped') return 'Packet capture is stopped';
+  if (capture.state === 'quiet') return 'No packets are arriving. Check the cable and the mirror port';
+  return state.mode === 'pro' && capture.error ? capture.error : 'Packet capture is failing';
 }
 
 /* ── alert lifecycle: acknowledge, resolve, dismiss (and mute), reopen ── */
@@ -636,23 +658,27 @@ function sparkline(series) {
 
 function renderDevices() {
   const grid = $('#device-grid');
-  grid.innerHTML = '';
   if (!state.devices.length) {
-    grid.append(el('div', { class: 'empty-state' }, 'No devices seen yet.'));
+    grid.replaceChildren(el('div', { class: 'empty-state' }, 'No devices seen yet.'));
     return;
   }
+  const hadFocus = grid.contains(document.activeElement) ? document.activeElement.dataset.deviceId : null;
+  grid.innerHTML = '';
   for (const device of state.devices) {
+    const seen = `seen ${ago(device.last_seen)}`;
     const detail = state.mode === 'pro'
       ? el('div', { class: 'muted mono' }, [device.ip, device.mac].filter(Boolean).join('  ') || 'no address')
-      : el('div', { class: 'muted small' }, device.vendor || 'Unidentified manufacturer');
-    grid.append(el('button', { type: 'button', class: 'device-card', onclick: () => openDevice(device.device_id) },
+      : null;
+    grid.append(el('button', { type: 'button', class: 'device-card', 'data-device-id': device.device_id, onclick: () => openDevice(device.device_id) },
       icon(deviceIcon(device)),
-      el('div', {}, el('div', { class: 'dev-name' }, device.display_name), detail),
+      el('div', {}, el('div', { class: 'dev-name' }, device.display_name), detail,
+        el('div', { class: 'muted small' }, device.is_appliance ? `this SentryPi, ${seen}` : seen)),
       sparkline((device.traffic && device.traffic.series) || []),
       el('div', {},
         el('span', { class: `trust ${device.trust}` }, device.trust),
         device.fragile ? el('div', { class: 'muted small', title: device.fragile_reason || 'flagged fragile' }, 'never scanned') : null)));
   }
+  if (hadFocus) grid.querySelector(`[data-device-id="${CSS.escape(hadFocus)}"]`)?.focus({ preventScroll: true });
 }
 
 /* The sprite has a drawing for the common kinds; anything else gets the neutral one. */
@@ -742,19 +768,9 @@ async function openDevice(deviceId) {
     return;
   }
 
+  state.openDeviceId = deviceId;
   $('#drawer-title').textContent = device.display_name;
-  const facts = [
-    ['Status', device.trust],
-    ['First seen', ago(device.first_seen)],
-    ['Last seen', ago(device.last_seen)],
-  ];
-  if (state.mode === 'pro') {
-    facts.push(['MAC', device.mac], ['Address', device.ip || '—'], ['Class', device.device_class]);
-  }
-  if (device.fragile) facts.push(['Scan policy', `never scanned: ${device.fragile_reason || 'fragile'}`]);
-
-  body.append(el('dl', { class: 'kv' },
-    facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))])));
+  body.append(el('div', { id: 'drawer-live' }, deviceLive(device)));
 
   if (device.traffic && device.traffic.series && device.traffic.series.length) {
     body.append(el('div', {},
@@ -796,8 +812,9 @@ async function openDevice(deviceId) {
 
   body.append(el('h3', {}, 'Actions'));
   const actions = el('div', { class: 'row' });
-  const targets = [['Block this device', 'block_mac', device.mac]];
-  if (device.ip) {
+  const blocked = blockingUnavailable();
+  const targets = blocked ? [] : [['Block this device', 'block_mac', device.mac]];
+  if (device.ip && !blocked) {
     targets.push(['Block its address', 'block_ip', device.ip]);
     targets.push(['Slow it down', 'rate_limit', device.ip]);
   }
@@ -808,7 +825,7 @@ async function openDevice(deviceId) {
   }
   body.append(actions,
     el('p', { class: 'muted small' },
-      'Nothing is applied until you confirm. Every action is written to the activity log.'));
+      blocked || 'Nothing is applied until you confirm. Every action is written to the activity log.'));
 
   body.append(el('h3', {}, 'Open ports'));
   const scanStatus = el('div', { id: 'scan-status', class: 'small' });
@@ -822,6 +839,44 @@ async function openDevice(deviceId) {
     }, 'Check open ports')),
     scanStatus,
   );
+}
+
+/** The part of the drawer that keeps moving: when it was seen, and what it is sending. */
+function deviceLive(device) {
+  const pro = state.mode === 'pro';
+  const facts = [
+    ['Status', device.trust],
+    ['First seen', ago(device.first_seen)],
+    ['Last seen', ago(device.last_seen)],
+  ];
+  if (device.is_appliance) facts.push(['Role', 'This SentryPi itself']);
+  if (pro) {
+    facts.push(['MAC', device.mac], ['Address', device.ip || '—'],
+      ['Manufacturer', device.vendor || 'not identified'],
+      ['Class', device.class_reason ? `${device.device_class} (${device.class_reason})` : device.device_class]);
+  }
+  if (device.fragile) facts.push(['Scan policy', `never scanned: ${device.fragile_reason || 'fragile'}`]);
+
+  const live = device.live;
+  if (live) {
+    facts.push(
+      ['Last minute', `${live.last_minute.packets} packets, ${bytes(live.last_minute.bytes)}`],
+      ['Sent', `${live.packets_out} packets, ${bytes(live.bytes_out)}`],
+      ['Received', `${live.packets_in} packets, ${bytes(live.bytes_in)}`]);
+    const services = (pro && live.services) || [];
+    if (services.length) {
+      facts.push(['Services', services.slice(0, 5).map((s) => (s.port === null ? s.proto
+        : `${s.proto} ${s.port}${s.role === 'server' ? ' (offered)' : ''}`)).join(', ')]);
+    }
+  }
+  return el('dl', { class: 'kv' }, facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))]));
+}
+
+async function refreshDrawer() {
+  const deviceId = state.openDeviceId;
+  if (!deviceId) return;
+  const device = await api(`/api/v1/devices/${deviceId}`);
+  if (state.openDeviceId === deviceId) $('#drawer-live')?.replaceChildren(deviceLive(device));
 }
 
 /* ── on-demand port scan: request, confirm, then follow it ───────── */
@@ -979,12 +1034,19 @@ async function showAlertFromDrawer(alert) {
 }
 
 function closeDrawer() {
+  state.openDeviceId = null;
   $('#device-drawer').hidden = true;
   $('#device-drawer').setAttribute('aria-hidden', 'true');
   $('#drawer-backdrop').hidden = true;
 }
 
 /* ── remediation (two-phase) ────────────────────────────────────── */
+
+/** Why nothing can be blocked from here, or null. */
+function blockingUnavailable() {
+  return state.status && state.status.topology === 'passive'
+    ? 'SentryPi only listens on this network, so it cannot block. Use your router to cut a device off.' : null;
+}
 
 async function requestRemediation(action, target, deviceId, label, alertId) {
   let request;
@@ -1085,7 +1147,28 @@ async function refreshAudit() {
 
 /* ── system ─────────────────────────────────────────────────────── */
 
+async function refreshCapture() {
+  const { source: c, now } = await api('/api/v1/capture');
+  noteServerNow(now);
+  state.capture = c;
+  const STATES = { capturing: 'receiving packets', quiet: 'open, but no packets are arriving', error: 'failing', stopped: 'stopped' };
+  const facts = [['State', c.simulated ? 'simulated traffic' : (STATES[c.state] || c.state)]];
+  const n = (value) => Number(value).toLocaleString();
+  if (c.interface) facts.push(['Interface', `${c.interface}, link ${c.link}`]);
+  if (c.error) facts.push(['Error', c.error]);
+  else if (c.last_error) facts.push(['Last error', `${c.last_error} (${ago(c.last_error_ts)})`]);
+  if (c.last_packet_ts) facts.push(['Last packet', ago(c.last_packet_ts)]);
+  if (c.received !== undefined) facts.push(['Received', n(c.received)]);
+  facts.push(['Analysed', `${n(c.analysed)} (${bytes(c.analysed_bytes)})`]);
+  if (c.dropped !== undefined) {
+    facts.push(['Lost by the kernel', n(c.dropped_kernel)], ['Lost by SentryPi', n(c.dropped_queue)]);
+  }
+  if (c.malformed) facts.push(['Unreadable', n(c.malformed)]);
+  $('#capture-dl').replaceChildren(...facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))]));
+}
+
 async function refreshSystem() {
+  refreshCapture().catch(() => {});
   try {
     const diagnostics = await api('/api/v1/diagnostics');
     $('#diagnostics').textContent = JSON.stringify(diagnostics, null, 2);
@@ -1243,21 +1326,32 @@ let alertsGeneration = 0;
 
 async function refreshAlerts() {
   const generation = ++alertsGeneration;
-  const alerts = await api(alertsUrl());
+  const [alerts, counts] = await Promise.all([api(alertsUrl()), api('/api/v1/alerts/summary')]);
   if (generation !== alertsGeneration) return;
   state.alerts = alerts;
+  state.counts = counts;
   renderFeed(state.alerts);
+  renderCounts();
 }
 
 const refreshAlertsSoon = throttle(() => refreshAlerts().catch(() => {}), 3000);
 
+/** In the order they joined: the API lists the most recently seen first, which would
+ * shuffle the page on every refresh. */
+function inJoinOrder(devices) {
+  return [...devices].sort((a, b) => a.first_seen - b.first_seen || a.device_id.localeCompare(b.device_id));
+}
+
 async function refreshDevices() {
-  state.devices = await api('/api/v1/devices');
+  state.devices = inJoinOrder(await api('/api/v1/devices'));
   renderDevices();
   renderCounts();
   renderQueue();
   renderDialCenter(null);
+  await refreshDrawer();
 }
+
+const refreshDevicesSoon = throttle(() => refreshDevices().catch(() => {}), 3000);
 
 async function refreshAll() {
   try {
@@ -1269,14 +1363,17 @@ async function refreshAll() {
       api('/api/v1/alerts/summary'),
       api('/api/v1/onboarding/state'),
     ]);
-    if (generation === alertsGeneration) state.alerts = alerts;
-    state.devices = devices;
-    state.counts = counts;
+    if (generation === alertsGeneration) {
+      state.alerts = alerts;
+      state.counts = counts;
+    }
+    state.devices = inJoinOrder(devices);
     state.status = status;
+    state.capture = status.capture;
     noteServerNow(status.now);
 
     $('#env-pill').textContent = status.env;
-    $('#hal-pill').textContent = status.hal;
+    $('#hal-pill').textContent = status.capture.simulated ? 'simulated data' : status.hal;
     renderFeed(state.alerts);
     renderDevices();
     renderCounts();
@@ -1475,6 +1572,9 @@ function wire() {
   setInterval(() => { if (state.authenticated) refreshAlerts().catch(() => {}); }, 45000);
   setInterval(() => { if (state.authenticated && !$('#dial').classList.contains('hovering')) renderOverviewDial(); }, 60000);
   setInterval(() => { if (state.authenticated) refreshMap().catch(() => {}); }, 60000);
+  setInterval(() => {
+    if (state.authenticated && $('.tab-panel[data-panel="system"]').classList.contains('active')) refreshCapture().catch(() => {});
+  }, 10000);
   setInterval(refreshToken, 60000);
   const markActivity = () => { state.lastActivity = Date.now(); };
   document.addEventListener('pointerdown', markActivity, { passive: true });

@@ -32,7 +32,14 @@ class Settings(BaseSettings):
 
     env: Literal["dev", "prod"] = "dev"
     hal: Literal["mock", "lab", "real"] = "mock"
-    topology: Literal["behind_router", "downstream_of_router"] = "behind_router"
+    # Where SentryPi sits. "passive" = it only listens on a mirror port or a shared segment:
+    # traffic does not pass through it, so it cannot block, and losing it breaks nothing.
+    topology: Literal["behind_router", "downstream_of_router", "passive"] = "behind_router"
+    # Interface to capture on, such as "enp0s8". Unset = the hardware profile's bridge.
+    # Required when topology=passive on real hardware, where there is no bridge.
+    capture_interface: str | None = None
+    # HAL=lab only: replay a scripted scenario instead of capturing real traffic.
+    lab_replay: bool = False
 
     data_dir: Path = Path("./data")
     db_path: Path = Path("./data/sentrypi.db")
@@ -272,6 +279,11 @@ class Settings(BaseSettings):
             )
         if not (0 <= self.disk_warn_pct < self.disk_prune_pct <= 100):
             raise ValueError("require 0 <= disk_warn_pct < disk_prune_pct <= 100")
+        if self.topology == "passive" and self.hal == "real" and not self.capture_interface:
+            raise ValueError(
+                "SENTRYPI_CAPTURE_INTERFACE must name the interface to listen on when "
+                "SENTRYPI_TOPOLOGY=passive (list them with: ip -br link)"
+            )
         if self.env == "prod" and self.secret_key.startswith("change-me"):
             raise ValueError("SENTRYPI_SECRET_KEY must be set to a real value when env=prod")
 

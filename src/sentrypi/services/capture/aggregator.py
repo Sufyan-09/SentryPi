@@ -52,6 +52,8 @@ SYN_TIMEOUT_S = 60.0
 IDLE_TIMEOUT_S = 600.0
 #: Bound on tracked connections, so a SYN flood cannot exhaust the Pi's memory.
 MAX_FLOWS = 50_000
+#: The same bound for one device's UDP and ICMP conversations.
+MAX_TALKS = 5_000
 
 FlowKey = tuple[str | None, int | None, str | None, int | None]
 
@@ -99,6 +101,8 @@ class MetricAggregator:
         self._ip_to_mac: dict[str, str] = {}
         self._counts: dict[str, int] = defaultdict(int)
         self._contacts: dict[str, dict[str, float]] = defaultdict(dict)
+        # Outside conversations that have no handshake (UDP, ICMP): when each was last active.
+        self._talks: dict[str, dict[tuple[str, str, int | None], float]] = defaultdict(dict)
         self._flows: dict[FlowKey, _Flow] = {}
         self._open: dict[str, int] = defaultdict(int)
         self._last_sent: dict[str, float] = {}
@@ -182,6 +186,8 @@ class MetricAggregator:
                         count=meta.packets,
                     )
                 )
+                if meta.proto != "tcp" and self._is_new_talk(device_id, meta, ts):
+                    out.append(self._external_connection(device_id, meta, ts))
                 if self._is_new_contact(device_id, meta.dst_ip, ts):
                     # SR-12 and SR-22 count distinct contacts; the metric is a *new*
                     # contact, not every packet, or they would fire on packet volume.
@@ -226,6 +232,22 @@ class MetricAggregator:
             return False
         reported[address] = ts
         return True
+
+    def _is_new_talk(self, device_id: str, meta: PacketMeta, ts: float) -> bool:
+        """First packet to this address, protocol and port, or the first after a long pause."""
+        talks = self._talks[device_id]
+        key = (str(meta.dst_ip), meta.proto, meta.dport)
+        last = talks.get(key)
+        if last is None and len(talks) >= MAX_TALKS:
+            talks.clear()
+        talks[key] = ts
+        return last is None or ts - last > IDLE_TIMEOUT_S
+
+    @staticmethod
+    def _external_connection(device_id: str, meta: PacketMeta, ts: float) -> Observation:
+        """SR-08: one per connection the device opened to the internet, however many packets."""
+        return Observation(kind="external_connection", device_id=device_id, ts=ts,
+                           fields={"dst_ip": meta.dst_ip, "dport": meta.dport, "proto": meta.proto})
 
     def _after_silence(self, device_id: str, meta: PacketMeta, ts: float) -> list[Observation]:
         """SR-31: report how much a device sends right after a quiet period."""
@@ -274,7 +296,9 @@ class MetricAggregator:
                     self._forget(next(iter(self._flows)))
                 self._flows[key] = _Flow(device_id, ts)
             acc.connections += 1
+            opened = [self._external_connection(device_id, meta, ts)] if meta.dst_is_external else []
             return [
+                *opened,
                 Observation(
                     kind="port_contact",
                     device_id=device_id,
@@ -339,6 +363,12 @@ class MetricAggregator:
                 self._contacts[device_id] = fresh
             else:
                 del self._contacts[device_id]
+        for device_id, talks in list(self._talks.items()):
+            live = {key: ts for key, ts in talks.items() if now - ts <= IDLE_TIMEOUT_S}
+            if live:
+                self._talks[device_id] = live
+            else:
+                del self._talks[device_id]
 
     # ------------------------------------------------------------------
     def rollup(self, device_id: str, now: float, *, window_s: int = 3600) -> MetricSnapshot | None:
@@ -376,6 +406,7 @@ class MetricAggregator:
         self._ip_to_mac.clear()
         self._counts.clear()
         self._contacts.clear()
+        self._talks.clear()
         self._flows.clear()
         self._open.clear()
         self._last_sent.clear()

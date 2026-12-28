@@ -63,6 +63,10 @@ MAX_WINDOW_ITEMS = 20_000
 WINDOW_STEPS = 360
 # Remembered blocklist answers per list; the same few addresses are asked about every tick.
 MAX_REMEMBERED_MATCHES = 50_000
+# Destinations listed in an alert's evidence.
+MAX_DESTINATIONS = 5
+# Observations only ever made for packets the device itself sent.
+_OUTBOUND_KINDS = {"external_connection", "external_contact", "port_contact", "udp_large"}
 # Match keys answered by the event's kind, the device registry or a blocklist rather
 # than by the event's own fields.
 _LOOKUP_KEYS = {"kind", "device_trust_in", "device_profile", "dst_ip_in", "dns_name_in"}
@@ -476,6 +480,11 @@ class RuleEngine:
                 if not COMPARATORS[spec.comparator](distinct, spec.distinct_threshold):
                     continue
                 extra = {**extra, "distinct": distinct, "field": spec.distinct_field}
+            destinations = _top_destinations(matched)
+            if destinations:
+                extra = {**extra, "destinations": destinations}
+            if spec.match.get("kind") in _OUTBOUND_KINDS:
+                extra = {**extra, "direction": "outbound"}
             out.extend(self._fire(spec, device_id, now, count, {**extra, "matched": total}))
         return out
 
@@ -598,6 +607,16 @@ class RuleEngine:
             }
             for s in self.specs
         ]
+
+
+def _top_destinations(events: Iterable[_Event]) -> list[dict[str, Any]]:
+    """Where the matched traffic went, most first, so an alert shows what to look into."""
+    counts: Counter[tuple[str, Any]] = Counter()
+    for event in events:
+        if event.fields.get("dst_ip"):
+            counts[(str(event.fields["dst_ip"]), event.fields.get("dport"))] += event.count
+    return [{"dst_ip": ip, "dst_port": port, "count": n}
+            for (ip, port), n in counts.most_common(MAX_DESTINATIONS)]
 
 
 def _fields_match(spec: RuleSpec, fields: dict[str, Any]) -> bool:

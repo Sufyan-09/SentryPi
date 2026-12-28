@@ -37,7 +37,7 @@ from sentrypi.core.models import (
     TrustState,
 )
 from sentrypi.hal import HalBundle, load_hal
-from sentrypi.hal.interfaces import PacketMeta
+from sentrypi.hal.interfaces import PacketMeta, is_local_address
 from sentrypi.services.alerts.mitre import MitreMapper
 from sentrypi.services.alerts.pipeline import AlertPipeline
 from sentrypi.services.anomaly.service import AnomalyService
@@ -45,7 +45,9 @@ from sentrypi.services.backup import BackupError, BackupService, RestoreResult
 from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.capture.destinations import DestinationTracker
+from sentrypi.services.capture.traffic import DeviceTraffic
 from sentrypi.services.discovery.registry import (
+    SYSTEM_OUI_PATHS,
     DiscoveryService,
     GracePolicy,
     OuiDb,
@@ -56,6 +58,7 @@ from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.geomap import simulated_country
 from sentrypi.services.health.monitor import HealthMonitor
 from sentrypi.services.jobs import BackgroundJob
+from sentrypi.services.llm.templates import APPLIANCE_ROLE
 from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
 from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner
@@ -97,6 +100,10 @@ log = logging.getLogger(__name__)
 PACKETS_PER_TICK = 500
 # Live capture hands over merged packets: one record per conversation per second.
 CAPTURE_RECORDS_PER_TICK = 10_000
+PASSIVE_NO_BLOCKING = (
+    "SentryPi is only listening here (passive placement), so it cannot block traffic. "
+    "Block the device on your router instead."
+)
 # How often the tick asks whether a blocklist is due. The refresh itself is daily.
 FEED_CHECK_S = 300
 
@@ -182,7 +189,7 @@ class Application:
         )
 
         # --- detection -------------------------------------------------
-        self.oui = OuiDb(settings.config_dir / "oui.txt")
+        self.oui = OuiDb(settings.config_dir / "oui.txt", system_paths=SYSTEM_OUI_PATHS)
         self.discovery = DiscoveryService(self.devices, oui_db=self.oui)
         self.mitre = MitreMapper(settings.config_dir / "mitre_map.yaml")
         self.tz = resolve_timezone(settings.timezone)
@@ -315,6 +322,10 @@ class Application:
             # Simulated traffic goes to simulated places; the map labels it as such.
             self.geoip.simulated_country = simulated_country
         self.destinations = DestinationTracker()
+        self.traffic = DeviceTraffic()
+        # This machine's own devices in the registry: its traffic is captured too.
+        self.own_macs: set[str] = set()
+        self.appliance_ids: set[str] = set()
         self.health = HealthMonitor(
             self.hal.health, disk_warn_pct=settings.disk_warn_pct, disk_prune_pct=settings.disk_prune_pct
         )
@@ -345,6 +356,7 @@ class Application:
             audit=self.audit,
             devices=self.devices,
             alerts=self.alerts,
+            unavailable=PASSIVE_NO_BLOCKING if settings.topology == "passive" else None,
         )
 
         self.grace = GracePolicy(
@@ -433,9 +445,12 @@ class Application:
         # hardware should raise SR-05 / SR-21. Duck-typed to the mock bundle so
         # context stays free of mock-specific imports.
         self._seed_known_devices()
+        self._find_self()
         self.hal.packet_source.start()
         self.llm.start()
-        if activate_bridge:
+        if activate_bridge and self.settings.topology == "passive":
+            log.warning("not activating the bridge: SENTRYPI_TOPOLOGY=passive only listens")
+        elif activate_bridge:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
         self.snort.start()
@@ -445,6 +460,14 @@ class Application:
         self.monitoring.start()
         self.threat_enricher.start()
         self._booted = True
+
+    def _find_self(self) -> None:
+        """Recognise this appliance among the devices it sees, by its interfaces' MACs."""
+        identity = self.hal.identity
+        self.own_macs = identity.own_macs()
+        self.appliance_ids = set(
+            self.discovery.register_appliance(self.own_macs, identity.hostname())
+        )
 
     def _seed_known_devices(self) -> None:
         """Register scenario devices declared as already-reviewed so they never
@@ -494,6 +517,7 @@ class Application:
         self.zeek.stop()
         self.dns_security.stop()
         self.monitoring.stop()
+        self.discovery.flush_activity(self.clock.now(), force=True)
         stop_notifier = getattr(self.notifier, "stop", None)
         if callable(stop_notifier):
             stop_notifier()
@@ -525,9 +549,15 @@ class Application:
                         Observation(kind="device_new", device_id=event.device_id, ts=meta.ts,
                                     fields={"detail": event.detail})
                     )
+                if meta.src_mac in self.own_macs:
+                    self._find_self()
+            self.discovery.observe_activity(meta)
+            self.traffic.observe(meta, *self._endpoints(meta))
             device_id = self.aggregator.device_for(meta)
             observations.extend(self.aggregator.ingest(meta, device_id=device_id, now=meta.ts))
             self.destinations.observe(meta, device_id)
+
+        self.discovery.flush_activity(now)
 
         # 2. policy events become observations too. The 24/48/72 h state machine is
         # measured in hours: running it on every one-second tick meant a full
@@ -551,6 +581,9 @@ class Application:
         detections = self.rules.evaluate(now)
         report.detections = len(detections)
         for detection in detections:
+            if detection.alert.device_id in self.appliance_ids:
+                # Still raised: a compromised appliance must show. Only said plainly.
+                detection.alert.evidence["device_role"] = APPLIANCE_ROLE
             if self.pipeline.submit(detection, now=detection.alert.ts or now) is not None:
                 report.stored_alerts += 1
         for device_id, rule_id in self.rules.ongoing:
@@ -590,7 +623,7 @@ class Application:
             for detection in snapshot.alerts:
                 if self.pipeline.submit(detection, now=now) is not None:
                     report.health_alerts += 1
-            self.bus.publish(EV_SYSTEM, {"health": snapshot.reading,
+            self.bus.publish(EV_SYSTEM, {"health": snapshot.reading, "capture": self.capture_status(),
                                          "self_protection": snapshot.self_protection})
 
         self._scheduled_jobs(now)
@@ -815,6 +848,19 @@ class Application:
             self._packet_cursor += 1
         return batch
 
+    def _endpoints(self, meta: PacketMeta) -> tuple[str | None, str | None]:
+        """The home devices that sent and received a frame.
+
+        On traffic to and from the internet the other MAC is the router's, which only
+        passed it on; group addresses belong to nobody.
+        """
+        sender = self._device_id_for_mac(meta.src_mac) if is_local_address(meta.src_ip) else None
+        group = not meta.dst_mac or int(meta.dst_mac[:2], 16) & 1
+        receiver = (
+            None if group or not is_local_address(meta.dst_ip) else self._device_id_for_mac(meta.dst_mac)
+        )
+        return sender, receiver
+
     def _report_capture_drops(self) -> None:
         dropped = int(getattr(self.hal.packet_source, "dropped", 0))
         if dropped > self._reported_drops:
@@ -825,7 +871,14 @@ class Application:
     def capture_status(self) -> dict[str, Any]:
         source = self.hal.packet_source
         report = getattr(source, "status", None)
-        return report() if callable(report) else {"capturing": source.running}
+        status = report() if callable(report) else {
+            "capturing": source.running, "state": "capturing" if source.running else "stopped",
+        }
+        # "analysed" is what reached the rules; the driver's "packets" may still be queued.
+        totals = self.traffic.totals()
+        return {**status, "simulated": getattr(source, "traffic", None) is not None,
+                "analysed": totals["packets"], "analysed_records": totals["records"],
+                "analysed_bytes": totals["bytes"]}
 
     def rewind(self, new_origin: float | None = None) -> None:
         """Restart the scripted timeline (the runner loops scenarios)."""
@@ -834,6 +887,8 @@ class Application:
         self._last_policy = 0.0
         self._announced.clear()
         self.aggregator.reset()
+        self.traffic.reset()
+        self.discovery.roles.reset()
 
     def _emit_announcements(self, now: float) -> list[Observation]:
         """mDNS/SSDP enrichment plus the scenario's declared onboarding state.
@@ -843,6 +898,11 @@ class Application:
         tick's wall clock so rule windows line up with ``evaluate(now)``.
         """
         source = self.hal.packet_source
+        live = getattr(source, "drain_announcements", None)
+        if callable(live):
+            for ann in live():
+                self.discovery.observe_announcement(ann, now)
+            return []
         if not hasattr(source, "announcements") or self._time_origin is None:
             return []
         elapsed = now - self._time_origin

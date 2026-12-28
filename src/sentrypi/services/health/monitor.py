@@ -135,7 +135,6 @@ class HealthMonitor:
                 if luks
                 else "unknown (OQ-03 undecided)"
             ),
-            "management_interface_separate": True,
         }
 
     def degraded(self) -> bool:

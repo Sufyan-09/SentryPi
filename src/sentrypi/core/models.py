@@ -98,10 +98,17 @@ class Device:
     labels: list[str] = field(default_factory=list)
     # Set only by the owner; discovery never writes it.
     name: str | None = None
+    # Which evidence gave ``device_class`` and why, in words (services/discovery/classify.py).
+    class_source: str | None = None
+    class_reason: str | None = None
 
     @property
     def display_name(self) -> str:
-        return self.name or self.hostname or self.vendor or self.mac
+        if self.name or self.hostname:
+            return self.name or self.hostname or self.mac
+        # Several devices often share a maker (every VirtualBox VM does); the end of the
+        # address tells them apart.
+        return f"{self.vendor} {self.mac[-5:]}" if self.vendor else self.mac
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

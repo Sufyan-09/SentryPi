@@ -368,3 +368,9 @@ class MockIdentity:
 
     def serial(self) -> str:
         return self._serial
+
+    def hostname(self) -> str | None:
+        return None
+
+    def own_macs(self) -> set[str]:
+        return set()

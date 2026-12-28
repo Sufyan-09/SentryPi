@@ -6,16 +6,19 @@ what the table does not say, the open decisions, and the plan. Older status repo
 roadmaps and session hand-offs are in [`history/`](history/README.md) and are **not**
 current.
 
-Last checked: **2026-12-27**, branch `muneeb_main`, version `0.2.0` (untagged).
+Last checked: **2026-12-28**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 ## Verified now
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **873 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
+* **959 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
   more run the real engines and are deselected by default: 27 `suricata`
   [`pytest -m suricata`], 26 `zeek` [`pytest -m zeek`] and 27 `snort` [`pytest -m snort`,
   after `deploy/snort/build-snort3.sh`].
+* **Six devices on a real Linux bridge** are found, named, counted and followed through a lost
+  link, with SentryPi listening passively. Needs root and is not run in CI
+  [`sudo python -m pytest -m lab`].
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
 * **A clean install works**: `cryptography` is declared in `pyproject.toml` and pinned in
   `requirements.lock` [`pip install -r requirements.lock`, then `pytest`].
@@ -33,10 +36,16 @@ How each line was checked is given in brackets. Re-run these after any change.
 
 * **Nothing has ever run on a Raspberry Pi.** Every hardware claim is a plan, not a result
   ([`testing/HARDWARE_VALIDATION_PLAN.md`](testing/HARDWARE_VALIDATION_PLAN.md)).
-* **The `real` HAL has no active discovery.** It has a bridge, nftables via the root helper,
-  an AF_PACKET packet source and Pi health readings. There is no mDNS or SSDP listener: devices
-  are learned only from captured traffic. The `capture` extra installs `zeroconf`, but no code
-  uses it yet.
+* **Devices are identified passively, and some cannot be.** The `real` HAL reads names and
+  services from the DHCP, mDNS and SSDP packets it captures, and roles from traffic (gateway,
+  video, printing, MQTT). It asks nobody. A device that announces nothing and does nothing
+  distinctive stays `unknown`, which is normal for virtual machines: their network cards name
+  only the hypervisor. The full manufacturer list is used when the Debian package `ieee-data`
+  is installed. The `capture` extra installs `zeroconf`, but no code uses it.
+* **Passive placement sees only what reaches its interface.** With
+  `SENTRYPI_TOPOLOGY=passive` SentryPi listens on `SENTRYPI_CAPTURE_INTERFACE` (a mirror port
+  or a shared segment). On an ordinary switch port that is broadcasts and its own traffic
+  only. It cannot block there, and refuses to pretend to.
 * **The report's detection limits are untested on real traffic.** All 21 report rules exist
   with its thresholds, and some are low for a busy laptop: more than 20 addresses in 5
   minutes (SR-09) or 30 names in 10 minutes (SR-32) can be ordinary browsing. Each hit also
@@ -46,7 +55,7 @@ How each line was checked is given in brackets. Re-run these after any change.
   100,000 packets a second of mixed traffic without loss, over a real Linux bridge. A flood
   of new connections costs more, because each is examined: 10,000 a second without loss,
   while at 40,000 most were dropped. Dropped packets are counted in `capture.dropped`
-  (`GET /api/v1/status`) and logged once a minute; the dashboard does not show them yet.
+  (`GET /api/v1/capture`), logged once a minute and shown in the System tab.
 * **IPv6 traffic is not analysed.** Live capture reads IPv4 and ARP only.
 * **Report rule 16 counts refused connections only.** Attempts that get no answer at all are
   not counted as failed.
