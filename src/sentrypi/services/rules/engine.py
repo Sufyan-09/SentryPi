@@ -379,6 +379,19 @@ class RuleEngine:
         if len(window) > MAX_WINDOW_ITEMS:
             window.popleft()
 
+    def forget_windows(self) -> None:
+        """Start counting again, after the clock went back.
+
+        What was counted lies in the future now. Kept, it would be added to what comes next
+        and overstate every hourly count, and a cooldown would last until the clock is there
+        again. ``AlertRepo.insert`` still stops the same alert from being stored twice.
+        """
+        self._metric_windows.clear()
+        self._event_windows.clear()
+        self._last_seen.clear()
+        self._last_fired.clear()
+        self.ongoing.clear()
+
     def _prune(self, now: float) -> None:
         """Forget what no rule can use any more, so ``evaluate`` only walks live entries."""
         for key, window in list(self._metric_windows.items()):

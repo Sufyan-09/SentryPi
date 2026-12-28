@@ -106,6 +106,10 @@ PASSIVE_NO_BLOCKING = (
 )
 # How often the tick asks whether a blocklist is due. The refresh itself is daily.
 FEED_CHECK_S = 300
+# A clock that goes back further than this was set, not trimmed: rule windows start again.
+CLOCK_STEP_S = 30.0
+# A live tick comes every second. After a gap this long nobody was listening in between.
+CLOCK_GAP_S = 300.0
 
 
 @dataclass
@@ -388,6 +392,7 @@ class Application:
         self._last_backup_check: float | None = None
         self.last_scheduled_backup: dict[str, Any] | None = None
         self.last_scheduled_scan: dict[str, Any] | None = None
+        self._last_tick: float | None = None
         self._booted = False
 
     # ------------------------------------------------------------------
@@ -436,6 +441,9 @@ class Application:
         self.rules.load_blocklists(self.feeds.for_rules())
         for device in self.devices.list(limit=5000):
             self._mac_cache[device.mac] = device.device_id
+            if self.is_live:
+                # Met before this start: its next frame must not raise "a new device joined".
+                self.discovery.seen_macs.add(device.mac)
             # Persisted models were previously written but never restored, so a
             # restart silently retrained everything from scratch.
             self.anomaly.load_existing(device.device_id)
@@ -529,6 +537,7 @@ class Application:
     def tick(self, now: float | None = None, *, packets: list[PacketMeta] | None = None) -> TickReport:
         now = now if now is not None else self.clock.now()
         report = TickReport()
+        self._follow_clock(now)
 
         # 1. capture
         frames = packets if packets is not None else self._drain(now)
@@ -542,7 +551,9 @@ class Application:
             # device_new when its first frame arrives.
             if meta.src_mac and meta.src_mac not in self._traffic_seen:
                 self._traffic_seen.add(meta.src_mac)
-                event = self.discovery.observe_frame(meta.src_mac, meta.src_ip, meta.ts)
+                event = self.discovery.observe_frame(
+                    meta.src_mac, meta.src_ip, meta.ts, from_arp=meta.proto == "arp"
+                )
                 if event is not None:
                     report.new_devices += 1
                     observations.append(
@@ -640,6 +651,40 @@ class Application:
                     report.trained.append(device.device_id)
 
         return report
+
+    # ------------------------------------------------------------------
+    # the clock
+    # ------------------------------------------------------------------
+    def _follow_clock(self, now: float) -> None:
+        """Notice that the system clock was corrected, or that the machine was suspended."""
+        previous, self._last_tick = self._last_tick, now
+        if previous is None:
+            return
+        if now < previous:
+            # "An hour since the last run" must not become "when the clock is there again".
+            self._last_policy = min(self._last_policy, now)
+            self._last_health = min(self._last_health, now)
+            self._last_train = min(self._last_train, now)
+            self._last_retention = min(self._last_retention, now)
+            if self._last_feed_check is not None:
+                self._last_feed_check = min(self._last_feed_check, now)
+            if self._last_backup_check is not None:
+                self._last_backup_check = min(self._last_backup_check, now)
+        if previous - now > CLOCK_STEP_S:
+            log.warning("the system clock went back by %.0f s; counting windows start again", previous - now)
+            self.rules.forget_windows()
+            self.aggregator.reset()
+            self.traffic.forget_recent()
+            self.discovery.watching_since = now
+        elif now - previous > CLOCK_GAP_S and self.is_live:
+            log.warning("nothing was watched for %.0f s (suspended, or the clock was set)", now - previous)
+            # Nobody listened in between, so nobody was silent.
+            self.discovery.watching_since = now
+
+    @property
+    def is_live(self) -> bool:
+        """Packets come from a network, not from a scripted scenario."""
+        return getattr(self.hal.packet_source, "traffic", None) is None
 
     # ------------------------------------------------------------------
     # scheduled background jobs

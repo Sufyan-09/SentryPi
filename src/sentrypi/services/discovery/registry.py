@@ -280,7 +280,9 @@ class DiscoveryService:
         self.watching_since: float | None = None
 
     # ------------------------------------------------------------------
-    def observe_frame(self, mac: str, ip: str | None, now: float) -> DiscoveryEvent | None:
+    def observe_frame(
+        self, mac: str, ip: str | None, now: float, *, from_arp: bool = False
+    ) -> DiscoveryEvent | None:
         """Passive: a frame told us a device exists. Never sends a packet.
 
         ``device_new`` is emitted on the *first time a MAC is seen on the wire*,
@@ -288,6 +290,10 @@ class DiscoveryService:
         enrich the device record; traffic makes it new. A device the operator has
         already reviewed (trust ``VERIFIED``) is known, so it never raises
         SR-05 / SR-21.
+
+        ``ip`` is the frame's source address, and is only stored for a device that has none
+        yet (``_first_address``). A stored address is changed by ``flush_activity`` alone,
+        on ARP evidence.
         """
         try:
             mac = normalise_mac(mac)
@@ -295,11 +301,8 @@ class DiscoveryService:
             return None
         if mac in {"FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00", "AA:BB:CC:DD:EE:01", "00:00:00:00:00:01"}:
             return None
-        if not _usable_ip(ip):
-            # The router's MAC is on every packet from the internet; that packet's source
-            # address is the web server's, not the router's.
-            ip = None
         existing = self.devices.get_by_mac(mac)
+        ip = self._first_address(existing, mac, ip, now, from_arp=from_arp)
         vendor = self.oui.lookup(mac)
         device = self.devices.ensure(mac, ip=ip, ts=now, vendor=vendor)
         if mac in self.seen_macs:
@@ -325,6 +328,27 @@ class DiscoveryService:
         )
         self.events.append(event)
         return event
+
+    def _first_address(
+        self, existing: Device | None, mac: str, ip: str | None, now: float, *, from_arp: bool
+    ) -> str | None:
+        """The address to give a device that has none, or None.
+
+        ARP names its sender's own address. An IP packet does not: a router puts its MAC on
+        every packet it passes on, from the internet or from another local network. So an IP
+        packet's source is a placeholder at most, until the device speaks ARP: never for a
+        known router, never an address that another device already has.
+        """
+        if not _usable_ip(ip) or (existing is not None and existing.ip):
+            return None
+        assert ip is not None
+        if from_arp:
+            holder = self.devices.holder_of_ip(ip, now - IP_HELD_S)
+        elif existing is not None and existing.device_class is DeviceClass.ROUTER:
+            return None
+        else:
+            holder = self.devices.holder_of_ip(ip, 0.0)
+        return ip if holder is None or holder == mac else None
 
     def observe_activity(self, meta: PacketMeta) -> None:
         """Every frame: remember when its sender was last heard, and what it was doing.

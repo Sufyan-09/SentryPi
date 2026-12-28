@@ -138,6 +138,12 @@ class DeviceTraffic:
             ],
         }
 
+    def forget_recent(self) -> None:
+        """Empty the last-minute counters, after the clock went back. Totals stay."""
+        with self._lock:
+            for counter in self._devices.values():
+                counter.recent.clear()
+
     def reset(self) -> None:
         with self._lock:
             self._devices.clear()

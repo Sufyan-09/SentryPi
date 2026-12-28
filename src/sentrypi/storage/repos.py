@@ -95,7 +95,11 @@ class DeviceRepo:
         return None if row is None else self._row(row)
 
     def ensure(self, mac: str, *, ip: str | None = None, ts: float | None = None, **fields: Any) -> Device:
-        """Get-or-create by MAC. The one entry point discovery should use."""
+        """Get-or-create by MAC. The one entry point discovery should use.
+
+        ``ts`` is when the device sent the frame this comes from. ``last_seen`` only moves
+        forward: a clock that was set back does not make a device look unseen.
+        """
         mac = normalise_mac(mac)
         existing = self.get_by_mac(mac)
         now = ts if ts is not None else _now()
@@ -105,7 +109,7 @@ class DeviceRepo:
             for key, value in fields.items():
                 if value is not None and getattr(existing, key, None) != value:
                     setattr(existing, key, value)
-            existing.last_seen = now
+            existing.last_seen = max(existing.last_seen, now)
             self._touch(existing)
             return existing
         # Drop explicit ``None`` values: they mean "nothing learned this time", and
@@ -126,7 +130,7 @@ class DeviceRepo:
         self.db.execute(
             """
             UPDATE devices SET ip=?, hostname=COALESCE(?, hostname), vendor=COALESCE(?, vendor),
-                model=COALESCE(?, model), device_class=?, last_seen=?, services=?, labels=?
+                model=COALESCE(?, model), device_class=?, last_seen=MAX(last_seen, ?), services=?, labels=?
             WHERE device_id=?
             """,
             (
@@ -394,7 +398,10 @@ class AlertRepo:
         self.db = db
 
     def insert(self, alert: Alert, *, cooldown_s: int = 0) -> bool:
-        """Insert unless an identical ``dedup_key`` fired inside ``cooldown_s``.
+        """Insert unless an identical ``dedup_key`` fired within ``cooldown_s`` of it.
+
+        Only alerts near this one in time count. One stamped far in the future, by a clock
+        that has since been set back, must not silence every later alert until then.
 
         Returns True when a new row was written. Deduplication is what makes
         "fires exactly once per qualifying episode" true (T-SR-*).
@@ -409,8 +416,8 @@ class AlertRepo:
             )
         if alert.dedup_key and cooldown_s > 0:
             existing = self.db.query_one(
-                "SELECT ts FROM alerts WHERE dedup_key=? AND ts >= ? ORDER BY ts DESC LIMIT 1",
-                (alert.dedup_key, alert.ts - cooldown_s),
+                "SELECT ts FROM alerts WHERE dedup_key=? AND ts BETWEEN ? AND ? LIMIT 1",
+                (alert.dedup_key, alert.ts - cooldown_s, alert.ts + cooldown_s),
             )
             if existing is not None:
                 return False
