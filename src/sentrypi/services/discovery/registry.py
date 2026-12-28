@@ -17,6 +17,7 @@ Three policies live here, and each is a pure function of an injectable clock so 
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -161,7 +162,10 @@ def device_profile(device: Device) -> frozenset[str]:
 
 def _usable_ip(ip: str | None) -> bool:
     """An address a device on this network can have; 0.0.0.0 is an ARP probe or DHCP."""
-    return is_local_address(ip) and ip != "0.0.0.0" and not str(ip).startswith("127.")
+    if not ip or not is_local_address(ip):
+        return False
+    address = ipaddress.ip_address(ip)
+    return not (address.is_unspecified or address.is_loopback)
 
 
 class GracePolicy:
