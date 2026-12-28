@@ -43,10 +43,13 @@ SERVICE = DNSRR(rrname="_rtsp._tcp.local", type="PTR", rdata="Front._rtsp._tcp.l
 
 
 class TestDhcp:
-    def test_the_host_name_belongs_to_the_client_not_the_relay(self):
-        (found,) = announced(dhcp_request(("hostname", b"front-camera"), ("vendor_class_id", b"MSFT 5.0"),
-                                          src="08:00:27:aa:aa:01"))
+    def test_the_host_name_and_vendor_belong_to_the_sender(self):
+        (found,) = announced(dhcp_request(("hostname", b"front-camera"), ("vendor_class_id", b"MSFT 5.0")))
         assert (found.mac, found.hostname, found.raw) == (MAC, "front-camera", {"vendor_class": "MSFT 5.0"})
+
+    def test_a_request_naming_another_client_is_ignored(self):
+        """A relay looks the same as a device speaking for another, so neither is believed."""
+        assert announced(dhcp_request(("hostname", b"laptop"), src="08:00:27:aa:aa:66")) == []
 
     def test_a_reply_marks_the_server(self):
         reply = (Ether(src=MAC, dst=GROUP) / IP(src=IP_, dst="255.255.255.255") / UDP(sport=67, dport=68)

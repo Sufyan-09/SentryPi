@@ -9,6 +9,11 @@ a deployment that listens without being in the traffic's path. Packets go throug
 from __future__ import annotations
 
 import pytest
+from scapy.layers.dhcp import BOOTP, DHCP
+from scapy.layers.dns import DNS, DNSRR
+from scapy.layers.inet import IP, UDP
+from scapy.layers.l2 import ARP, Ether
+from scapy.packet import Raw
 
 from sentrypi.clock import FrozenClock
 from sentrypi.context import Application
@@ -250,6 +255,71 @@ class TestIdentification:
         table = OuiDb(tmp_path / "absent.txt", system_paths=(registry,))
         assert table.lookup("28:CD:C1:00:00:01") == "Raspberry Pi Trading Ltd"
         assert table.lookup(CAMERA) == "VirtualBox (virtual)"
+
+
+class TestAnnouncementsSpeakOnlyForTheirSender:
+    """Frames go through the real decoder, on an appliance that listens to an interface."""
+
+    INTRUDER, INTRUDER_IP = "08:00:27:AA:AA:66", "10.10.10.66"
+
+    @pytest.fixture
+    def app(self, settings):
+        live = settings.model_copy(update={"hal": "real", "topology": "passive", "capture_interface": "lo"})
+        application = Application(live, clock=FrozenClock(start=T0), notify=False)
+        self.hear(application, T0, *(self.arp(m, ip) for m, ip in (
+            (CAMERA, CAMERA_IP), (BROKER, BROKER_IP), (self.INTRUDER, self.INTRUDER_IP))))
+        yield application
+        application.stop()
+
+    @staticmethod
+    def hear(app, ts, *frames):
+        merger = app.hal.packet_source.merger
+        for frame in frames:
+            merger.add_frame(bytes(frame), ts)
+        app.tick(ts, packets=merger.drain(1000))
+
+    @staticmethod
+    def arp(mac, ip):
+        return Ether(src=mac, dst="ff:ff:ff:ff:ff:ff") / ARP(hwsrc=mac, psrc=ip, pdst="10.10.10.254")
+
+    @staticmethod
+    def dhcp(sender, client, hostname):
+        return (Ether(src=sender, dst="ff:ff:ff:ff:ff:ff") / IP(src="0.0.0.0", dst="255.255.255.255")
+                / UDP(sport=68, dport=67) / BOOTP(chaddr=bytes.fromhex(client.replace(":", "")))
+                / DHCP(options=[("message-type", 3), ("hostname", hostname), "end"]))
+
+    def test_a_dhcp_message_cannot_refresh_or_rename_a_silent_device(self, app):
+        before = app.devices.get_by_mac(CAMERA)
+        self.hear(app, T0 + 3600, self.dhcp(self.INTRUDER, CAMERA, b"laptop"))
+        self.hear(app, T0 + 3620, self.arp(self.INTRUDER, self.INTRUDER_IP))
+        assert app.devices.get_by_mac(CAMERA) == before
+        assert app.devices.get_by_mac(self.INTRUDER).last_seen == T0 + 3620
+
+    def test_a_dhcp_message_cannot_invent_a_device(self, app):
+        self.hear(app, T0 + 20, self.dhcp(self.INTRUDER, "02:00:00:00:00:99", b"ghost"))
+        assert app.devices.get_by_mac("02:00:00:00:00:99") is None
+        assert app.devices.count() == 3
+
+    def test_a_device_still_names_itself(self, app):
+        self.hear(app, T0 + 20, self.dhcp(CAMERA, CAMERA, b"front-door-camera"))
+        camera = app.devices.get_by_mac(CAMERA)
+        assert (camera.hostname, camera.device_class.value, camera.ip) == ("front-door-camera", "camera", CAMERA_IP)
+
+    @pytest.mark.parametrize("protocol", ["ssdp", "mdns"])
+    def test_an_announcement_cannot_take_another_devices_address(self, app, protocol):
+        if protocol == "ssdp":
+            body = UDP(sport=1900, dport=1900) / Raw(
+                b"NOTIFY * HTTP/1.1\r\nNTS: ssdp:alive\r\nNT: urn:schemas-upnp-org:device:Printer:1\r\n\r\n")
+        else:
+            body = UDP(sport=5353, dport=5353) / DNS(qr=1, qd=[], an=[
+                DNSRR(rrname="_ipp._tcp.local", type="PTR", rdata="Office._ipp._tcp.local"),
+                DNSRR(rrname="office.local", type="A", rdata=BROKER_IP)])
+        group = "239.255.255.250" if protocol == "ssdp" else "224.0.0.251"
+        self.hear(app, T0 + 20, Ether(src=self.INTRUDER, dst="01:00:5e:00:00:fb")
+                  / IP(src=BROKER_IP, dst=group) / body)
+        intruder = app.devices.get_by_mac(self.INTRUDER)
+        assert intruder.device_class.value == "printer", "the announcement itself was read"
+        assert (intruder.ip, app.devices.get_by_mac(BROKER).ip) == (self.INTRUDER_IP, BROKER_IP)
 
 
 class TestPassivePlacement:

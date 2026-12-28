@@ -163,6 +163,9 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   with the alert list, and use the same query as the SOC tab.
 - The router was recorded with the address of the first internet server that answered.
 - A device's address was never updated when it got a new lease.
+- An announcement speaks only for the device that sent it. A DHCP message naming another client
+  is ignored, so it cannot rename that device, make it look active or invent one, and mDNS and
+  SSDP no longer change a device's address. Names behind a DHCP relay are therefore not read.
 - Silence while SentryPi itself was off is no longer reported as a silent device.
 - The self-protection report claimed a separate management interface without checking.
 - **Live capture missed almost all traffic on a busy network.** It read 500 packets a tick
