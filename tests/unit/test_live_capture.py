@@ -97,8 +97,10 @@ class TestDecoding:
         ipv6 = IPv6(src="fe80::1", dst="fe80::2") / UDP(sport=1, dport=2) / Raw(b"x" * 100)
         tagged, multicast = OUT / Dot1Q(vlan=5) / ipv6, Ether(src=OUT.src, dst="33:33:00:00:00:01") / ipv6
         spanning_tree = Ether(src=OUT.src, dst="01:80:c2:00:00:00", type=0x26) / Raw(b"\x42\x42\x03" + b"\0" * 40)
+        # By hand: Scapy asks the machine for its own addresses to complete an ARP message.
+        other_arp = Ether(src=OUT.src, dst=OUT.dst, type=0x806) / Raw(b"\0\1\x86\xdd\6\4\0\1" + b"\0" * 20)
         frames = [OUT / ipv6, OUT / ipv6, tagged, multicast, spanning_tree,
-                  OUT / ARP(ptype=0x86DD), OUT / IP(src=LAN, dst=PEER) / UDP(sport=1, dport=2)]
+                  other_arp, OUT / IP(src=LAN, dst=PEER) / UDP(sport=1, dport=2)]
         blocks = [[(T0 + i, bytes(f)[: capture.COUNT_SNAPLEN], len(bytes(f))) for i, f in enumerate(frames)],
                   [(T0 + 9, b"\0" * 10, 10)]]
         merger = PacketMerger()
