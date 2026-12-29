@@ -68,6 +68,7 @@
   </header>
 
   <div id="consent-banner" class="banner warning" hidden></div>
+  <div id="visibility-note" class="banner warning" hidden></div>
   <div id="warnings"></div>
 
   <main>
@@ -87,7 +88,7 @@
           <div class="section-head">
             <h2>What needs you</h2>
             <div class="row">
-              <span id="stream-state" class="pill ok">live</span>
+              <span id="stream-state" class="pill">connecting</span>
               <select id="alert-filter" class="compact" aria-label="Which alerts to show">
                 <option value="open">Open</option>
                 <option value="all">All</option>
@@ -154,7 +155,7 @@
             <h2>Live alerts</h2>
             <div class="row">
               <span id="soc-queued" class="pill warn" hidden></span>
-              <span id="soc-stream-state" class="pill ok">live</span>
+              <span id="soc-stream-state" class="pill">connecting</span>
               <button id="soc-pause" class="ghost small" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#act-pause"/></svg> <span>Pause</span></button>
             </div>
           </div>
@@ -316,6 +317,10 @@
           <dl id="system-dl" class="kv"></dl>
         </section>
         <section>
+          <div><h2>Packet capture</h2><p class="muted small">What SentryPi hears on the network since it started.</p></div>
+          <dl id="capture-dl" class="kv"></dl>
+        </section>
+        <section>
           <div><h2>Privacy</h2><p class="muted small">What leaves this appliance, and what never does.</p></div>
           <dl id="privacy-dl" class="kv"></dl>
         </section>
@@ -343,8 +348,8 @@
     <p>SentryPi never blocks a device without a confirmation, never updates itself without asking, and never sends your device addresses off this network.</p>
     <div class="vitals">
       <div id="vitals" class="vitals"></div>
-      <span id="env-pill" class="pill">dev</span>
-      <span id="hal-pill" class="pill">mock</span>
+      <span id="env-pill" class="pill"></span>
+      <span id="hal-pill" class="pill"></span>
     </div>
   </footer>
 </div>

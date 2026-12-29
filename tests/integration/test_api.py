@@ -982,3 +982,34 @@ class TestDeviceTraffic:
         ctx.metrics.upsert(MetricSnapshot("dev-long", now - 60, bytes_out=42))
         series = ctx.metrics.hourly_traffic(now - 86400, "dev-long")["dev-long"]
         assert [p["bytes_out"] for p in series] == [42]
+
+    def test_live_counters_and_what_home_mode_leaves_out(self, api):
+        client, ctx = api
+        headers = full_access(client)
+
+        from sentrypi.hal.interfaces import PacketMeta
+
+        now = ctx.clock.now()
+        mac = "B8:27:EB:00:00:79"
+        ctx.tick(now, packets=[PacketMeta(
+            ts=now, src_mac=mac, dst_mac="B8:27:EB:00:00:01", src_ip="192.168.50.79", dst_ip="192.168.50.1",
+            proto="tcp", sport=50000, dport=1883, length=600, packets=6, is_outbound=True, flags="ACK")])
+        device_id = ctx.devices.get_by_mac(mac).device_id
+
+        def both(mode):
+            assert client.post("/api/v1/settings/mode", json={"mode": mode}, headers=headers).status_code == 200
+            capture = client.get("/api/v1/capture", headers=headers).get_json()
+            row = next(d for d in capture["devices"] if d["device_id"] == device_id)
+            return capture, row, client.get(f"/api/v1/devices/{device_id}", headers=headers).get_json()["live"]
+
+        capture, row, live = both("pro")
+        assert capture["source"]["simulated"] is True and capture["source"]["analysed"] >= 6
+        assert row["packets_out"] == live["packets_out"] == 6
+        assert row["services"] == [{"proto": "tcp", "port": 1883, "role": "client", "packets": 6, "bytes": 600}]
+        _, row, live = both("layman")
+        assert "services" not in row and "services" not in live
+        assert row["bytes_out"] == 600
+
+    def test_capture_needs_a_session(self, api):
+        client, _ctx = api
+        assert client.get("/api/v1/capture").status_code == 401

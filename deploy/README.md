@@ -9,7 +9,9 @@ deploy/
 ├── sentrypi_helper.py          # root daemon: the ONLY process allowed to run ip/nft
 ├── systemd/
 │   ├── sentrypi-helper.service # runs the helper as root, heavily sandboxed
+│   ├── sentrypi-passive.service # the app where it only listens: no helper, CAP_NET_RAW only
 │   └── sentrypi.service        # runs the app as the unprivileged sentrypi user
+├── passive.env.example         # /etc/sentrypi.env for a passive placement
 ├── nftables/sentrypi.nft       # the ruleset the helper loads (reviewable as a unit)
 ├── snort/                      # Snort 3 build script and setup steps (README.md)
 └── install.sh                  # end-to-end installer (user, venv, units, secrets)
@@ -39,6 +41,29 @@ Two details of that install are deliberate and worth not undoing:
   `lab` the app would otherwise run against a frozen clock and never process live
   traffic. The flag is redundant-but-explicit there, and the code refuses
   `simulate` on a non-mock HAL anyway.
+
+## Passive placement
+
+On a mirror port, a shared segment or a virtual network in promiscuous mode, SentryPi only
+listens. Name the interface that receives the traffic:
+
+```bash
+sudo bash deploy/install.sh --passive eth1
+```
+
+This installs `systemd/sentrypi-passive.service` as `sentrypi.service`, without the helper, and
+writes `/etc/sentrypi.env` from `passive.env.example` if there is none. An existing file is left
+alone; the installer stops if it does not name a capture interface. The interface needs no IP
+address, only to be up. SentryPi never sends on it and changes no network or firewall setting.
+
+Then check what arrives: **System → Packet capture** in the console, or `GET /api/v1/capture`.
+
+* `visibility.state` is `third_party_visible` once traffic *between other devices* is received,
+  `limited` when other devices are heard broadcasting for ten minutes with almost nothing
+  between them, and `undetermined` until there is enough to judge. None of them means that
+  everything is heard: traffic that never arrives cannot be counted.
+* On an ordinary switch port expect `limited`. Use a mirror (SPAN) port. In VirtualBox, set the
+  adapter's *Promiscuous Mode* to *Allow VMs* or *Allow All*.
 
 ## The privilege model (D-04)
 

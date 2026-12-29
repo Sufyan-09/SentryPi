@@ -98,6 +98,7 @@ LAB_PYTHON="${LAB_PYTHON:-python3}"
 log "starting SentryPi inside namespace (HAL=lab)"
 ip netns exec "${LAB_NS}" env \
     SENTRYPI_HAL=lab \
+    SENTRYPI_CAPTURE_INTERFACE="${LAB_LAN}" \
     SENTRYPI_ENV=prod \
     SENTRYPI_DATA_DIR=/tmp/sentrypi-lab-data \
     SENTRYPI_DB_PATH=/tmp/sentrypi-lab-data/sentrypi.db \

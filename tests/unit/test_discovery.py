@@ -244,8 +244,17 @@ class TestDiscoveryService:
         service.observe_frame("B8:27:EB:11:22:33", "192.168.50.11", NOW)
         device = service.devices.get_by_mac("B8:27:EB:11:22:33")
         service.verify_device(device.device_id, trusted=True)
+        service.apply_policy(NOW)
         events = service.apply_policy(NOW + 25 * HOUR)
         assert "device_silent" in [e.kind for e in events]
+
+    def test_silence_while_nobody_was_watching_is_not_reported(self, service):
+        service.observe_frame("B8:27:EB:11:22:33", "192.168.50.11", NOW)
+        device = service.devices.get_by_mac("B8:27:EB:11:22:33")
+        service.verify_device(device.device_id, trusted=True)
+        # SentryPi was off for two days: it cannot know what the device did.
+        assert service.apply_policy(NOW + 48 * HOUR) == []
+        assert "device_silent" in [e.kind for e in service.apply_policy(NOW + 73 * HOUR)]
 
     def test_verification_ends_the_grace_period(self, service):
         service.observe_frame("3C:22:FB:44:55:66", "192.168.50.31", NOW)

@@ -69,6 +69,7 @@ class RemediationService:
         devices: DeviceRepo,
         alerts: AlertRepo | None = None,
         pending_ttl_s: int = PENDING_TTL_S,
+        unavailable: str | None = None,
     ) -> None:
         self.bridge = bridge
         self.pending = pending
@@ -76,6 +77,9 @@ class RemediationService:
         self.devices = devices
         self.alerts = alerts
         self.pending_ttl_s = pending_ttl_s
+        #: Why nothing can be blocked here, or None. A block that has no effect must be
+        #: refused: an owner who believes a device is cut off stops looking at it.
+        self.unavailable = unavailable
 
     # ------------------------------------------------------------------
     # step 1: request
@@ -92,6 +96,8 @@ class RemediationService:
         now: float | None = None,
     ) -> RemediationAction:
         """Record intent. Sends nothing to the kernel."""
+        if self.unavailable:
+            raise RemediationError(self.unavailable)
         now = now if now is not None else time.time()
         action = self._validate_action(action)
         target = self._validate_target(action, target)
@@ -140,6 +146,8 @@ class RemediationService:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Execute a previously requested action. The only path that touches the bridge."""
+        if self.unavailable:
+            raise RemediationError(self.unavailable)
         now = now if now is not None else time.time()
         record = self.pending.get(action_id)
         if record is None:
@@ -215,6 +223,8 @@ class RemediationService:
     # rollback
     # ------------------------------------------------------------------
     def rollback(self, action_id: str, *, actor: str, now: float | None = None) -> dict[str, Any]:
+        if self.unavailable:
+            raise RemediationError(self.unavailable)
         now = now if now is not None else time.time()
         original = self.pending.get(action_id)
         if original is None:
@@ -262,7 +272,8 @@ class RemediationService:
 
     def describe_availability(self) -> dict[str, Any]:
         return {
-            "actions": sorted(SUPPORTED_ACTIONS),
+            "actions": [] if self.unavailable else sorted(SUPPORTED_ACTIONS),
+            "unavailable": self.unavailable,
             "requires_confirmation": True,
             "auto_remediation": False,
             "note": (

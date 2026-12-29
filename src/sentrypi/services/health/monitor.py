@@ -78,7 +78,7 @@ class HealthMonitor:
         try:
             r = self.health.read()
             reading = {
-                "cpu_temp_c": round(r.cpu_temp_c, 1),
+                "cpu_temp_c": None if r.cpu_temp_c is None else round(r.cpu_temp_c, 1),
                 "throttled": r.throttled,
                 "throttled_flags": r.throttled_flags,
                 "disk_used_pct": round(r.disk_used_pct, 1),
@@ -87,15 +87,16 @@ class HealthMonitor:
                 "load_avg": r.load_avg,
             }
         except HalError as exc:
-            # No thermal zone on a laptop is normal, not a fault.
             log.debug("health reading unavailable: %s", exc)
             self._degraded = True
             return HealthSnapshot(reading={"unavailable": str(exc)}, alerts=[], self_protection={})
 
-        temp = float(reading["cpu_temp_c"])
+        temp = reading["cpu_temp_c"]
         disk = float(reading["disk_used_pct"])
         if emit_alerts:
-            if temp >= TEMP_CRITICAL_C:
+            if temp is None:
+                pass  # no sensor, as on a virtual machine
+            elif temp >= TEMP_CRITICAL_C:
                 alerts.extend(self._temp_alert(now, temp, Severity.HIGH))
             elif temp >= TEMP_WARN_C:
                 alerts.extend(self._temp_alert(now, temp, Severity.MEDIUM))
@@ -135,7 +136,6 @@ class HealthMonitor:
                 if luks
                 else "unknown (OQ-03 undecided)"
             ),
-            "management_interface_separate": True,
         }
 
     def degraded(self) -> bool:

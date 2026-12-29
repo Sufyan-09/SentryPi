@@ -99,7 +99,7 @@ def create_app(
     clock: Clock = FrozenClock(start=time.time()) if simulate else Clock(settings.time_scale)
 
     if notify is None:
-        notify = settings.env == "prod"
+        notify = settings.notify_on
 
     ctx = Application(settings, clock=clock, scenario=scenario, notify=notify)
     auth = AuthService(

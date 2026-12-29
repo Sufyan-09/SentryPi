@@ -343,7 +343,8 @@ class TestDeviceScopedRules:
         assert rule_id not in {d.alert.rule_id for d in hits}
 
     def test_sr08_needs_an_unreviewed_device_and_many_contacts(self, specs, frozen_time):
-        contacts = [Observation(kind="external_contact", device_id=DEV, ts=NOW, fields={"dst_ip": "8.8.8.8"})
+        contacts = [Observation(kind="external_connection", device_id=DEV, ts=NOW,
+                                fields={"dst_ip": "8.8.8.8"})
                     for _ in range(51)]
         for trust, count, expected in (("unknown", 51, True), ("unknown", 50, False), ("verified", 51, False)):
             engine = RuleEngine(specs, trust_lookup=lambda _d, t=trust: t)
@@ -476,11 +477,11 @@ class TestWindowBounds:
         assert "SR-01" in {d.alert.rule_id for d in engine.evaluate(NOW + 3600)}
 
     def test_merged_events_keep_their_count(self, specs):
-        """SR-08 needs more than 50 contacts; identical ones share an entry."""
+        """SR-08 needs more than 50 connections; identical ones share an entry."""
         def fired(contacts):
             engine = RuleEngine(specs, trust_lookup=lambda _d: "unknown")
             for i in range(contacts):
-                engine.observe(Observation(kind="external_contact", device_id=DEV, ts=NOW + i / 100,
+                engine.observe(Observation(kind="external_connection", device_id=DEV, ts=NOW + i / 100,
                                            fields={"dst_ip": "198.51.100.7", "dport": 443}))
             assert all(len(w) == 1 for w in engine._event_windows.values())
             return "SR-08" in {d.alert.rule_id for d in engine.evaluate(NOW + 1)}

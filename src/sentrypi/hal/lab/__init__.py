@@ -255,16 +255,17 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
     runner = LocalNetnsRunner(namespace=getattr(settings, "lab_namespace", "sentry"))
 
     packet_source: PacketSource
-    if getattr(settings, "lab_replay", True):
-        # In lab mode the *bridge* is real but the *traffic* is still scripted unless
-        # the operator generates real traffic in the namespaces.
+    if getattr(settings, "lab_replay", False):
+        # Asked for: the *bridge* is real but the *traffic* is scripted.
         if isinstance(scenario, str):
             scenario = load_scenario(scenario, Path(settings.data_dir) / "scenarios")
         if scenario is None:
             scenario = load_scenario("quiet_home")
         packet_source = MockPacketSource(_traffic(scenario), Faults.from_scenario(scenario))
     else:
-        packet_source = BridgeCapture(interface=profile["bridge"]["bridge_if"])
+        packet_source = BridgeCapture(
+            interface=getattr(settings, "capture_interface", None) or profile["bridge"]["bridge_if"]
+        )
 
     return HalBundle(
         mode="lab",

@@ -12,6 +12,29 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **Capture visibility.** SentryPi tells a healthy capture socket apart from actually hearing the
+  network. `GET /api/v1/capture` counts broadcast, multicast, its own and other devices' unicast
+  frames, and the console warns when it seems to hear only part of the network. Judged from what
+  arrives; nothing is sent. See `docs/architecture/CAPTURE_AND_TIME.md`.
+- **IPv6 and other unread traffic is counted** (`unsupported_ipv6`, `unsupported_other`) and shown
+  as not analysed. The capture counters now add up, and their meaning is documented.
+- `deploy/install.sh --passive <interface>`, `deploy/systemd/sentrypi-passive.service` and
+  `deploy/passive.env.example`: a passive installation without the helper, `CAP_NET_ADMIN`, a
+  bridge or firewall rules.
+- `SENTRYPI_NOTIFY_ENABLED` turns phone alerts off (or on in dev). Unset, they stay on when
+  `SENTRYPI_ENV=prod`, as before.
+- The event stream sends `alert.summary`, the severity counts, when they change and once a minute.
+- **Passive placement.** `SENTRYPI_TOPOLOGY=passive` with `SENTRYPI_CAPTURE_INTERFACE` listens on
+  a mirror port or shared segment without a bridge. Blocking is refused there, with the reason,
+  instead of reporting success for a rule no traffic passes.
+- **Packet capture is visible.** `GET /api/v1/capture` and the System tab show packets received,
+  analysed and lost (by the kernel and by SentryPi), the interface's state and its last error.
+  Each device has live counters, protocols and services. The Overview says "Not listening"
+  instead of "All quiet" while no packets arrive.
+- **Devices are identified passively** from DHCP, mDNS and SSDP and from what they do (gateway,
+  video, printing, MQTT). The drawer gives the reason for each kind.
+- SR-08 alerts list the addresses contacted. Alerts about SentryPi's own traffic say so; they are
+  still raised.
 - **Landing page.** `/` introduces SentryPi with a scroll-driven scene and leads to the console,
   which moved to `/console`. A browser with a session cookie goes from `/` straight to
   `/console`; `/welcome` always shows the landing page. Everything is served by the appliance.
@@ -132,6 +155,10 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Changed
+- **`SENTRYPI_HAL=lab` captures real traffic.** It used to replay a scripted scenario; set
+  `SENTRYPI_LAB_REPLAY=1` for that. A simulated console now says so in a banner.
+- SR-08 counts connections, not packets. Its limit (50 an hour) is unchanged.
+- Devices without a name are shown as the manufacturer and the end of their MAC address.
 - **Six existing rules now use the FYP report's limits and severities.** New device (SR-05)
   is info, was medium. Many addresses in a short time (SR-09) fires above 20 addresses in 5
   minutes whatever the number of attempts, and is high, was critical. DNS volume (SR-10) is
@@ -141,6 +168,33 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **Counts went stale with several tabs open.** The severity counts are pushed instead of asked
+  for, each page paces its reloads by what the API says is left of the 30 requests a minute, a
+  refused reload is repeated, and hidden tabs close their event stream. The limit is unchanged.
+- **A restart could give the router another device's address** when the first packet heard was
+  one it had passed on. Only ARP changes a stored address now.
+- **A clock that is set back** no longer moves `last_seen` back, stalls health checks, retention
+  and training, adds repeated time to the hourly rules, or silences alerts until it has caught
+  up. A suspended machine no longer reports every device as silent.
+- A restart no longer raises "new device" (SR-05, SR-21) for devices that were already known.
+- In a passive placement `/bridge/deactivate` and confirming or rolling back an old action are
+  refused as well, and the bridge driver itself is replaced by one that does nothing.
+- Without a temperature sensor, as on a virtual machine, the disk is watched all the same.
+- `POST /api/v1/remediation/rollback` answers 400 instead of 500 for an action without a rollback.
+- The landing page and the documentation no longer say that SentryPi always sits in the
+  traffic's path and sees everything.
+- **`last_seen` stayed at the time of discovery.** It now follows every frame a device sends and is
+  saved every 15 seconds. This also caused false "silent device" alerts (SR-16) for verified
+  devices that never stopped sending.
+- **The Overview's severity counts went stale** until the page was reloaded. They are now fetched
+  with the alert list, and use the same query as the SOC tab.
+- The router was recorded with the address of the first internet server that answered.
+- A device's address was never updated when it got a new lease.
+- An announcement speaks only for the device that sent it. A DHCP message naming another client
+  is ignored, so it cannot rename that device, make it look active or invent one, and mDNS and
+  SSDP no longer change a device's address. Names behind a DHCP relay are therefore not read.
+- Silence while SentryPi itself was off is no longer reported as a silent device.
+- The self-protection report claimed a separate management interface without checking.
 - **Live capture missed almost all traffic on a busy network.** It read 500 packets a tick
   and slowed down as traffic grew. The new driver reads the kernel's packet ring directly
   and merges each conversation's packets into one record a second, keeping packet and byte

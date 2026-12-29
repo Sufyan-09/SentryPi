@@ -146,9 +146,8 @@ async function socRefreshAlerts({ highlightNew = false } = {}) {
 /* Live alerts trigger a reload rather than inserting the event's copy: an alert.new event
  * can arrive after the alert was resolved, and its stale "new" status would put a closed
  * alert back in the list. Bursts are coalesced into one reload. */
-const socReloadSoon = throttle(() => {
-  if (socPanelActive()) socRefreshAlerts({ highlightNew: true }).catch(() => {});
-}, 3000);
+const socReloadSoon = throttle(
+  () => (socPanelActive() ? socRefreshAlerts({ highlightNew: true }) : null), 3000, '/api/v1/soc/alerts');
 
 async function socRefreshOverview() {
   soc.overview = await api(`/api/v1/soc/overview?window=${soc.window}`);
@@ -265,12 +264,12 @@ async function socLoad() {
 
 /* Counters change with every alert; a refresh every 10 s at most is enough. */
 const socScheduleOverview = throttle(() => {
-  if (!socPanelActive()) return;
-  socRefreshOverview().catch(() => {});
+  if (!socPanelActive()) return null;
   socRefreshRules().catch(() => {}); // hit counts
   socRefreshAttack();
   socRefreshNetwork();
-}, 10000);
+  return socRefreshOverview();
+}, 10000, '/api/v1/soc/overview');
 
 /* ── rendering: header numbers ─────────────────────────────────── */
 
@@ -620,6 +619,9 @@ async function renderSocDetail() {
     ? el('button', { class: 'link', onclick: () => openDevice(alert.device_id) }, alert.device_name || alert.device_id)
     : (alert.device_name || ''));
   add('Traffic', socEndpoints(alert));
+  if (Array.isArray(e.destinations)) {
+    add('Contacted', e.destinations.map((d) => `${d.dst_ip}${d.dst_port ? `:${d.dst_port}` : ''} (${d.count}×)`).join(', '));
+  }
   add('Protocol', e.protocol || e.proto || '');
   add('Classification', e.classification || '');
   if (status !== 'new') add('Status by', [alert.status_by, alert.status_note].filter(Boolean).join(': '));
@@ -655,11 +657,12 @@ async function renderSocDetail() {
   // Response: the same REQUEST -> CONFIRM -> EXECUTE -> AUDIT flow as the device drawer,
   // with the alert linked in the activity log. Nothing is applied until confirmed.
   const respond = [];
-  if (alert.device_id) {
+  const blocked = blockingUnavailable();
+  if (alert.device_id && !blocked) {
     respond.push(el('button', { class: 'small', onclick: () => socIsolateDevice(alert) }, 'Isolate device…'));
   }
   const remote = socRemoteAddress(e);
-  if (remote) {
+  if (remote && !blocked) {
     respond.push(el('button', { class: 'small', onclick: () => requestRemediation('block_ip', remote, alert.device_id || null, `Block ${remote}`, alert.alert_id) }, `Block ${remote}…`));
   }
   if (respond.length) {
@@ -840,15 +843,11 @@ function socWire() {
     const pill = $('#soc-stream-state');
     pill.textContent = event.detail.live ? 'live' : 'reconnecting';
     pill.className = `pill ${event.detail.live ? 'ok' : 'warn'}`;
-    if (event.detail.live && socPanelActive()) socLoad(); // catch up on anything missed
+    if (event.detail.live && socPanelActive()) { socReloadSoon(); socScheduleOverview(); } // catch up
   });
   window.addEventListener('resize', () => { if (socPanelActive()) renderSocTimeline(); });
   // Times read "12s ago"; counters drift as alerts age out of the window.
-  setInterval(() => {
-    if (!socPanelActive()) return;
-    socRefreshOverview().catch(() => {});
-    if (soc.rules.length) socRefreshRules().catch(() => {});
-  }, 30000);
+  setInterval(() => { if (socPanelActive()) socScheduleOverview(); }, 30000);
   socApplyMode(state.mode);
 }
 

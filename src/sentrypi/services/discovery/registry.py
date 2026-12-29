@@ -17,6 +17,7 @@ Three policies live here, and each is a pure function of an injectable clock so 
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +25,8 @@ from typing import Any
 
 from sentrypi.core.ids import normalise_mac, oui
 from sentrypi.core.models import Device, DeviceClass, TrustState
-from sentrypi.hal.interfaces import ServiceAnnouncement
+from sentrypi.hal.interfaces import PacketMeta, ServiceAnnouncement, is_local_address
+from sentrypi.services.discovery.classify import RoleTracker, Verdict, from_identity, outranks
 from sentrypi.storage.repos import DeviceRepo
 
 log = logging.getLogger(__name__)
@@ -50,7 +52,23 @@ OUI_SEED: dict[str, str] = {
     "000fb5": "NETGEAR",
     "70b3d5": "IEEE Registration Authority",
     "deadbe": "Locally administered",
+    # Virtual network cards: they name the hypervisor, and say nothing about the device.
+    "080027": "VirtualBox (virtual)",
+    "0a0027": "VirtualBox (virtual)",
+    "000c29": "VMware (virtual)",
+    "005056": "VMware (virtual)",
+    "525400": "QEMU/KVM (virtual)",
 }
+
+# Where Linux distributions install the IEEE registry (Debian: apt install ieee-data).
+SYSTEM_OUI_PATHS = (Path("/usr/share/ieee-data/oui.txt"), Path("/var/lib/ieee-data/oui.txt"))
+
+#: ``last_seen`` is kept in memory and written this often, so a busy network costs one
+#: small transaction per interval instead of one write per packet.
+LAST_SEEN_INTERVAL_S = 15.0
+#: An address used by another device this recently is not taken over by an ARP claim alone.
+IP_HELD_S = 300.0
+SILENT_AFTER_S = 86400.0
 
 FRAGILE_VENDOR_HINTS = ("iot", "espressif", "tuya", "shelly", "sonoff", "xiaomi", "hikvision", "dahua")
 FRAGILE_CLASS_HINTS = {
@@ -71,11 +89,14 @@ FRAGILE_TEXT_HINTS = (
 class OuiDb:
     """Vendor lookup from a bundled seed plus an optional IEEE registry dump."""
 
-    def __init__(self, registry_path: str | Path | None = None) -> None:
+    def __init__(
+        self, registry_path: str | Path | None = None, *, system_paths: tuple[Path, ...] = ()
+    ) -> None:
         self.table: dict[str, str] = dict(OUI_SEED)
         self.registry_path = Path(registry_path) if registry_path else None
-        if self.registry_path and self.registry_path.exists():
-            self._load_registry(self.registry_path)
+        installed = next((p for p in (self.registry_path, *system_paths) if p and p.exists()), None)
+        if installed:
+            self._load_registry(installed)
         elif registry_path:
             log.info("OUI registry %s not present; using the %d-entry seed", registry_path, len(self.table))
 
@@ -89,6 +110,8 @@ class OuiDb:
                     prefix, _, vendor = line.partition("(hex)")
                     clean = prefix.strip().replace("-", "").lower()
                     name = vendor.strip()
+                    if "(virtual)" in OUI_SEED.get(clean[:6], ""):
+                        continue  # "PCS Systemtechnik" would not tell anyone it is VirtualBox
                     if len(clean) >= 6 and name:
                         self.table[clean[:6]] = name
                         loaded += 1
@@ -135,6 +158,14 @@ def device_profile(device: Device) -> frozenset[str]:
     if device.device_class in FRAGILE_CLASS_HINTS or any(h in text for h in FRAGILE_VENDOR_HINTS):
         return frozenset({IOT_DEVICE})
     return frozenset()
+
+
+def _usable_ip(ip: str | None) -> bool:
+    """An address a device on this network can have; 0.0.0.0 is an ARP probe or DHCP."""
+    if not ip or not is_local_address(ip):
+        return False
+    address = ipaddress.ip_address(ip)
+    return not (address.is_unspecified or address.is_loopback)
 
 
 class GracePolicy:
@@ -241,9 +272,17 @@ class DiscoveryService:
         self.blocklist_check = blocklist_check
         self.seen_macs: set[str] = set()
         self.events: list[DiscoveryEvent] = []
+        self.roles = RoleTracker()
+        #: MAC -> (time of its last frame, address learned since the last write).
+        self._activity: dict[str, tuple[float, str | None]] = {}
+        self._activity_written = 0.0
+        #: Nobody was watching before this, so silence before it means nothing.
+        self.watching_since: float | None = None
 
     # ------------------------------------------------------------------
-    def observe_frame(self, mac: str, ip: str | None, now: float) -> DiscoveryEvent | None:
+    def observe_frame(
+        self, mac: str, ip: str | None, now: float, *, from_arp: bool = False
+    ) -> DiscoveryEvent | None:
         """Passive: a frame told us a device exists. Never sends a packet.
 
         ``device_new`` is emitted on the *first time a MAC is seen on the wire*,
@@ -251,6 +290,10 @@ class DiscoveryService:
         enrich the device record; traffic makes it new. A device the operator has
         already reviewed (trust ``VERIFIED``) is known, so it never raises
         SR-05 / SR-21.
+
+        ``ip`` is the frame's source address, and is only stored for a device that has none
+        yet (``_first_address``). A stored address is changed by ``flush_activity`` alone,
+        on ARP evidence.
         """
         try:
             mac = normalise_mac(mac)
@@ -259,6 +302,7 @@ class DiscoveryService:
         if mac in {"FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00", "AA:BB:CC:DD:EE:01", "00:00:00:00:00:01"}:
             return None
         existing = self.devices.get_by_mac(mac)
+        ip = self._first_address(existing, mac, ip, now, from_arp=from_arp)
         vendor = self.oui.lookup(mac)
         device = self.devices.ensure(mac, ip=ip, ts=now, vendor=vendor)
         if mac in self.seen_macs:
@@ -273,6 +317,7 @@ class DiscoveryService:
         )
         if fragile:
             self.devices.set_trust(device.device_id, TrustState.NEW, fragile=True, reason=reason)
+        self.apply_class(mac, from_identity(vendor=vendor))
         self.seen_macs.add(mac)
         self.devices.add_event(device.device_id, "first_seen", ts=now, detail=f"ip={ip or 'unknown'}")
         event = DiscoveryEvent(
@@ -284,8 +329,108 @@ class DiscoveryService:
         self.events.append(event)
         return event
 
+    def _first_address(
+        self, existing: Device | None, mac: str, ip: str | None, now: float, *, from_arp: bool
+    ) -> str | None:
+        """The address to give a device that has none, or None.
+
+        ARP names its sender's own address. An IP packet does not: a router puts its MAC on
+        every packet it passes on, from the internet or from another local network. So an IP
+        packet's source is a placeholder at most, until the device speaks ARP: never for a
+        known router, never an address that another device already has.
+        """
+        if not _usable_ip(ip) or (existing is not None and existing.ip):
+            return None
+        assert ip is not None
+        if from_arp:
+            holder = self.devices.holder_of_ip(ip, now - IP_HELD_S)
+        elif existing is not None and existing.device_class is DeviceClass.ROUTER:
+            return None
+        else:
+            holder = self.devices.holder_of_ip(ip, 0.0)
+        return ip if holder is None or holder == mac else None
+
+    def observe_activity(self, meta: PacketMeta) -> None:
+        """Every frame: remember when its sender was last heard, and what it was doing.
+
+        ``last_seen`` is the time of the last frame a device *sent*. Frames sent to it do
+        not count: the network keeps talking to a device that has been unplugged.
+        """
+        mac = meta.src_mac
+        if not mac:
+            return
+        previous = self._activity.get(mac)
+        # Only ARP says which address a device uses. An IP packet's source may belong to a
+        # device behind the sender, when that is a router.
+        ip = meta.src_ip if meta.proto == "arp" and _usable_ip(meta.src_ip) else None
+        if previous is None:
+            self._activity[mac] = (meta.ts, ip)
+        else:
+            self._activity[mac] = (max(previous[0], meta.ts), ip or previous[1])
+        for role_mac, verdict in self.roles.observe(meta):
+            self.apply_class(role_mac, verdict)
+
+    def observe_sent(self, mac: str, ts: float) -> None:
+        """A frame that is counted but not read, such as IPv6: its sender is still there.
+
+        It moves ``last_seen`` of a known device. It says too little to register a new one.
+        """
+        previous = self._activity.get(mac)
+        self._activity[mac] = (ts, None) if previous is None else (max(previous[0], ts), previous[1])
+
+    def flush_activity(self, now: float, *, force: bool = False) -> int:
+        """Write pending ``last_seen`` values, at most every ``LAST_SEEN_INTERVAL_S``."""
+        if not self._activity or (not force and 0 <= now - self._activity_written < LAST_SEEN_INTERVAL_S):
+            return 0
+        self._activity_written = now
+        pending, self._activity = self._activity, {}
+        rows: list[tuple[str, float, str | None]] = []
+        for mac, (ts, ip) in pending.items():
+            if ip is not None:
+                holder = self.devices.holder_of_ip(ip, ts - IP_HELD_S)
+                if holder is not None and holder != mac:
+                    ip = None  # an address conflict, which SR-20 reports
+            rows.append((mac, ts, ip))
+        self.devices.record_activity(rows)
+        return len(rows)
+
+    def apply_class(self, mac: str, verdict: Verdict | None) -> bool:
+        """Give a device its class when the evidence is better than what it has."""
+        if verdict is None:
+            return False
+        device = self.devices.get_by_mac(mac)
+        if device is None or not outranks(verdict, device):
+            return False
+        self.devices.set_class(
+            device.device_id, verdict.device_class, source=verdict.source, reason=verdict.reason
+        )
+        fragile, reason = self.fragile.classify(
+            vendor=device.vendor, hostname=device.hostname, model=device.model,
+            device_class=verdict.device_class, services=device.services,
+        )
+        if fragile and not device.fragile and not owner_decided_fragile(device):
+            self.devices.set_trust(device.device_id, device.trust, fragile=True, reason=reason)
+        return True
+
+    def register_appliance(self, macs: set[str], hostname: str | None) -> list[str]:
+        """Name this SentryPi in the registry, if it has been seen. Returns its device ids.
+
+        It stays an ordinary device for every rule: a compromised appliance must show.
+        """
+        ids: list[str] = []
+        for mac in macs:
+            device = self.devices.get_by_mac(mac)
+            if device is None:
+                continue
+            ids.append(device.device_id)
+            if hostname and device.hostname != hostname:
+                device.hostname = hostname
+                self.devices.upsert(device)
+            self.apply_class(mac, Verdict(DeviceClass.COMPUTER, "appliance", "it is this SentryPi"))
+        return ids
+
     def observe_announcement(self, ann: ServiceAnnouncement, now: float) -> DiscoveryEvent | None:
-        """mDNS / SSDP enrichment (T-DS-02, T-DS-03).
+        """mDNS / SSDP / DHCP enrichment (T-DS-02, T-DS-03).
 
         Announcements enrich the device record (hostname, vendor, model,
         services) but never emit ``device_new``: a device is new when we first
@@ -321,8 +466,14 @@ class DiscoveryService:
         if ann.service and ann.service not in device.services:
             device.services = [*device.services, ann.service]
             self.devices.upsert(device)
-        if ann.model:
+        if ann.model and (existing is None or existing.model != ann.model):
             self.devices.add_event(device.device_id, "announce", ts=now, detail=f"model={ann.model}")
+        if device_class is DeviceClass.UNKNOWN:
+            self.apply_class(mac, from_identity(
+                vendor=device.vendor, hostname=device.hostname, model=device.model,
+                services=device.services, vendor_class=(ann.raw or {}).get("vendor_class"),
+            ))
+            device = self.devices.get_by_mac(mac) or device
 
         fragile, reason = self.fragile.classify(
             vendor=vendor,
@@ -331,7 +482,7 @@ class DiscoveryService:
             device_class=device.device_class,
             services=device.services,
         )
-        if fragile and not device.fragile:
+        if fragile and not device.fragile and not owner_decided_fragile(device):
             self.devices.set_trust(device.device_id, device.trust, fragile=True, reason=reason)
         return None
 
@@ -339,6 +490,8 @@ class DiscoveryService:
     def apply_policy(self, now: float) -> list[DiscoveryEvent]:
         """Re-evaluate the grace policy. Emits ``device_silent``/``device_new`` events."""
         out: list[DiscoveryEvent] = []
+        if self.watching_since is None:
+            self.watching_since = now
         for device in self.devices.list(limit=2000):
             target = self.grace.state_for(device, now)
             if target is not device.trust:
@@ -370,7 +523,8 @@ class DiscoveryService:
                     )
                 else:
                     self.devices.set_trust(device.device_id, target)
-            if (now - device.last_seen) > 86400 and device.trust is TrustState.VERIFIED:
+            heard = max(device.last_seen, self.watching_since)
+            if (now - heard) > SILENT_AFTER_S and device.trust is TrustState.VERIFIED:
                 out.append(
                     DiscoveryEvent(
                         kind="device_silent",

@@ -235,7 +235,10 @@ class PiHealth:
                 continue  # the process ended, or we may not read it
         return False
 
-    def _cpu_temp(self) -> float:
+    def _cpu_temp(self) -> float | None:
+        """Degrees, or None without a sensor: the disk must still be watched on a virtual machine."""
+        if not Path(self.thermal_path).exists():
+            return None
         try:
             return int(Path(self.thermal_path).read_text().strip()) / 1000.0
         except (OSError, ValueError) as exc:
@@ -388,6 +391,25 @@ class PiIdentity:
         except OSError as exc:
             raise HalError(f"cannot read device serial from {self.source}", operation="identity.serial") from exc
         raise HalError("serial line not found", operation="identity.serial", detail=self.source)
+
+    def hostname(self) -> str | None:
+        return socket.gethostname() or None
+
+    def own_macs(self, net: Path = Path("/sys/class/net")) -> set[str]:
+        """Read every time: an interface can be added, or change its address, while running."""
+        macs: set[str] = set()
+        try:
+            interfaces = list(net.iterdir())
+        except OSError:
+            return macs
+        for interface in interfaces:
+            try:
+                mac = normalise_mac((interface / "address").read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                continue  # no address (a tunnel), or the interface just went away
+            if mac != "00:00:00:00:00:00":  # loopback
+                macs.add(mac)
+        return macs
 
 
 class PiAccessPoint:

@@ -40,7 +40,9 @@ def build(settings: Any, scenario: Any = None) -> HalBundle:
     helper = PrivilegedHelperClient(socket_path=getattr(settings, "helper_socket", "/run/sentrypi/helper.sock"))
     return HalBundle(
         mode="real",
-        packet_source=BridgeCapture(interface=bridge_cfg.get("bridge_if", "br0")),
+        packet_source=BridgeCapture(
+            interface=getattr(settings, "capture_interface", None) or bridge_cfg.get("bridge_if", "br0")
+        ),
         bridge=KernelBridge(bridge_cfg, helper),
         health=PiHealth(profile, data_dir=str(settings.data_dir)),
         watchdog=SystemdWatchdog(),

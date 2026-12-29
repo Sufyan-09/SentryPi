@@ -41,7 +41,14 @@ def local_hour(ts: float, tz: tzinfo | None = None) -> int:
 
 
 class Clock:
-    """Real wall clock, optionally accelerated by ``time_scale``."""
+    """Real wall clock, optionally accelerated by ``time_scale``.
+
+    Unaccelerated, it *is* the system clock, also when that is corrected (NTP after boot, a
+    virtual machine that was suspended). The kernel stamps captured packets with the system
+    clock, so a clock that kept its own count would place every packet in the past or the
+    future after a correction, and the rules would not find them in their windows. The price
+    is that ``now()`` can go back; ``Application`` handles that in ``_follow_clock``.
+    """
 
     def __init__(
         self, time_scale: float = 1.0, epoch: float | None = None, *, tz: tzinfo | None = None
@@ -51,10 +58,13 @@ class Clock:
         self.time_scale = float(time_scale)
         self._epoch = _time.time() if epoch is None else float(epoch)
         self._monotonic_origin = _time.monotonic()
+        self._follows_system = epoch is None and self.time_scale == 1.0
         self.tz = tz
 
     def now(self) -> float:
         """Unix timestamp, scaled."""
+        if self._follows_system:
+            return _time.time()
         elapsed = _time.monotonic() - self._monotonic_origin
         return self._epoch + elapsed * self.time_scale
 

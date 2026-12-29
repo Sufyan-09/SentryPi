@@ -65,7 +65,7 @@ def test_self_protection_reports_the_truth_not_a_green_tick(monitor):
     snapshot = monitor().check(NOW)
     protection = snapshot.self_protection
     assert "boot_read_only" in protection and "luks" in protection
-    assert protection["management_interface_separate"] is True
+    assert "management_interface_separate" not in protection, "it was never measured"
     assert protection["luks_state"]  # never blank: OQ-03 is undecided, say so
 
 

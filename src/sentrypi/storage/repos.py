@@ -95,7 +95,11 @@ class DeviceRepo:
         return None if row is None else self._row(row)
 
     def ensure(self, mac: str, *, ip: str | None = None, ts: float | None = None, **fields: Any) -> Device:
-        """Get-or-create by MAC. The one entry point discovery should use."""
+        """Get-or-create by MAC. The one entry point discovery should use.
+
+        ``ts`` is when the device sent the frame this comes from. ``last_seen`` only moves
+        forward: a clock that was set back does not make a device look unseen.
+        """
         mac = normalise_mac(mac)
         existing = self.get_by_mac(mac)
         now = ts if ts is not None else _now()
@@ -105,7 +109,7 @@ class DeviceRepo:
             for key, value in fields.items():
                 if value is not None and getattr(existing, key, None) != value:
                     setattr(existing, key, value)
-            existing.last_seen = now
+            existing.last_seen = max(existing.last_seen, now)
             self._touch(existing)
             return existing
         # Drop explicit ``None`` values: they mean "nothing learned this time", and
@@ -126,7 +130,7 @@ class DeviceRepo:
         self.db.execute(
             """
             UPDATE devices SET ip=?, hostname=COALESCE(?, hostname), vendor=COALESCE(?, vendor),
-                model=COALESCE(?, model), device_class=?, last_seen=?, services=?, labels=?
+                model=COALESCE(?, model), device_class=?, last_seen=MAX(last_seen, ?), services=?, labels=?
             WHERE device_id=?
             """,
             (
@@ -134,6 +138,32 @@ class DeviceRepo:
                 device.last_seen, _j(device.services), _j(device.labels), device.device_id,
             ),
         )
+
+    def record_activity(self, seen: Sequence[tuple[str, float, str | None]]) -> None:
+        """Advance ``last_seen`` for ``(mac, ts, ip)`` rows in one transaction.
+
+        ``last_seen`` never moves back and ``first_seen`` is not touched. ``ip`` is None
+        when nothing new was learned. A MAC that is not registered is ignored.
+        """
+        with self.db.transaction():
+            self.db.executemany(
+                "UPDATE devices SET last_seen=MAX(last_seen, ?), ip=COALESCE(?, ip) WHERE mac=?",
+                [(ts, ip, mac) for mac, ts, ip in seen],
+            )
+
+    def set_class(self, device_id: str, device_class: DeviceClass, *, source: str, reason: str) -> None:
+        self.db.execute(
+            "UPDATE devices SET device_class=?, class_source=?, class_reason=? WHERE device_id=?",
+            (device_class.value, source, reason, device_id),
+        )
+
+    def holder_of_ip(self, ip: str, since: float) -> str | None:
+        """MAC of the device that used ``ip`` most recently, if that was after ``since``."""
+        mac = self.db.scalar(
+            "SELECT mac FROM devices WHERE ip=? AND last_seen>=? ORDER BY last_seen DESC LIMIT 1",
+            (ip, since),
+        )
+        return None if mac is None else str(mac)
 
     def set_trust(self, device_id: str, trust: TrustState, *, fragile: bool | None = None,
                   reason: str | None = None) -> None:
@@ -225,6 +255,8 @@ class DeviceRepo:
             labels=_loads(row["labels"], []),
             notes=row["notes"],
             name=row["name"],
+            class_source=row["class_source"],
+            class_reason=row["class_reason"],
         )
 
 
@@ -366,7 +398,10 @@ class AlertRepo:
         self.db = db
 
     def insert(self, alert: Alert, *, cooldown_s: int = 0) -> bool:
-        """Insert unless an identical ``dedup_key`` fired inside ``cooldown_s``.
+        """Insert unless an identical ``dedup_key`` fired within ``cooldown_s`` of it.
+
+        Only alerts near this one in time count. One stamped far in the future, by a clock
+        that has since been set back, must not silence every later alert until then.
 
         Returns True when a new row was written. Deduplication is what makes
         "fires exactly once per qualifying episode" true (T-SR-*).
@@ -381,8 +416,8 @@ class AlertRepo:
             )
         if alert.dedup_key and cooldown_s > 0:
             existing = self.db.query_one(
-                "SELECT ts FROM alerts WHERE dedup_key=? AND ts >= ? ORDER BY ts DESC LIMIT 1",
-                (alert.dedup_key, alert.ts - cooldown_s),
+                "SELECT ts FROM alerts WHERE dedup_key=? AND ts BETWEEN ? AND ? LIMIT 1",
+                (alert.dedup_key, alert.ts - cooldown_s, alert.ts + cooldown_s),
             )
             if existing is not None:
                 return False
@@ -482,11 +517,23 @@ class AlertRepo:
     def count(self) -> int:
         return int(self.db.scalar("SELECT COUNT(*) FROM alerts") or 0)
 
-    def counts_by_severity(self, since_ts: float) -> dict[str, int]:
+    def counts_by_severity(
+        self, since_ts: float | None = None, statuses: Sequence[str] | None = None
+    ) -> dict[str, int]:
+        """Alerts per severity, zeros included. The one query behind every severity summary."""
+        where = "1=1"
+        params: builtins.list[Any] = []
+        if since_ts is not None:
+            where += " AND ts>=?"
+            params.append(since_ts)
+        if statuses is not None:
+            where += f" AND status IN ({','.join('?' for _ in statuses)})"
+            params.extend(statuses)
         rows = self.db.query(
-            "SELECT severity, COUNT(*) AS n FROM alerts WHERE ts>=? GROUP BY severity", (since_ts,)
+            f"SELECT severity, COUNT(*) AS n FROM alerts WHERE {where} GROUP BY severity",  # noqa: S608  # nosec B608
+            params,
         )
-        return {r["severity"]: int(r["n"]) for r in rows}
+        return {**{s.value: 0 for s in Severity}, **{r["severity"]: int(r["n"]) for r in rows}}
 
     def purge_before(self, cutoff_ts: float) -> int:
         self.db.execute(
