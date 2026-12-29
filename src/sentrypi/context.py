@@ -220,6 +220,7 @@ class Application:
             device_name_lookup=self._name_of,
             profile_lookup=self._profile_of,
             tz=self.tz,
+            last_alert=lambda key, after, until: self.alerts.last_ts(key, after=after, until=until),
         )
         self.mitre.verify_coverage(
             [s.id for s in self.rules.specs],

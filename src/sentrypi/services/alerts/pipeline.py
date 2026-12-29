@@ -78,9 +78,10 @@ class AlertPipeline:
         """Process one detection. Returns the stored alert, or None if deduplicated.
 
         A detector with its own cooldown decides when an alert may repeat. Storage must not
-        silence what it lets through, so it never waits longer than that. A longer one is not
-        applied here: storage only sees such a repeat after a restart, when the detector has
-        forgotten, and then ``STORE_COOLDOWN_S`` still holds.
+        silence what it lets through, so it never waits longer than that. A longer one is the
+        detector's business, also after a restart (``RuleEngine._remembered_alert``). Storage
+        looks both ways in time, and applying a day-long cooldown there would let one alert
+        from a clock that was a day ahead silence a day of real ones.
         """
         if cooldown_s is None:
             own = detection.cooldown_s
@@ -183,6 +184,9 @@ class AlertPipeline:
         details = check_alert(event)
         signature_id, gid = details["signature_id"], details["gid"]
         rule_id = f"{gid}:{signature_id}"
+        # A signature id is only unique within its generator. Generator 1, which is nearly
+        # every rule, keeps the form that stored alerts already have.
+        identity = str(signature_id) if gid == 1 else f"g{gid}-{signature_id}"
         category, sev = details["category"], details["severity"]
         severity = {1: Severity.CRITICAL, 2: Severity.HIGH, 3: Severity.MEDIUM}.get(sev, Severity.LOW)
         src_ip = event.get("src_ip")
@@ -202,7 +206,7 @@ class AlertPipeline:
         # its acknowledgement). The event time in microseconds tells them apart, while
         # an EVE line read twice still maps to the same row.
         if event.get("flow_id") is not None:
-            alert_id = f"suri-{signature_id}-{event.get('flow_id')}-{round(ts * 1_000_000)}"
+            alert_id = f"suri-{identity}-{event.get('flow_id')}-{round(ts * 1_000_000)}"
         else:
             alert_id = new_id("suri-")  # no flow to anchor on; never collide
         alert = Alert(
@@ -240,7 +244,7 @@ class AlertPipeline:
                 "interface": event.get("in_iface"),
                 "mitre": [],
             },
-            dedup_key=f"suricata|{signature_id}|{src_ip}",
+            dedup_key=f"suricata|{identity}|{src_ip}",
         )
         # SentryPi's own signatures carry their techniques in the catalogue (applied in
         # submit); the category map is for other rulesets such as Emerging Threats.

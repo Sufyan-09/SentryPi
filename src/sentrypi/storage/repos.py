@@ -476,6 +476,13 @@ class AlertRepo:
         )
         return True
 
+    def last_ts(self, dedup_key: str, *, after: float, until: float) -> float | None:
+        """When this alert was last stored in ``(after, until]``, or None."""
+        ts = self.db.scalar(
+            "SELECT MAX(ts) FROM alerts WHERE dedup_key=? AND ts>? AND ts<=?", (dedup_key, after, until)
+        )
+        return None if ts is None else float(ts)
+
     def get(self, alert_id: str) -> Alert | None:
         row = self.db.query_one("SELECT * FROM alerts WHERE alert_id=?", (alert_id,))
         return None if row is None else self._row(row)
@@ -1023,11 +1030,12 @@ class NetworkEventRepo:
             tuple(_j(e.get("data") or {}) if c == "data" else e.get(c) for c in _NETEV_COLUMNS)
             for e in events
         ]
-        self.db.executemany(
-            f"INSERT INTO network_events ({', '.join(_NETEV_COLUMNS)}) "  # noqa: S608  # nosec B608 - fixed column names
-            f"VALUES ({', '.join('?' for _ in _NETEV_COLUMNS)})",
-            rows,
-        )
+        with self.db.transaction():  # all or none, so a failed batch can be tried again
+            self.db.executemany(
+                f"INSERT INTO network_events ({', '.join(_NETEV_COLUMNS)}) "  # noqa: S608  # nosec B608 - fixed column names
+                f"VALUES ({', '.join('?' for _ in _NETEV_COLUMNS)})",
+                rows,
+            )
         return len(rows)
 
     def search(

@@ -168,6 +168,16 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **A restart shortened long cooldowns** to 15 minutes, because the rules engine forgot its last
+  alerts. It now looks them up, ignoring alerts that lie in the future after a clock correction.
+- **Unreadable lines in Zeek, Pi-hole and AdGuard logs** no longer stop the tick and lose the lines
+  read with them, and one Zeek record that cannot be stored no longer takes its batch along.
+- **SR-09 and SR-28** counted malformed destinations as different addresses. They are left out;
+  multicast and broadcast destinations still count.
+- **Suricata alerts of two generators with the same signature id** suppressed and could overwrite
+  each other.
+- **SR-20 blamed the former holder of an address** when one of its ARP frames was read late. The
+  time of the frames decides now, not the order in which they are read.
 - **Repeated alerts were raised but not stored.** Storage waited 15 minutes, the last instant
   included, whatever the rule's own cooldown said. SR-05 and SR-21 (10 minutes) and seven
   15-minute rules lost repeats that way. A rule's `cooldown_s` now decides; no value changed.

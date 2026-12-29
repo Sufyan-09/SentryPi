@@ -81,6 +81,18 @@ class _Flow:
 
 
 @dataclass(slots=True)
+class _Claim:
+    """Who holds an IP address, by the ARP frames that named it."""
+
+    mac: str
+    since: float
+    last: float
+    #: The holder before, whose loss of the address has been reported, and its last claim.
+    replaced: str | None = None
+    replaced_last: float = 0.0
+
+
+@dataclass(slots=True)
 class _Resumption:
     """A device that started sending again after a quiet period."""
 
@@ -98,7 +110,7 @@ class MetricAggregator:
         self.mac_to_device = mac_to_device or (lambda mac: None)
         self._acc: dict[str, _Accumulator] = defaultdict(_Accumulator)
         self._last_rollup: dict[str, float] = {}
-        self._ip_to_mac: dict[str, str] = {}
+        self._claims: dict[str, _Claim] = {}
         self._counts: dict[str, int] = defaultdict(int)
         self._contacts: dict[str, dict[str, float]] = defaultdict(dict)
         # Outside conversations that have no handshake (UDP, ICMP): when each was last active.
@@ -122,21 +134,7 @@ class MetricAggregator:
         # -- ARP: identity conflicts are a L2 attack shape (SR-20)
         if meta.proto == "arp":
             if meta.src_ip and meta.src_mac:
-                previous = self._ip_to_mac.get(meta.src_ip)
-                if previous and previous != meta.src_mac:
-                    out.append(
-                        Observation(
-                            kind="arp_conflict",
-                            device_id=device_id,
-                            ts=ts,
-                            fields={
-                                "ip": meta.src_ip,
-                                "mac_a": previous,
-                                "mac_b": meta.src_mac,
-                            },
-                        )
-                    )
-                self._ip_to_mac[meta.src_ip] = meta.src_mac
+                out.extend(self._claim(device_id, meta.src_ip, meta.src_mac, ts))
             return out
 
         # -- DNS (SR-10, SR-11, SR-15)
@@ -213,6 +211,46 @@ class MetricAggregator:
         for obs in out:
             self._counts[obs.kind] += obs.count
         return out
+
+    def _claim(self, device_id: str, ip: str, mac: str, ts: float) -> list[Observation]:
+        """SR-20: conflicts that a machine naming ``ip`` as its own gives rise to.
+
+        A conflict is held against the machine that claims an address *after* another one.
+        Frames can be read out of order, so "after" goes by their time: a frame read late, in
+        which the former holder names the address it still had then, is no new conflict.
+        """
+        def conflict(blamed: str, earlier: str, later: str, at: float) -> Observation:
+            return Observation(kind="arp_conflict", device_id=blamed, ts=at,
+                               fields={"ip": ip, "mac_a": earlier, "mac_b": later})
+
+        held = self._claims.get(ip)
+        if held is None:
+            self._claims[ip] = _Claim(mac, ts, ts)
+            return []
+        if ts >= held.last:
+            if mac == held.mac:
+                held.last = ts
+                return []
+            self._claims[ip] = _Claim(mac, ts, ts, held.mac, held.last)
+            return [conflict(device_id, held.mac, mac, ts)]
+        if mac == held.mac:
+            held.since = min(held.since, ts) if held.replaced is None else held.since
+            return []
+        holder = self.mac_to_device(held.mac) or f"mac:{held.mac}"
+        if ts >= held.since:  # in between two claims of the holder: both took it from the other
+            found = [conflict(device_id, held.mac, mac, ts), conflict(holder, mac, held.mac, held.last)]
+            held.since, held.replaced, held.replaced_last = held.last, mac, ts
+            return found
+        if held.replaced is None:
+            held.replaced, held.replaced_last = mac, ts
+            return [conflict(holder, mac, held.mac, held.since)]
+        if mac == held.replaced:
+            held.replaced_last = max(held.replaced_last, ts)
+            return []  # it had the address then, and its loss has been reported
+        if ts >= held.replaced_last:  # a third machine, between the two
+            return [conflict(device_id, held.replaced, mac, ts)]
+        before = self.mac_to_device(held.replaced) or f"mac:{held.replaced}"
+        return [conflict(before, mac, held.replaced, held.replaced_last)]
 
     # ------------------------------------------------------------------
     def device_for(self, meta: PacketMeta) -> str | None:
@@ -403,7 +441,7 @@ class MetricAggregator:
     def reset(self) -> None:
         self._acc.clear()
         self._last_rollup.clear()
-        self._ip_to_mac.clear()
+        self._claims.clear()
         self._counts.clear()
         self._contacts.clear()
         self._talks.clear()
@@ -592,6 +630,19 @@ class LineTailer:
         return lines
 
 
+def parse_json(line: str) -> Any:
+    """The JSON value of a log line, or None if it cannot be read.
+
+    Not only ``JSONDecodeError`` means that: a number of thousands of digits and very deep
+    nesting raise a plain ``ValueError`` and ``RecursionError``. The tailer's position is
+    already saved, so letting one out would lose every other line read with it.
+    """
+    try:
+        return json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+
+
 class JsonLineTailer(LineTailer):
     """Follows a JSON-lines log file (see :class:`LineTailer`).
 
@@ -618,13 +669,7 @@ class JsonLineTailer(LineTailer):
             line = line.strip()
             if not line:
                 continue
-            try:
-                record = json.loads(line)
-            except (ValueError, RecursionError):
-                # Not only JSONDecodeError: a number of thousands of digits and very deep
-                # nesting raise these. The position is already saved, so letting one out
-                # would lose every other line read with it.
-                record = None
+            record = parse_json(line)
             if not isinstance(record, dict):
                 self.malformed += 1
                 log.debug("skipping malformed line in %s (%d so far)", self.path, self.malformed)

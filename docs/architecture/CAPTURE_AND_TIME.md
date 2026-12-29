@@ -80,6 +80,8 @@ system clock too, so the two agree after a correction.
   is lost, and attacks that span the change can go below a limit.
 * Housekeeping (health, retention, training, feed and backup checks) goes on.
 * An alert stamped in the future does not silence the same alert now.
+* A rule's cooldown survives a restart: the engine looks up when it last alerted. A machine that
+  starts with a clock that is behind can therefore hold a repeat back until the time is set.
 
 **When the clock jumps ahead**, or the machine was suspended for more than 5 minutes, nobody
 listened in between, so no device is reported as silent for that time.

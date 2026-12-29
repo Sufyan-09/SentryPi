@@ -235,10 +235,14 @@ class RuleEngine:
         device_name_lookup: Callable[[str], str | None] | None = None,
         profile_lookup: Callable[[str], frozenset[str]] | None = None,
         tz: tzinfo | None = None,
+        last_alert: Callable[[str, float, float], float | None] | None = None,
     ) -> None:
         self.specs = list(specs)
         # Zone used by time_box rules; None = the host's local time (appliance default).
         self.tz = tz
+        # (dedup key, after, until) -> when that alert was last stored in that time. Lets a
+        # cooldown outlast a restart; None = only this engine's own memory counts.
+        self.last_alert = last_alert
         self.metric_repo = metric_repo
         self.blocklists: dict[str, set[str]] = blocklists or {}
         # Per list and IP version: sorted, non-overlapping (first, last) addresses.
@@ -365,9 +369,10 @@ class RuleEngine:
             return
         for spec in self._specs_by_kind.get(obs.kind, ()):
             if _fields_match(spec, obs.fields):
-                if spec.group_by and _group_value(spec.group_by, obs.fields) is None:
+                unusable = _unusable_field(spec, obs.fields)
+                if unusable is not None:
                     if not self.incomplete[spec.id]:
-                        log.warning("rule %s: left out an event without a valid %s", spec.id, spec.group_by)
+                        log.warning("rule %s: left out an event without a valid %s", spec.id, unusable)
                     self.incomplete[spec.id] += obs.count
                     continue
                 key = (spec.id, obs.device_id)
@@ -500,7 +505,8 @@ class RuleEngine:
             if not COMPARATORS[spec.comparator](count, spec.threshold):
                 continue
             if spec.distinct_field:
-                distinct = len({str(e.fields.get(spec.distinct_field)) for e in matched if e.fields.get(spec.distinct_field)})
+                values = {_distinct_value(spec.distinct_field, event.fields) for event in matched}
+                distinct = len(values - {None})
                 if not COMPARATORS[spec.comparator](distinct, spec.distinct_threshold):
                     continue
                 extra = {**extra, "distinct": distinct, "field": spec.distinct_field}
@@ -574,7 +580,12 @@ class RuleEngine:
         if profile and profile not in self.profile_lookup(device_id):
             return []
         key = (spec.id, device_id)
+        dedup_key = f"rules|{spec.id}|{device_id}"
         last = self._last_fired.get(key)
+        if last is None:
+            last = self._remembered_alert(spec, dedup_key, now)
+            if last is not None:
+                self._last_fired[key] = last
         if last is not None and (now - last) < spec.cooldown_s:
             if spec.contaminates:
                 self.ongoing.append((device_id, spec.id))
@@ -601,7 +612,7 @@ class RuleEngine:
                 "metric": spec.metric,
                 **extra,
             },
-            dedup_key=f"rules|{spec.id}|{device_id}",
+            dedup_key=dedup_key,
         )
         return [
             Detection(
@@ -609,6 +620,24 @@ class RuleEngine:
                 cooldown_s=spec.cooldown_s,
             )
         ]
+
+    def _remembered_alert(self, spec: RuleSpec, dedup_key: str, now: float) -> float | None:
+        """When the rule last alerted before this engine started, if that is still cooling down.
+
+        Asked when the rule is about to fire, not at start: a machine without a battery-backed
+        clock can start with a wrong time. An alert from the future says nothing about now, and
+        neither does a database that cannot answer; the rule then fires, because an alert too
+        many is better than one too few.
+        """
+        if self.last_alert is None:
+            return None
+        try:
+            last = self.last_alert(dedup_key, now - spec.cooldown_s - 1, now)
+        except Exception:  # noqa: BLE001
+            log.exception("cannot look up the last alert of rule %s", spec.id)
+            return None
+        # The engine's own comparison, so that rounding cannot tell the two apart.
+        return last if last is not None and 0 <= now - last < spec.cooldown_s else None
 
     # -- introspection -----------------------------------------------------
     def recent_values(self, device_id: str, metric: str, now: float, window_s: int) -> float:
@@ -644,6 +673,32 @@ def _top_destinations(events: Iterable[_Event]) -> list[dict[str, Any]]:
             for (ip, port), n in counts.most_common(MAX_DESTINATIONS)]
 
 
+def _unusable_field(spec: RuleSpec, fields: dict[str, Any]) -> str | None:
+    """The field that a rule about addresses needs and this event does not have, or None."""
+    if spec.group_by and _group_value(spec.group_by, fields) is None:
+        return spec.group_by
+    name = spec.distinct_field
+    if name and name.endswith("_ip") and _distinct_value(name, fields) is None:
+        return name
+    return None
+
+
+def _distinct_value(name: str, fields: dict[str, Any]) -> str | None:
+    """What an event adds to a count of *different* values, or None when it does not say.
+
+    A sweep or a flood (SR-09, SR-28) can be aimed at any address, multicast and broadcast
+    included, so every well-formed one counts. Only 0.0.0.0 and ``::`` mean "no address".
+    ``_group_value`` is stricter, because it speaks of one machine.
+    """
+    value = fields.get(name)
+    if not value:
+        return None
+    if not name.endswith("_ip"):
+        return str(value)
+    address = _parse_address(value) if isinstance(value, str) else None
+    return None if address is None or address.is_unspecified else str(address)
+
+
 def _group_value(name: str, fields: dict[str, Any]) -> str | None:
     """What an event is grouped by, or None when it does not say.
 
@@ -656,21 +711,23 @@ def _group_value(name: str, fields: dict[str, Any]) -> str | None:
         return None
     if not name.endswith("_ip"):
         return str(value)
-    return _host_address(value) if isinstance(value, str) else None
+    address = _parse_address(value) if isinstance(value, str) else None
+    if (address is None or address.is_unspecified or address.is_multicast or address.is_loopback
+            or address == _LIMITED_BROADCAST):
+        return None
+    return str(address)
 
 
 @lru_cache(maxsize=65536)
-def _host_address(text: str) -> str | None:
+def _parse_address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address, one form for every spelling of it, or None when it is not one."""
     try:
         address = ipaddress.ip_address(text)
     except ValueError:
         return None
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    if (address.is_unspecified or address.is_multicast or address.is_loopback
-            or address == _LIMITED_BROADCAST):
-        return None
-    return str(address)
+        return address.ipv4_mapped
+    return address
 
 
 def _fields_match(spec: RuleSpec, fields: dict[str, Any]) -> bool:
