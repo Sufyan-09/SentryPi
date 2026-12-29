@@ -31,6 +31,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import tzinfo
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,7 @@ MAX_REMEMBERED_MATCHES = 50_000
 MAX_DESTINATIONS = 5
 # Observations only ever made for packets the device itself sent.
 _OUTBOUND_KINDS = {"external_connection", "external_contact", "port_contact", "udp_large"}
+_LIMITED_BROADCAST = ipaddress.IPv4Address("255.255.255.255")
 # Match keys answered by the event's kind, the device registry or a blocklist rather
 # than by the event's own fields.
 _LOOKUP_KEYS = {"kind", "device_trust_in", "device_profile", "dst_ip_in", "dns_name_in"}
@@ -268,6 +270,8 @@ class RuleEngine:
         self._metric_step_s = {metric: min(sizes) / WINDOW_STEPS for metric, sizes in metric_windows.items()}
         self._last_fired: dict[tuple[str, str], float] = {}
         self._missing_warned: set[str] = set()
+        # Events left out per rule, because they do not say which address they are about.
+        self.incomplete: Counter[str] = Counter()
         self.skipped: dict[str, str] = {}
 
     # -- data sets ---------------------------------------------------------
@@ -361,6 +365,11 @@ class RuleEngine:
             return
         for spec in self._specs_by_kind.get(obs.kind, ()):
             if _fields_match(spec, obs.fields):
+                if spec.group_by and _group_value(spec.group_by, obs.fields) is None:
+                    if not self.incomplete[spec.id]:
+                        log.warning("rule %s: left out an event without a valid %s", spec.id, spec.group_by)
+                    self.incomplete[spec.id] += obs.count
+                    continue
                 key = (spec.id, obs.device_id)
                 window = self._event_windows.get(key)
                 if window is None:
@@ -483,7 +492,9 @@ class RuleEngine:
             if spec.group_by and matched:
                 groups: Counter[str] = Counter()
                 for event in matched:
-                    groups[str(event.fields.get(spec.group_by))] += event.count
+                    group = _group_value(spec.group_by, event.fields)
+                    if group is not None:  # always, since ``observe`` checked
+                        groups[group] += event.count
                 value, largest = groups.most_common(1)[0]
                 count, extra = float(largest), {spec.group_by: value}
             if not COMPARATORS[spec.comparator](count, spec.threshold):
@@ -594,7 +605,8 @@ class RuleEngine:
         )
         return [
             Detection(
-                alert=alert, dedup_key=alert.dedup_key or spec.id, contaminates=spec.contaminates
+                alert=alert, dedup_key=alert.dedup_key or spec.id, contaminates=spec.contaminates,
+                cooldown_s=spec.cooldown_s,
             )
         ]
 
@@ -630,6 +642,35 @@ def _top_destinations(events: Iterable[_Event]) -> list[dict[str, Any]]:
             counts[(str(event.fields["dst_ip"]), event.fields.get("dport"))] += event.count
     return [{"dst_ip": ip, "dst_port": port, "count": n}
             for (ip, port), n in counts.most_common(MAX_DESTINATIONS)]
+
+
+def _group_value(name: str, fields: dict[str, Any]) -> str | None:
+    """What an event is grouped by, or None when it does not say.
+
+    Events that all lack the value have nothing in common: counted as one group, they read
+    as hundreds of connections to "the same address". An address must be one that a single
+    machine can have, and different spellings of it are one group.
+    """
+    value = fields.get(name)
+    if value is None or value == "":
+        return None
+    if not name.endswith("_ip"):
+        return str(value)
+    return _host_address(value) if isinstance(value, str) else None
+
+
+@lru_cache(maxsize=65536)
+def _host_address(text: str) -> str | None:
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if (address.is_unspecified or address.is_multicast or address.is_loopback
+            or address == _LIMITED_BROADCAST):
+        return None
+    return str(address)
 
 
 def _fields_match(spec: RuleSpec, fields: dict[str, Any]) -> bool:

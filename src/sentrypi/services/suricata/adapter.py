@@ -11,7 +11,9 @@ tested on their own:
   survives rotation and truncation, leaves a partially written last line for the next
   poll, and keeps only ``event_type == "alert"`` records.
 * :meth:`AlertPipeline.handle_suricata` normalises one alert: severity, device
-  lookup, MITRE mapping, and a per-signature, per-flow ID and dedup key.
+  lookup, MITRE mapping, and a per-signature, per-flow ID and dedup key. It refuses a
+  record that is not a whole alert (:mod:`sentrypi.services.suricata.eve`), which is
+  counted in ``rejected``; the records after it are read as usual.
 
 Only **alert** records become alerts. Suricata's ``dns``/``http``/``tls``/``flow``
 records describe normal traffic, and turning each one into a dashboard alert would
@@ -39,13 +41,14 @@ from pathlib import Path
 from typing import Any
 
 from sentrypi.services.capture.aggregator import EveTailer
+from sentrypi.services.suricata.eve import MalformedEveAlert
 
 log = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
 class SuricataStatus:
-    """Read-only status of the Suricata adapter (shown under ``/api/v1/system``)."""
+    """Read-only status of the Suricata adapter (shown under ``/api/v1/status``)."""
 
     enabled: bool = False
     running: bool = False
@@ -54,6 +57,8 @@ class SuricataStatus:
     received: int = 0
     submitted: int = 0
     deduplicated: int = 0
+    #: Alert records refused because they do not say what matched or whose traffic it was.
+    rejected: int = 0
     errors: int = 0
     malformed_lines: int = 0
     last_alert_ts: float | None = None
@@ -138,6 +143,11 @@ class SuricataAdapter:
                 continue
             try:
                 alert = self.pipeline.handle_suricata(record, now=now)
+            except MalformedEveAlert as exc:
+                self.stats.rejected += 1
+                self.stats.last_error = f"refused an incomplete Suricata alert: {exc}"
+                log.warning("%s (%d so far)", self.stats.last_error, self.stats.rejected)
+                continue
             except Exception as exc:  # noqa: BLE001 - one bad record must not stop the rest
                 self.stats.errors += 1
                 self.stats.last_error = f"pipeline rejected a Suricata record: {exc}"

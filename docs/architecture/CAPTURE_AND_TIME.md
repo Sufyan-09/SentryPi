@@ -90,5 +90,13 @@ listened in between, so no device is reported as silent for that time.
 router puts its hardware address on packets it passes on from other networks. So an IP packet's
 source is used only for a device that has no address yet, never for a known router, and never if
 another device has that address. ARP replaces it, unless another device used the claimed address
-in the last 5 minutes. A router that answers ARP *for* other machines (proxy ARP) can still be
+in the last 5 minutes.
+
+The time of the ARP frame is stored with the address, and only a claim that is not older replaces
+it. Frames can be processed out of order, so arrival says nothing, and neither does `last_seen`,
+which any frame moves. Of two claims with the same time, the one that arrives last counts. When the
+clock goes back, address times that lie ahead of it are forgotten and the next claim is believed.
+Two active devices that swap addresses keep their old ones here until one is quiet for 5 minutes.
+
+A router that answers ARP *for* other machines (proxy ARP) can still be
 shown with one of their addresses.

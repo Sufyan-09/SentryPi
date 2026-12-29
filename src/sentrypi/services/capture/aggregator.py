@@ -620,7 +620,10 @@ class JsonLineTailer(LineTailer):
                 continue
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
+                # Not only JSONDecodeError: a number of thousands of digits and very deep
+                # nesting raise these. The position is already saved, so letting one out
+                # would lose every other line read with it.
                 record = None
             if not isinstance(record, dict):
                 self.malformed += 1

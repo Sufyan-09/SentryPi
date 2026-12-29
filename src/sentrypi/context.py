@@ -714,6 +714,7 @@ class Application:
         """Notice that the system clock was corrected, or that the machine was suspended."""
         previous, self._last_tick = self._last_tick, now
         if previous is None:
+            self.discovery.clock_went_back(now)  # it may have, while SentryPi was stopped
             return
         if now < previous:
             # "An hour since the last run" must not become "when the clock is there again".
@@ -732,6 +733,7 @@ class Application:
             self.traffic.forget_recent()
             self.visibility.restart(now)
             self.discovery.watching_since = now
+            self.discovery.clock_went_back(now)
         elif now - previous > CLOCK_GAP_S and self.is_live:
             log.warning("nothing was watched for %.0f s (suspended, or the clock was set)", now - previous)
             # Nobody listened in between, so nobody was silent.

@@ -13,6 +13,7 @@
 | | [`development/CI_CD.md`](development/CI_CD.md): every CI gate, running them locally, manual deployment |
 | | [`development/API_REFERENCE.md`](development/API_REFERENCE.md): all REST endpoints (generated) |
 | | [`development/CONFIGURATION.md`](development/CONFIGURATION.md): all `SENTRYPI_*` settings (generated) |
+| | [`development/STAGE16_CHANGE_LOG.md`](development/STAGE16_CHANGE_LOG.md): Stage 16 corrections, finding by finding, with what is still open |
 | Deployment | [`../deploy/README.md`](../deploy/README.md): installer, systemd units, privilege model |
 | | [`deployment/CADDY.md`](deployment/CADDY.md): TLS reverse proxy |
 | | [`deployment/BACKUP_AND_RESTORE.md`](deployment/BACKUP_AND_RESTORE.md) and [`deployment/DISASTER_RECOVERY.md`](deployment/DISASTER_RECOVERY.md) |

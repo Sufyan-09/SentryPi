@@ -94,11 +94,14 @@ class DeviceRepo:
         row = self.db.query_one("SELECT * FROM devices WHERE mac = ?", (mac,))
         return None if row is None else self._row(row)
 
-    def ensure(self, mac: str, *, ip: str | None = None, ts: float | None = None, **fields: Any) -> Device:
+    def ensure(self, mac: str, *, ip: str | None = None, ts: float | None = None,
+               ip_ts: float | None = None, **fields: Any) -> Device:
         """Get-or-create by MAC. The one entry point discovery should use.
 
         ``ts`` is when the device sent the frame this comes from. ``last_seen`` only moves
         forward: a clock that was set back does not make a device look unseen.
+
+        ``ip_ts`` is when the device itself named ``ip``; None if ``ip`` is a guess.
         """
         mac = normalise_mac(mac)
         existing = self.get_by_mac(mac)
@@ -111,6 +114,8 @@ class DeviceRepo:
                     setattr(existing, key, value)
             existing.last_seen = max(existing.last_seen, now)
             self._touch(existing)
+            if ip and ip_ts is not None:
+                self._confirm_ip(mac, ip_ts)
             return existing
         # Drop explicit ``None`` values: they mean "nothing learned this time", and
         # passing them to the dataclass would clobber a field's default (a None
@@ -124,7 +129,13 @@ class DeviceRepo:
             last_seen=now,
             **clean,
         )
-        return self.upsert(device)
+        stored = self.upsert(device)
+        if ip and ip_ts is not None:
+            self._confirm_ip(mac, ip_ts)
+        return stored
+
+    def _confirm_ip(self, mac: str, ip_ts: float) -> None:
+        self.db.execute("UPDATE devices SET ip_ts=? WHERE mac=?", (ip_ts, mac))
 
     def _touch(self, device: Device) -> None:
         self.db.execute(
@@ -140,16 +151,31 @@ class DeviceRepo:
         )
 
     def record_activity(self, seen: Sequence[tuple[str, float, str | None]]) -> None:
-        """Advance ``last_seen`` for ``(mac, ts, ip)`` rows in one transaction.
+        """Take in ``(mac, ts, ip)`` rows in one transaction: heard at ``ts``, using ``ip``.
 
-        ``last_seen`` never moves back and ``first_seen`` is not touched. ``ip`` is None
-        when nothing new was learned. A MAC that is not registered is ignored.
+        ``last_seen`` never moves back and ``first_seen`` is not touched. ``ip`` is None when
+        the frame did not name one. An address only replaces one that the device named
+        earlier. That is judged by the time of the claim, never by ``last_seen``, which any
+        frame moves. Of two claims from the same instant, the one that arrives last counts.
+        A MAC that is not registered is ignored.
         """
         with self.db.transaction():
             self.db.executemany(
-                "UPDATE devices SET last_seen=MAX(last_seen, ?), ip=COALESCE(?, ip) WHERE mac=?",
-                [(ts, ip, mac) for mac, ts, ip in seen],
+                "UPDATE devices SET last_seen=MAX(last_seen, ?) WHERE mac=?",
+                [(ts, mac) for mac, ts, _ip in seen],
             )
+            self.db.executemany(
+                "UPDATE devices SET ip=?, ip_ts=? WHERE mac=? AND (ip_ts IS NULL OR ip_ts<=?)",
+                [(ip, ts, mac, ts) for mac, ts, ip in seen if ip is not None],
+            )
+
+    def forget_future_addresses(self, now: float) -> None:
+        """Let the next claim replace an address that was confirmed after ``now``.
+
+        A clock that was wrong and has been set back leaves such times behind. Kept, they
+        would refuse every change of address until the clock is there again.
+        """
+        self.db.execute("UPDATE devices SET ip_ts=NULL WHERE ip_ts>?", (now,))
 
     def set_class(self, device_id: str, device_class: DeviceClass, *, source: str, reason: str) -> None:
         self.db.execute(
@@ -405,7 +431,10 @@ class AlertRepo:
         self.db = db
 
     def insert(self, alert: Alert, *, cooldown_s: int = 0) -> bool:
-        """Insert unless an identical ``dedup_key`` fired within ``cooldown_s`` of it.
+        """Insert unless an identical ``dedup_key`` fired less than ``cooldown_s`` from it.
+
+        At exactly ``cooldown_s`` the cooldown is over, as it is for the rule engine. The
+        difference is computed the way the engine does, so rounding cannot tell them apart.
 
         Only alerts near this one in time count. One stamped far in the future, by a clock
         that has since been set back, must not silence every later alert until then.
@@ -423,8 +452,10 @@ class AlertRepo:
             )
         if alert.dedup_key and cooldown_s > 0:
             existing = self.db.query_one(
-                "SELECT ts FROM alerts WHERE dedup_key=? AND ts BETWEEN ? AND ? LIMIT 1",
-                (alert.dedup_key, alert.ts - cooldown_s, alert.ts + cooldown_s),
+                "SELECT ts FROM alerts WHERE dedup_key=? AND ts BETWEEN ? AND ?"
+                " AND ABS(? - ts) < ? LIMIT 1",
+                (alert.dedup_key, alert.ts - cooldown_s - 1, alert.ts + cooldown_s + 1,
+                 alert.ts, cooldown_s),
             )
             if existing is not None:
                 return False

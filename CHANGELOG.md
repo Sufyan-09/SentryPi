@@ -168,6 +168,17 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **Repeated alerts were raised but not stored.** Storage waited 15 minutes, the last instant
+  included, whatever the rule's own cooldown said. SR-05 and SR-21 (10 minutes) and seven
+  15-minute rules lost repeats that way. A rule's `cooldown_s` now decides; no value changed.
+- **SR-26 without an address.** Events with a missing, malformed or impossible destination were
+  counted as connections to one address and could raise a critical alert. They are left out.
+- **A late ARP frame could put a device's old address back.** The time of the claim is stored with
+  the address (migration 006, one added column) and an older claim no longer replaces a newer one.
+  An address handed from one device to another within one write is followed too.
+- **Incomplete Suricata alerts** (no signature id, or no valid addresses for an IP packet) are
+  refused and counted in `rejected` instead of stored as "Suricata signature". One unreadable line
+  in a Suricata or Snort log no longer stops the tick and loses the lines read with it.
 - **Counts went stale with several tabs open.** The severity counts are pushed instead of asked
   for, each page paces its reloads by what the API says is left of the 30 requests a minute, a
   refused reload is repeated, and hidden tabs close their event stream. The limit is unchanged.

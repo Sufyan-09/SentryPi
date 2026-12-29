@@ -236,6 +236,8 @@ class Detection:
     # False when the detection says nothing about the device's traffic being abnormal,
     # so the anomaly baseline may keep learning from the period.
     contaminates: bool = True
+    # The detector's own cooldown, which it has already applied; None if it has none.
+    cooldown_s: int | None = None
 
     def __post_init__(self) -> None:
         if not self.alert.dedup_key:

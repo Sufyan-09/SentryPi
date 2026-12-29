@@ -19,6 +19,7 @@ Ordering matters and is deliberate:
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime
 from typing import Any
 
@@ -30,12 +31,15 @@ from sentrypi.core.events import (
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
 from sentrypi.services.alerts.mitre import MitreMapper
+from sentrypi.services.suricata.eve import check_alert
 from sentrypi.storage.repos import AlertRepo, DeviceRepo
 
 log = logging.getLogger(__name__)
 
 # Severity at or above which a push notification is sent (FR-23).
 NOTIFY_THRESHOLD = Severity.HIGH
+# How long the same alert is not stored again, unless its detector asks for less.
+STORE_COOLDOWN_S = 900
 
 
 class AlertPipeline:
@@ -68,8 +72,19 @@ class AlertPipeline:
         }
 
     # ------------------------------------------------------------------
-    def submit(self, detection: Detection, *, now: float, cooldown_s: int = 900) -> Alert | None:
-        """Process one detection. Returns the stored alert, or None if deduplicated."""
+    def submit(
+        self, detection: Detection, *, now: float, cooldown_s: int | None = None
+    ) -> Alert | None:
+        """Process one detection. Returns the stored alert, or None if deduplicated.
+
+        A detector with its own cooldown decides when an alert may repeat. Storage must not
+        silence what it lets through, so it never waits longer than that. A longer one is not
+        applied here: storage only sees such a repeat after a restart, when the detector has
+        forgotten, and then ``STORE_COOLDOWN_S`` still holds.
+        """
+        if cooldown_s is None:
+            own = detection.cooldown_s
+            cooldown_s = STORE_COOLDOWN_S if own is None else min(own, STORE_COOLDOWN_S)
         alert = detection.alert
         self.stats["received"] += 1
 
@@ -160,10 +175,15 @@ class AlertPipeline:
             self.bus.publish(EV_ALERT_TRANSLATED, alert.to_dict())
 
     def handle_suricata(self, event: dict[str, Any], *, now: float) -> Alert | None:
-        """Normalise one ``eve.json`` alert record into the pipeline (FR-11)."""
-        signature = event.get("alert", {}).get("signature", "Suricata signature")
-        category = event.get("alert", {}).get("category", "")
-        sev = int(event.get("alert", {}).get("severity", 3))
+        """Normalise one ``eve.json`` alert record into the pipeline (FR-11).
+
+        Raises ``MalformedEveAlert`` for a record that does not say which signature matched
+        or whose traffic it was; nothing is stored for it.
+        """
+        details = check_alert(event)
+        signature_id, gid = details["signature_id"], details["gid"]
+        rule_id = f"{gid}:{signature_id}"
+        category, sev = details["category"], details["severity"]
         severity = {1: Severity.CRITICAL, 2: Severity.HIGH, 3: Severity.MEDIUM}.get(sev, Severity.LOW)
         src_ip = event.get("src_ip")
         # The home device is the source of outbound alerts and the destination of
@@ -175,9 +195,6 @@ class AlertPipeline:
             device = next((by_ip[a] for a in addresses if a in by_ip), None)
         # flow_id alone is shared by every signature that fires on one flow; using
         # it as the primary key let a second alert overwrite the first.
-        signature_id = event.get("alert", {}).get("signature_id")
-        gid = event.get("alert", {}).get("gid", 1)
-        rule_id = f"{gid}:{signature_id}" if signature_id is not None else None
         ts = _eve_timestamp(event.get("timestamp"), now)
         # The ID names one alert *event*. Signature + flow alone is not enough: the same
         # signature can fire again on a long flow after the cooldown, and alerts are
@@ -192,7 +209,7 @@ class AlertPipeline:
             alert_id=alert_id,
             ts=ts,
             severity=severity,
-            title=signature,
+            title=details["signature"] or f"Suricata signature {rule_id}",
             description=f"Signature match from the intrusion detection engine ({category or 'uncategorised'}).",
             source="suricata",
             device_id=device.device_id if device else None,
@@ -205,9 +222,9 @@ class AlertPipeline:
                 "classification": category,
                 "signature_id": signature_id,
                 "gid": gid,
-                "rev": event.get("alert", {}).get("rev"),
+                "rev": details.get("rev"),
                 "priority": sev,
-                "action": event.get("alert", {}).get("action"),
+                "action": details.get("action"),
                 "src_ip": src_ip,
                 "src_port": event.get("src_port"),
                 # dst_* as the other sensors write it; dest_* as Suricata does.
@@ -223,7 +240,7 @@ class AlertPipeline:
                 "interface": event.get("in_iface"),
                 "mitre": [],
             },
-            dedup_key=f"suricata|{event.get('alert', {}).get('signature_id')}|{src_ip}",
+            dedup_key=f"suricata|{signature_id}|{src_ip}",
         )
         # SentryPi's own signatures carry their techniques in the catalogue (applied in
         # submit); the category map is for other rulesets such as Emerging Threats.
@@ -242,7 +259,7 @@ def _eve_timestamp(value: Any, fallback: float) -> float:
     if isinstance(value, bool):
         return fallback
     if isinstance(value, int | float):
-        return float(value)
+        return float(value) if math.isfinite(value) else fallback
     if isinstance(value, str) and value:
         for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
             try:
