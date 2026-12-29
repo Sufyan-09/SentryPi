@@ -146,6 +146,8 @@ class RemediationService:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Execute a previously requested action. The only path that touches the bridge."""
+        if self.unavailable:
+            raise RemediationError(self.unavailable)
         now = now if now is not None else time.time()
         record = self.pending.get(action_id)
         if record is None:
@@ -221,6 +223,8 @@ class RemediationService:
     # rollback
     # ------------------------------------------------------------------
     def rollback(self, action_id: str, *, actor: str, now: float | None = None) -> dict[str, Any]:
+        if self.unavailable:
+            raise RemediationError(self.unavailable)
         now = now if now is not None else time.time()
         original = self.pending.get(action_id)
         if original is None:

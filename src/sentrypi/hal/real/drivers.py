@@ -235,7 +235,10 @@ class PiHealth:
                 continue  # the process ended, or we may not read it
         return False
 
-    def _cpu_temp(self) -> float:
+    def _cpu_temp(self) -> float | None:
+        """Degrees, or None without a sensor: the disk must still be watched on a virtual machine."""
+        if not Path(self.thermal_path).exists():
+            return None
         try:
             return int(Path(self.thermal_path).read_text().strip()) / 1000.0
         except (OSError, ValueError) as exc:

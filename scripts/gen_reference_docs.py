@@ -52,7 +52,7 @@ DESCRIPTIONS = {
     ("GET", "/api/v1/alerts/<alert_id>/history"): "Who changed an alert's status, when, and why",
     ("GET", "/api/v1/alerts/mutes"): "Active alert mutes",
     ("DELETE", "/api/v1/alerts/mutes/<mute_id>"): "Lift a mute early (recorded)",
-    ("GET", "/api/v1/alerts/summary"): "Alert counts by severity for 24 h and 7 days",
+    ("GET", "/api/v1/alerts/summary"): "Alert counts by severity: open, 24 h and 7 days. The event stream pushes the same as `alert.summary`",
     ("GET", "/api/v1/remediation/actions"): "Which remediation actions this HAL can perform",
     ("GET", "/api/v1/remediation/pending"): "Requested actions awaiting confirmation",
     ("POST", "/api/v1/remediation/request"): "Phase 1: request an action; returns a confirm token (nothing is changed yet)",

@@ -30,7 +30,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/alerts/<alert_id>/status` | session | default | Acknowledge, resolve, dismiss or reopen an alert; optionally mute its kind |
 | `GET` | `/alerts/mutes` | session | default | Active alert mutes |
 | `DELETE` | `/alerts/mutes/<mute_id>` | session | default | Lift a mute early (recorded) |
-| `GET` | `/alerts/summary` | session | default | Alert counts by severity for 24 h and 7 days |
+| `GET` | `/alerts/summary` | session | default | Alert counts by severity: open, 24 h and 7 days. The event stream pushes the same as `alert.summary` |
 | `POST` | `/auth/change-password` | session | default | Rotate the password; revokes all other sessions |
 | `GET` | `/auth/csrf` | session | default | Return a CSRF token for cookie-authenticated state-changing requests |
 | `POST` | `/auth/login` | public | 5 per minute | Username + password (+ `totp` code if enabled); sets the session cookie |

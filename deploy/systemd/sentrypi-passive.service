@@ -1,0 +1,46 @@
+# SentryPi in a passive placement: it listens on one interface and changes nothing.
+# Install it as sentrypi.service (deploy/install.sh --passive <interface> does this).
+# Unlike sentrypi.service it needs no helper, no CAP_NET_ADMIN and no bridge.
+[Unit]
+Description=SentryPi home network security monitor (passive)
+Documentation=file:///opt/sentrypi/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+Conflicts=sentrypi-helper.service
+
+[Service]
+Type=simple
+User=sentrypi
+Group=sentrypi
+WorkingDirectory=/opt/sentrypi
+Environment=SENTRYPI_HAL=real
+Environment=SENTRYPI_ENV=prod
+Environment=SENTRYPI_TOPOLOGY=passive
+Environment=SENTRYPI_DATA_DIR=/var/lib/sentrypi
+Environment=SENTRYPI_DB_PATH=/var/lib/sentrypi/sentrypi.db
+Environment=SENTRYPI_CONFIG_DIR=/opt/sentrypi/config
+Environment=PYTHONUNBUFFERED=1
+# Holds SENTRYPI_SECRET_KEY and SENTRYPI_CAPTURE_INTERFACE. SentryPi refuses to start
+# without either. deploy/passive.env.example lists what else belongs here.
+EnvironmentFile=/etc/sentrypi.env
+ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --port 5000 --no-simulate
+Restart=on-failure
+RestartSec=3
+
+# Opening a packet socket is the only privilege it has.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/sentrypi
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_PACKET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

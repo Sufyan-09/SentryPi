@@ -821,16 +821,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @get("/api/v1/alerts/summary")
     def alert_summary():
-        now = ctx.clock.now()
-        return _ok(
-            {
-                "now": now,
-                "open": ctx.alerts.counts_by_severity(statuses=OPEN_ALERT_STATUSES),
-                "last_24h": ctx.alerts.counts_by_severity(now - 86400),
-                "last_7d": ctx.alerts.counts_by_severity(now - 7 * 86400),
-                "pending_translation": len(ctx.alerts.pending_translation(50)),
-            }
-        )
+        return _ok({**ctx.alert_summary(), "pending_translation": len(ctx.alerts.pending_translation(50))})
 
     # --------------------------------------------------------------- remediation
     @get("/api/v1/remediation/actions")
@@ -895,6 +886,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             result = ctx.remediation.rollback(str(body.get("action_id", "")), actor=g.session.username)
         except ConfirmationRequired as exc:
             return _error("confirmation_required", str(exc), 409)
+        except RemediationError as exc:
+            return _error("remediation_failed", str(exc), 400)
         return _ok(result)
 
     @get("/api/v1/remediation/history")
@@ -983,6 +976,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/bridge/deactivate")
     def bridge_deactivate():
+        if ctx.settings.topology == "passive":
+            return _error("unavailable", "SentryPi is placed passively and has no bridge", 409)
         ctx.bridge.deactivate()
         return _ok({"ok": True, "state": ctx.bridge.state.value})
 
@@ -1263,6 +1258,18 @@ def _onboarding_warnings(ctx: Any) -> list[dict[str, str]]:
                 "detail": (
                     "Everything shown here comes from a scripted scenario, not from your network. "
                     "Set SENTRYPI_HAL=real to watch real traffic."
+                ),
+            }
+        )
+    else:
+        warnings.append(
+            {
+                "id": "IPV6",
+                "level": "info",
+                "title": "IPv6 is counted, not analysed",
+                "detail": (
+                    "SentryPi reads IPv4 and ARP. If your devices also use IPv6, what they do there "
+                    "raises no alert. The System page shows how much of it was seen."
                 ),
             }
         )

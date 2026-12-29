@@ -5,6 +5,7 @@
 | **Start here** | [`../README.md`](../README.md): what SentryPi is, the feature status table, quick start |
 | **Current status** | [`STATUS.md`](STATUS.md): what is verified now, gaps, open decisions, the plan, and where things are in the repository |
 | Architecture | [`architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md): process model, modules, tick, security boundaries, HAL |
+| | [`architecture/CAPTURE_AND_TIME.md`](architecture/CAPTURE_AND_TIME.md): what the packet counters, the visibility verdict and device times mean |
 | | [`architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`](architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md): why each external tool was chosen |
 | | [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md): what each tool integration does with real tool output, and the primary IDS recommendation |
 | | [`architecture/SOC.md`](architecture/SOC.md): the SOC view and the detection rule set (Snort 3 signatures and behaviour rules), and how to add a rule |

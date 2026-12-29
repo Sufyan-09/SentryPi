@@ -30,11 +30,26 @@ from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from sentrypi.api.auth import DEFAULT_USERNAME, AuthError, AuthService, Session, bearer_token
 from sentrypi.api.routes import SESSION_COOKIE_NAME, SSE_TICKET_PARAM
+from sentrypi.core.events import EV_ALERT_SUMMARY
 
 log = logging.getLogger(__name__)
 
 HEARTBEAT_S = 15.0
 MAX_QUEUE = 500
+
+#: What both transports carry.
+STREAM_EVENTS = (
+    "alert.new",
+    "alert.translated",
+    "alert.updated",
+    EV_ALERT_SUMMARY,
+    "device.updated",
+    "metrics.tick",
+    "system.status",
+    "bridge.active",
+    "bridge.rolled_back",
+    "remediation.updated",
+)
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -127,9 +142,7 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
         inbox: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=MAX_QUEUE)
         unsubscribe = [
             ctx.bus.subscribe(event, _make_sink(inbox, event))
-            for event in ("alert.new", "alert.translated", "alert.updated", "device.updated",
-                          "metrics.tick",
-                          "system.status", "bridge.active", "bridge.rolled_back", "remediation.updated")
+            for event in STREAM_EVENTS
         ]
 
         @stream_with_context
@@ -138,6 +151,8 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
                 yield _sse("hello", {"ts": time.time(), "hal": ctx.hal.mode,
                                      "mode": session.mode,
                                      "scenario": getattr(ctx, "runner", None) and ctx.runner.status()})
+                # What changed while this page was not connected.
+                yield _sse(EV_ALERT_SUMMARY, ctx.alert_summary())
                 last = time.time()
                 while True:
                     try:
@@ -200,19 +215,6 @@ def _make_sink(inbox: queue.Queue, event_name: str):
 
 def _client_alive() -> bool:
     return True
-
-
-SOCKET_EVENTS = (
-    "alert.new",
-    "alert.translated",
-    "alert.updated",
-    "device.updated",
-    "metrics.tick",
-    "system.status",
-    "bridge.active",
-    "bridge.rolled_back",
-    "remediation.updated",
-)
 
 
 def _socket_sid() -> str:
@@ -282,7 +284,7 @@ def init_socketio(flask_app: Any, ctx: Any, auth: AuthService | None = None) -> 
             ctx.bus.subscribe(
                 event, _socket_sink(socketio, event, sid, token, auth, _unsubscribe)
             )
-            for event in SOCKET_EVENTS
+            for event in STREAM_EVENTS
         ]
         listeners[sid] = (session.session_id, unsubs)
         return True

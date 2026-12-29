@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     grace_review_h: int = 48
     grace_fragile_h: int = 72
 
+    # Phone alerts for high and critical alerts, through ntfy_base. None = on when env=prod.
+    notify_enabled: bool | None = None
     ntfy_base: str = "https://ntfy.sh"
     ntfy_topic_prefix: str = "sentrypi"
     # Random topic secret generated at first boot and persisted so the ntfy topic
@@ -233,6 +235,10 @@ class Settings(BaseSettings):
     @property
     def feeds_auto_refresh_on(self) -> bool:
         return self.env == "prod" if self.feeds_auto_refresh is None else self.feeds_auto_refresh
+
+    @property
+    def notify_on(self) -> bool:
+        return self.env == "prod" if self.notify_enabled is None else self.notify_enabled
 
     @property
     def scan_schedule_on(self) -> bool:

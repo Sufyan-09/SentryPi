@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>SentryPi: home network security you can read</title>
-<meta name="description" content="SentryPi watches every device on your home network, tells you in plain words when one misbehaves, and waits for you to decide.">
+<meta name="description" content="SentryPi listens to your home network, tells you in plain words when a device misbehaves, and waits for you to decide.">
 <link rel="preload" href="/fonts/Archivo-var.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/base.css">
@@ -35,7 +35,7 @@
 
       <div class="beat hero" data-beat="0">
         <h1>Know when a light bulb starts uploading.</h1>
-        <p>SentryPi watches every device on your home network, tells you in plain words when one misbehaves, and waits for you to decide.</p>
+        <p>SentryPi listens to your home network, tells you in plain words when a device misbehaves, and waits for you to decide.</p>
         <div class="cta">
           <a class="button" href="/console">Open the console</a>
           <a class="quiet" href="#watch">See how it works</a>
@@ -43,8 +43,8 @@
       </div>
 
       <article class="beat" data-beat="1">
-        <h2>It sees every connection.</h2>
-        <p>SentryPi sits between your modem and your router, so everything passes through it. Suricata checks the traffic against 23 attack signatures, and Zeek keeps a record you can search.</p>
+        <h2>It listens where you place it.</h2>
+        <p>Put it in your traffic's path, or let it listen beside it on a mirror port. It reads the IPv4 traffic that reaches it, and tells you when it seems to hear only part of your network. Add Suricata to check for known attacks and Zeek for a record you can search.</p>
       </article>
       <article class="beat" data-beat="2">
         <h2>It knows what normal looks like.</h2>
@@ -56,7 +56,7 @@
       </article>
       <article class="beat" data-beat="4">
         <h2>Then it waits for you.</h2>
-        <p>Nothing is blocked, slowed or cut off until you confirm it. Every action goes into a log that can't be edited, and you can undo it.</p>
+        <p>Nothing is blocked, slowed or cut off until you confirm it. Every action goes into a log that can't be edited, and you can undo it. Where SentryPi only listens, blocking stays with your router.</p>
       </article>
 
       <div class="rail" aria-hidden="true"><span></span></div>
@@ -97,9 +97,9 @@
   <section class="inside" id="inside">
     <h2>What's inside</h2>
     <dl>
-      <div><dt>Device inventory</dt><dd>Finds everything on the network and asks you about anything new.</dd></div>
+      <div><dt>Device inventory</dt><dd>Lists the devices it hears and asks you about anything new.</dd></div>
       <div><dt>Live alerts</dt><dd>Acknowledge, resolve, dismiss or mute, with a history of who did what.</dd></div>
-      <div><dt>Evidence</dt><dd>Zeek's record of the minutes around each alert, next to the alert.</dd></div>
+      <div><dt>Evidence</dt><dd>With Zeek installed, its record of the minutes around each alert, next to the alert.</dd></div>
       <div><dt>ATT&amp;CK coverage</dt><dd>Enterprise and industrial matrices, kept offline on the appliance.</dd></div>
       <div><dt>Traffic map</dt><dd>Which countries your devices talk to, worked out locally.</dd></div>
       <div><dt>Careful scanning</dt><dd>Checks open ports and known flaws. Cameras, TVs and medical devices are left alone.</dd></div>

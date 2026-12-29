@@ -2,9 +2,17 @@
 
 SentryPi is a self-hosted appliance that watches a home network and tells you, in plain
 English, when a device starts behaving badly. It lets *you* decide what to do about it.
-It is designed to run on a Raspberry Pi 5, or any Debian machine, placed between the
-modem and the router as a transparent bridge, so that a non-specialist can operate it
-safely.
+It is designed to run on a Raspberry Pi 5, or any Debian machine, so that a non-specialist
+can operate it safely. There are two ways to place it:
+
+| Placement | How | Hears | Can block |
+|---|---|---|---|
+| **In the path** | A transparent bridge between two network ports | What crosses the bridge | Yes, after you confirm |
+| **Passive** (`SENTRYPI_TOPOLOGY=passive`) | Listens on a mirror port or shared segment; needs only `CAP_NET_RAW` | What reaches that one interface | No. Your router does that |
+
+Neither sees traffic that never reaches it, such as devices talking to each other through a
+switch it is not mirroring. SentryPi warns when it seems to hear only part of the network.
+IPv6 is counted, not analysed.
 
 * **Nothing is blocked without your confirmation.** Remediation is two-phase
   (request → confirm). Every action is written to an append-only, hash-chained audit log,
@@ -41,6 +49,9 @@ safely.
   rules, anomaly detection, IDS ingestion, audit, and a hardware abstraction layer (HAL).
 
 ## Architecture in one picture
+
+In-path placement is shown. Placed passively, SentryPi is attached to one interface and the
+bridge manager, nftables and the privileged helper are not used at all.
 
 ```
             ┌─────────────────────── SentryPi (one Python process) ───────────────────────┐

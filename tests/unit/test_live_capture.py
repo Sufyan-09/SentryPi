@@ -93,8 +93,36 @@ class TestDecoding:
         (meta,) = read(OUT / IP(src=LAN, dst=PEER, frag=100, proto=17) / Raw(b"\0\x35" * 50))
         assert (meta.proto, meta.sport, meta.dns_name) == ("ip", None, None)
 
-    def test_other_traffic_is_ignored(self):
-        assert read(OUT / IPv6(src="fe80::1", dst="fe80::2") / UDP(sport=1, dport=2)) == []
+    def test_other_traffic_is_counted_not_read(self):
+        ipv6 = IPv6(src="fe80::1", dst="fe80::2") / UDP(sport=1, dport=2) / Raw(b"x" * 100)
+        tagged, multicast = OUT / Dot1Q(vlan=5) / ipv6, Ether(src=OUT.src, dst="33:33:00:00:00:01") / ipv6
+        spanning_tree = Ether(src=OUT.src, dst="01:80:c2:00:00:00", type=0x26) / Raw(b"\x42\x42\x03" + b"\0" * 40)
+        # By hand: Scapy asks the machine for its own addresses to complete an ARP message.
+        other_arp = Ether(src=OUT.src, dst=OUT.dst, type=0x806) / Raw(b"\0\1\x86\xdd\6\4\0\1" + b"\0" * 20)
+        frames = [OUT / ipv6, OUT / ipv6, tagged, multicast, spanning_tree,
+                  other_arp, OUT / IP(src=LAN, dst=PEER) / UDP(sport=1, dport=2)]
+        blocks = [[(T0 + i, bytes(f)[: capture.COUNT_SNAPLEN], len(bytes(f))) for i, f in enumerate(frames)],
+                  [(T0 + 9, b"\0" * 10, 10)]]
+        merger = PacketMerger()
+        for block in blocks:
+            merger.add_block(block_of(block))
+        (analysed,) = merger.drain(100)
+        assert (merger.packets, merger.malformed, analysed.packets) == (8, 1, 1)
+        assert (merger.unsupported_ipv6, merger.unsupported_other, merger.unsupported) == (4, 2, 6)
+        assert merger.packets == merger.malformed + merger.unsupported + merger.dropped + analysed.packets
+        assert merger.unsupported_ipv6_bytes == sum(len(bytes(f)) for f in frames[:4])
+        sender = OUT.src.upper()
+        assert sorted(merger.drain_unsupported()) == sorted([
+            (sender, OUT.dst.upper(), 3, T0 + 2, True), (sender, "33:33:00:00:00:01", 1, T0 + 3, True),
+            (sender, "01:80:C2:00:00:00", 1, T0 + 4, False), (sender, OUT.dst.upper(), 1, T0 + 5, False)])
+        assert merger.drain_unsupported() == []
+
+    def test_a_flood_of_unsupported_senders_stays_bounded(self):
+        merger = PacketMerger()
+        for i in range(capture.MAX_PAIRS + 50):
+            merger.add_frame(i.to_bytes(12, "big") + b"\x86\xdd" + b"\0" * 50, T0)
+        assert merger.unsupported_ipv6 == capture.MAX_PAIRS + 50
+        assert len(merger.drain_unsupported()) == capture.MAX_PAIRS
 
     def test_damaged_frames_never_raise(self):
         rng = random.Random(7)

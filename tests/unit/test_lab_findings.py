@@ -9,6 +9,11 @@ a deployment that listens without being in the traffic's path. Packets go throug
 from __future__ import annotations
 
 import pytest
+from scapy.layers.dhcp import BOOTP, DHCP
+from scapy.layers.dns import DNS, DNSRR
+from scapy.layers.inet import IP, UDP
+from scapy.layers.l2 import ARP, Ether
+from scapy.packet import Raw
 
 from sentrypi.clock import FrozenClock
 from sentrypi.context import Application
@@ -122,6 +127,21 @@ class TestSeveritySummary:
         assert SocStats(app.alerts).overview(T0, "24h")["by_severity"] == summary
         still_open = app.alerts.counts_by_severity(T0 - 86400, statuses=("new", "acknowledged"))
         assert still_open["high"] == 1
+
+
+    def test_a_burst_is_one_event_with_the_same_counts_as_the_api(self, app):
+        app.tick(T0)
+        pushed = []
+        app.bus.subscribe("alert.summary", lambda _event, counts: pushed.append(counts))
+        macs = [f"02:00:00:00:01:{i:02X}" for i in range(20)]
+        app.tick(T0 + 1, packets=[arp(T0 + 1, mac, f"10.10.10.{100 + i}") for i, mac in enumerate(macs)])
+        assert len(pushed) == 1 and pushed[0] == app.alert_summary(T0 + 1)
+        assert pushed[0]["last_24h"]["info"] == 20
+        app.tick(T0 + 2)
+        assert len(pushed) == 1, "nothing changed"
+        app.bus.publish("alert.updated", {})
+        app.tick(T0 + 3)
+        assert len(pushed) == 2, "somebody resolved one"
 
 
 class TestTrafficCounters:
@@ -252,6 +272,71 @@ class TestIdentification:
         assert table.lookup(CAMERA) == "VirtualBox (virtual)"
 
 
+class TestAnnouncementsSpeakOnlyForTheirSender:
+    """Frames go through the real decoder, on an appliance that listens to an interface."""
+
+    INTRUDER, INTRUDER_IP = "08:00:27:AA:AA:66", "10.10.10.66"
+
+    @pytest.fixture
+    def app(self, settings):
+        live = settings.model_copy(update={"hal": "real", "topology": "passive", "capture_interface": "lo"})
+        application = Application(live, clock=FrozenClock(start=T0), notify=False)
+        self.hear(application, T0, *(self.arp(m, ip) for m, ip in (
+            (CAMERA, CAMERA_IP), (BROKER, BROKER_IP), (self.INTRUDER, self.INTRUDER_IP))))
+        yield application
+        application.stop()
+
+    @staticmethod
+    def hear(app, ts, *frames):
+        merger = app.hal.packet_source.merger
+        for frame in frames:
+            merger.add_frame(bytes(frame), ts)
+        app.tick(ts, packets=merger.drain(1000))
+
+    @staticmethod
+    def arp(mac, ip):
+        return Ether(src=mac, dst="ff:ff:ff:ff:ff:ff") / ARP(hwsrc=mac, psrc=ip, pdst="10.10.10.254")
+
+    @staticmethod
+    def dhcp(sender, client, hostname):
+        return (Ether(src=sender, dst="ff:ff:ff:ff:ff:ff") / IP(src="0.0.0.0", dst="255.255.255.255")
+                / UDP(sport=68, dport=67) / BOOTP(chaddr=bytes.fromhex(client.replace(":", "")))
+                / DHCP(options=[("message-type", 3), ("hostname", hostname), "end"]))
+
+    def test_a_dhcp_message_cannot_refresh_or_rename_a_silent_device(self, app):
+        before = app.devices.get_by_mac(CAMERA)
+        self.hear(app, T0 + 3600, self.dhcp(self.INTRUDER, CAMERA, b"laptop"))
+        self.hear(app, T0 + 3620, self.arp(self.INTRUDER, self.INTRUDER_IP))
+        assert app.devices.get_by_mac(CAMERA) == before
+        assert app.devices.get_by_mac(self.INTRUDER).last_seen == T0 + 3620
+
+    def test_a_dhcp_message_cannot_invent_a_device(self, app):
+        self.hear(app, T0 + 20, self.dhcp(self.INTRUDER, "02:00:00:00:00:99", b"ghost"))
+        assert app.devices.get_by_mac("02:00:00:00:00:99") is None
+        assert app.devices.count() == 3
+
+    def test_a_device_still_names_itself(self, app):
+        self.hear(app, T0 + 20, self.dhcp(CAMERA, CAMERA, b"front-door-camera"))
+        camera = app.devices.get_by_mac(CAMERA)
+        assert (camera.hostname, camera.device_class.value, camera.ip) == ("front-door-camera", "camera", CAMERA_IP)
+
+    @pytest.mark.parametrize("protocol", ["ssdp", "mdns"])
+    def test_an_announcement_cannot_take_another_devices_address(self, app, protocol):
+        if protocol == "ssdp":
+            body = UDP(sport=1900, dport=1900) / Raw(
+                b"NOTIFY * HTTP/1.1\r\nNTS: ssdp:alive\r\nNT: urn:schemas-upnp-org:device:Printer:1\r\n\r\n")
+        else:
+            body = UDP(sport=5353, dport=5353) / DNS(qr=1, qd=[], an=[
+                DNSRR(rrname="_ipp._tcp.local", type="PTR", rdata="Office._ipp._tcp.local"),
+                DNSRR(rrname="office.local", type="A", rdata=BROKER_IP)])
+        group = "239.255.255.250" if protocol == "ssdp" else "224.0.0.251"
+        self.hear(app, T0 + 20, Ether(src=self.INTRUDER, dst="01:00:5e:00:00:fb")
+                  / IP(src=BROKER_IP, dst=group) / body)
+        intruder = app.devices.get_by_mac(self.INTRUDER)
+        assert intruder.device_class.value == "printer", "the announcement itself was read"
+        assert (intruder.ip, app.devices.get_by_mac(BROKER).ip) == (self.INTRUDER_IP, BROKER_IP)
+
+
 class TestPassivePlacement:
     def test_it_needs_an_interface(self):
         with pytest.raises(ValueError, match="SENTRYPI_CAPTURE_INTERFACE"):
@@ -269,6 +354,90 @@ class TestPassivePlacement:
             assert app.remediation.describe_availability()["actions"] == []
         finally:
             app.stop()
+
+    def test_no_request_reaches_the_kernel_or_the_helper(self, settings, monkeypatch):
+        """Also not an action left over from when this appliance was in the traffic's path."""
+        from sentrypi.app import create_app
+        from sentrypi.hal.real.drivers import PrivilegedHelperClient
+
+        def helper(_self, verb, **_params):
+            raise AssertionError(f"the helper was asked for {verb}")
+
+        monkeypatch.setattr(PrivilegedHelperClient, "call", helper)
+        before = Application(settings, clock=FrozenClock(start=T0), notify=False)
+        left = before.remediation.request(action="block_mac", target=CAMERA, actor="admin")
+        done = before.remediation.request(action="block_mac", target=BROKER, actor="admin")
+        before.pending.set_status(done.action_id, "executed")
+        before.stop()
+
+        live = settings.model_copy(update={"hal": "real", "topology": "passive", "capture_interface": "lo"})
+        monkeypatch.setattr("sentrypi.app._start_live_loop", lambda _ctx: None)
+        monkeypatch.setattr("sentrypi.hal.real.capture.BridgeCapture.start", lambda _self: None)
+        flask_app = create_app(live, initial_password="First-Password-123", activate_bridge=True, notify=False)
+        ctx = flask_app.extensions["sentrypi"]
+        try:
+            client = flask_app.test_client()
+
+            def post(path, headers=None, **body):
+                return client.post(f"/api/v1/{path}", json=body, headers=headers or {})
+
+            post("auth/login", username="admin", password="First-Password-123")
+            csrf = {"X-CSRF-Token": client.get_cookie("sentrypi_csrf").value}
+            post("auth/change-password", csrf, current="First-Password-123", new="Second-Password-456")
+            csrf = {"X-CSRF-Token": client.get_cookie("sentrypi_csrf").value}
+            answers = {
+                "activate": post("bridge/activate", csrf), "deactivate": post("bridge/deactivate", csrf),
+                "request": post("remediation/request", csrf, action="block_mac", target=CAMERA),
+                "confirm": post("remediation/confirm", csrf, action_id=left.action_id, confirm_token=left.confirm_token),
+                "rollback": post("remediation/rollback", csrf, action_id=done.action_id),
+            }
+            assert {k: r.status_code for k, r in answers.items()} == {
+                "activate": 409, "deactivate": 409, "request": 400, "confirm": 400, "rollback": 400}
+            assert "listening" in answers["confirm"].get_json()["error"]["message"]
+            assert client.get("/api/v1/bridge").get_json()["exists"] is False
+            assert client.get("/api/v1/status").status_code == 200
+            ctx.tick(T0 + 100, packets=[arp(T0 + 100, CAMERA, CAMERA_IP)])
+        finally:
+            ctx.stop()
+
+    def test_the_example_configuration_is_valid_and_keeps_to_itself(self, monkeypatch):
+        import os
+        from pathlib import Path
+
+        example = Path(__file__).resolve().parents[2] / "deploy" / "passive.env.example"
+        for name in [n for n in os.environ if n.startswith("SENTRYPI_")]:
+            monkeypatch.delenv(name)
+        with pytest.raises(ValueError, match="CAPTURE_INTERFACE"):
+            Settings(_env_file=example)
+        with pytest.raises(ValueError, match="SECRET_KEY"):
+            Settings(_env_file=example, capture_interface="eth1")
+        live = Settings(_env_file=example, capture_interface="eth1", secret_key="k" * 40)
+        assert (live.hal, live.env, live.topology) == ("real", "prod", "passive")
+        on = {name for name, value in live.model_dump().items() if name.endswith("_enabled") and value}
+        assert on == {"backup_schedule_enabled", "llm_enabled"} and live.llm_mode == "template"
+        assert not (live.notify_on or live.scan_schedule_on or live.feeds_auto_refresh_on)
+        known = {f"SENTRYPI_{name.upper()}" for name in Settings.model_fields} | {"SENTRYPI_HOST"}
+        used = {line.split("=")[0] for line in example.read_text().splitlines() if line.startswith("SENTRYPI_")}
+        assert used <= known, "an unknown variable would be ignored without a word"
+
+    def test_the_passive_unit_has_one_privilege(self):
+        from pathlib import Path
+
+        unit = (Path(__file__).resolve().parents[2] / "deploy/systemd/sentrypi-passive.service").read_text()
+        lines = [line for line in unit.splitlines() if not line.startswith("#")]
+        assert [line for line in lines if "CAP_" in line] == [
+            "AmbientCapabilities=CAP_NET_RAW", "CapabilityBoundingSet=CAP_NET_RAW"]
+        assert not [line for line in lines if line.startswith("Requires=")]
+        assert "User=sentrypi" in lines
+
+    def test_a_machine_without_a_temperature_sensor_still_watches_its_disk(self, tmp_path):
+        from sentrypi.hal.real.drivers import PiHealth
+        from sentrypi.services.health.monitor import HealthMonitor
+
+        sensorless = PiHealth({"health": {"thermal_zone": str(tmp_path / "none")}}, data_dir=str(tmp_path))
+        snapshot = HealthMonitor(sensorless, disk_warn_pct=0.0, disk_prune_pct=100.0).check(T0)
+        assert snapshot.reading["cpu_temp_c"] is None
+        assert [d.alert.severity.value for d in snapshot.alerts] == ["medium"]
 
 
 class TestNoSimulatedData:

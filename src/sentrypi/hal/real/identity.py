@@ -5,7 +5,8 @@ without them every device stays "unknown". Only names leave this module: the hos
 service types, the vendor string and the model, cleaned and cut to a sane length.
 
 Everything here is written by the device and can be faked. It describes a device; it never
-proves one. A malformed packet raises ``IndexError``, ``struct.error`` or ``ValueError``,
+proves one. So an announcement is only ever credited to the hardware address that sent it, and
+never carries an IP address: which address a device uses is learned from ARP. A malformed packet raises ``IndexError``, ``struct.error`` or ``ValueError``,
 which the caller treats as "said nothing".
 """
 
@@ -55,7 +56,7 @@ def read_identity(
     if sport == MDNS_PORT:
         return _mdns(payload, src_mac, src_ip)
     if sport == SSDP_PORT or dport == SSDP_PORT:
-        return _ssdp(payload, src_mac, src_ip)
+        return _ssdp(payload, src_mac)
     return []
 
 
@@ -65,6 +66,11 @@ def _dhcp(data: bytes, src_mac: str) -> list[ServiceAnnouncement]:
         return []
     if data[0] == 2:  # a reply: its sender hands out addresses on this network
         return [ServiceAnnouncement(kind="dhcp", mac=src_mac, ip=None, service="dhcp-server")]
+    if data[28:34].hex(":").upper() != src_mac.upper():
+        # The message names a client other than its sender. That is a relay, or a device
+        # speaking for another one, and nothing in the message tells the two apart. Believing
+        # it would let any device rename a second one, or keep it "seen" while it is off.
+        return []
     options: dict[int, bytes] = {}
     at = 240
     while at < len(data) and data[at] != 255:
@@ -81,9 +87,8 @@ def _dhcp(data: bytes, src_mac: str) -> list[ServiceAnnouncement]:
     vendor_class = _clean(options.get(60))
     if not hostname and not vendor_class:
         return []
-    # A relay forwards requests under its own MAC; the client's address is in the message.
     return [ServiceAnnouncement(
-        kind="dhcp", mac=data[28:34].hex(":").upper(), ip=None, hostname=hostname,
+        kind="dhcp", mac=src_mac, ip=None, hostname=hostname,
         raw={"vendor_class": vendor_class} if vendor_class else {},
     )]
 
@@ -147,7 +152,7 @@ def _mdns(data: bytes, src_mac: str, src_ip: str | None) -> list[ServiceAnnounce
         return []
     raw = {"vendor": vendor} if vendor else {}
     return [
-        ServiceAnnouncement(kind="mdns", mac=src_mac, ip=src_ip, hostname=hostname,
+        ServiceAnnouncement(kind="mdns", mac=src_mac, ip=None, hostname=hostname,
                             service=service, model=model, raw=raw)
         for service in (*services, *([] if services else [None]))
     ]
@@ -166,7 +171,7 @@ def _txt(value: bytes) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------- SSDP
-def _ssdp(data: bytes, src_mac: str, src_ip: str | None) -> list[ServiceAnnouncement]:
+def _ssdp(data: bytes, src_mac: str) -> list[ServiceAnnouncement]:
     lines = data.decode("utf-8", "replace").split("\r\n")
     first = lines[0].upper()
     if not first.startswith(("NOTIFY ", "HTTP/1.1 200")):
@@ -183,7 +188,7 @@ def _ssdp(data: bytes, src_mac: str, src_ip: str | None) -> list[ServiceAnnounce
     if match is None and server is None:
         return []
     return [ServiceAnnouncement(
-        kind="ssdp", mac=src_mac, ip=src_ip,
+        kind="ssdp", mac=src_mac, ip=None,
         service=f"upnp:{match.group(1)}" if match else None,
         raw={"server": server} if server else {},
     )]

@@ -20,7 +20,8 @@ const state = {
   openAlert: null, // the one alert shown in full; the rest are single lines
   showAllAlerts: false,
   devices: [],
-  counts: null, // GET /alerts/summary, always fetched together with the feed
+  counts: null, // severity counts: pushed as alert.summary, or GET /alerts/summary
+  countsAt: 0, // when they arrived, by this browser's clock
   capture: null, // packet capture state, pushed with system.status
   openDeviceId: null, // the device in the drawer
   limits: {},
@@ -124,23 +125,54 @@ function alertToast(alert) {
   alertToastNode = toast(alertTitle(alert));
 }
 
-/* Run `fn` at most once per `ms`, always once more after the last call (trailing).
- * Live events can arrive many per second during a scan; reloading for each one ran
- * into the API's per-client rate limit (30 requests a minute) and showed 429 errors. */
-function throttle(fn, ms) {
+/* The API allows each client address 30 requests a minute per endpoint, shared by every
+ * tab, window and browser on this computer. Each answer says how many are left, so all of
+ * them can pace themselves without knowing about each other: the fewer are left, the
+ * longer each waits, and the allowance lasts until it is renewed. */
+const RESERVED = 6; // left for what the person clicks
+const budgets = new Map(); // endpoint -> { left, renewed: when, by this browser's clock }
+
+function noteBudget(path, response) {
+  const left = Number(response.headers.get('X-RateLimit-Remaining') ?? NaN);
+  const seconds = Number(response.headers.get('Retry-After') ?? NaN);
+  if (!Number.isFinite(left) || !Number.isFinite(seconds)) return;
+  budgets.set(path.split('?')[0], { left: response.status === 429 ? 0 : left, renewed: Date.now() + seconds * 1000 });
+}
+
+/** How long to leave between two reloads of `path`: `ms`, or more when little is left. */
+function pace(path, ms) {
+  const budget = budgets.get(path);
+  const until = budget ? budget.renewed - Date.now() : 0;
+  if (until <= 0) return ms;
+  const spare = budget.left - RESERVED;
+  // The random part keeps waiting tabs from all asking in the same instant.
+  return spare > 0 ? Math.max(ms, until / spare) : until + 250 + Math.random() * 1500;
+}
+
+/* Reload with `fn` at most once per `ms`, always once more after the last call (trailing),
+ * within what the API allows for `path`. A tab nobody looks at waits until it is shown. A
+ * refused reload is done again once the allowance is renewed, so no page stays stale. */
+const whenShown = new Set();
+function throttle(fn, ms, path) {
   let last = 0;
   let timer = null;
-  return () => {
-    if (timer) return;
-    const wait = Math.max(0, last + ms - Date.now());
-    timer = setTimeout(() => {
-      timer = null;
-      last = Date.now();
-      // Every throttled call reloads from the API; one still pending at sign-out
-      // would only earn a 401.
-      if (state.authenticated) fn();
-    }, wait);
+  const run = async () => {
+    timer = null;
+    // One still pending at sign-out would only earn a 401.
+    if (!state.authenticated) return;
+    if (document.hidden) { whenShown.add(soon); return; }
+    last = Date.now();
+    try {
+      await fn();
+    } catch (error) {
+      if (error.status === 429) soon();
+    }
   };
+  function soon() {
+    if (timer) return;
+    timer = setTimeout(run, Math.max(0, last + pace(path, ms) - Date.now()));
+  }
+  return soon;
 }
 
 /* ── API ────────────────────────────────────────────────────────── */
@@ -167,12 +199,14 @@ async function api(path, options = {}) {
     if (csrf) headers['X-CSRF-Token'] = csrf;
   }
   const response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+  if (method === 'GET') noteBudget(path, response);
   const text = await response.text();
   let body = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text }; }
   if (!response.ok) {
     const error = new Error((body && body.error && body.error.message) || `HTTP ${response.status}`);
     error.status = response.status;
+    error.retryMs = 1000 * (Number(response.headers.get('Retry-After')) || 10) + Math.random() * 1500;
     error.code = body && body.error && body.error.code;
     error.body = body;
     throw error;
@@ -218,7 +252,7 @@ async function afterLogin() {
   }
   show('app');
   await refreshAll();
-  connectStream();
+  followVisibility();
 }
 
 async function changePassword(form) {
@@ -256,6 +290,31 @@ async function useRecoveryKey() {
 /* ── live stream ────────────────────────────────────────────────── */
 
 let stream = null;
+let streamLive = false;
+let hiddenTimer = null;
+
+/* Browsers allow six connections to one address, and a stream holds one for as long as it
+ * is open. With six tabs open the seventh would load nothing at all, so a hidden tab lets
+ * go of its stream and catches up when it is shown again. */
+const HIDDEN_KEEP_MS = 10000;
+
+function followVisibility() {
+  clearTimeout(hiddenTimer);
+  if (!state.authenticated) return;
+  if (document.hidden) {
+    hiddenTimer = setTimeout(() => {
+      if (!document.hidden || !stream) return;
+      stream.close();
+      stream = null;
+      streamLive = false;
+    }, HIDDEN_KEEP_MS);
+    return;
+  }
+  if (!stream) connectStream(); // reloads the alerts when it opens
+  const waiting = [...whenShown];
+  whenShown.clear();
+  waiting.forEach((soon) => soon());
+}
 
 function connectStream() {
   if (stream) stream.close();
@@ -266,16 +325,16 @@ function connectStream() {
   stream.addEventListener('alert.new', (event) => {
     const alert = JSON.parse(event.data);
     announce('alert', { type: 'new', alert });
-    // Every new alert changes the severity counts, also one the feed's filter hides. Ask
-    // the server rather than inserting the event's copy: the event can arrive after the
-    // owner has already resolved that alert, and its stale "new" status would put a
-    // closed alert back in the open list.
+    // The severity counts follow in alert.summary. For the feed, ask the server rather than
+    // inserting the event's copy: the event can arrive after the owner has already resolved
+    // that alert, and its stale "new" status would put a closed alert back in the open list.
     refreshAlertsSoon();
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
     const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
     if (exists || hidden) return;
     if (alert.severity === 'high' || alert.severity === 'critical') alertToast(alert);
   });
+  stream.addEventListener('alert.summary', (event) => applyCounts(JSON.parse(event.data)));
   stream.addEventListener('alert.translated', () => refreshAlertsSoon());
   stream.addEventListener('alert.updated', (event) => {
     announce('alert', { type: 'updated', alert: JSON.parse(event.data) });
@@ -285,18 +344,22 @@ function connectStream() {
   stream.addEventListener('system.status', (event) => {
     const payload = JSON.parse(event.data);
     if (payload.capture) state.capture = payload.capture;
+    renderVisibility();
     renderVitals(payload);
     if (!$('#dial').classList.contains('hovering')) renderDialCenter(null);
   });
   stream.addEventListener('error', () => {
+    streamLive = false;
     setStreamState('reconnecting', 'warn');
     announce('stream', { live: false });
   });
   stream.addEventListener('open', () => {
+    streamLive = true;
     setStreamState('live', 'ok');
     announce('stream', { live: true });
-    // Alerts raised while the stream was down were not pushed to this page.
+    // What happened while the stream was down was not pushed to this page.
     refreshAlertsSoon();
+    refreshDevicesSoon();
   });
 }
 
@@ -330,10 +393,12 @@ function renderVitals(payload) {
   const box = $('#vitals');
   box.innerHTML = '';
   if (health.unavailable) return;
-  const temp = Number(health.cpu_temp_c ?? 0);
+  const temp = health.cpu_temp_c; // null where there is no sensor
   const disk = Number(health.disk_used_pct ?? 0);
+  if (Number.isFinite(temp)) {
+    box.append(el('span', { class: `pill ${temp >= 80 ? 'bad' : temp >= 70 ? 'warn' : ''}` }, `temp ${temp.toFixed(0)}°C`));
+  }
   box.append(
-    el('span', { class: `pill ${temp >= 80 ? 'bad' : temp >= 70 ? 'warn' : ''}` }, `temp ${temp.toFixed(0)}°C`),
     el('span', { class: `pill ${disk >= 90 ? 'bad' : disk >= 80 ? 'warn' : ''}` }, `disk ${disk.toFixed(0)}%`),
     el('span', { class: `pill ${health.throttled ? 'bad' : 'ok'}` }, health.throttled ? 'throttled' : 'healthy'),
   );
@@ -510,12 +575,14 @@ function renderDialCenter(alert) {
   const waiting = state.alerts.filter((a) => alertStatus(a) === 'new').length;
   const devices = state.devices.length;
   const trouble = captureTrouble();
-  const watching = trouble || `Watching ${devices} device${devices === 1 ? '' : 's'}`;
+  const partial = !trouble && hearsOnlyPart();
+  const watching = trouble || (partial ? 'Traffic between your devices may not reach SentryPi'
+    : `Watching ${devices} device${devices === 1 ? '' : 's'}`);
   box.replaceChildren(...(waiting
     ? [el('div', { class: 'dial-figure' }, waiting >= 100 ? '99+' : String(waiting)),
       el('div', { class: 'dial-title' }, waiting === 1 ? 'alert needs you' : 'alerts need you')]
     // Silence only means "quiet" while packets can be heard.
-    : [el('div', { class: 'dial-figure word' }, trouble ? 'Not listening' : 'All quiet')]),
+    : [el('div', { class: 'dial-figure word' }, trouble ? 'Not listening' : partial ? 'Partial view' : 'All quiet')]),
   el('div', { class: 'dial-sub' }, watching));
 }
 
@@ -526,6 +593,19 @@ function captureTrouble() {
   if (capture.state === 'stopped') return 'Packet capture is stopped';
   if (capture.state === 'quiet') return 'No packets are arriving. Check the cable and the mirror port';
   return state.mode === 'pro' && capture.error ? capture.error : 'Packet capture is failing';
+}
+
+/** The interface works, but other devices' conversations do not seem to arrive on it. */
+function hearsOnlyPart() {
+  return Boolean(state.capture && state.capture.visibility && state.capture.visibility.state === 'limited');
+}
+
+function renderVisibility() {
+  const box = $('#visibility-note');
+  box.hidden = !hearsOnlyPart();
+  if (box.hidden) return;
+  const { title, detail } = state.capture.visibility;
+  box.replaceChildren(el('strong', {}, title), el('p', { class: 'small' }, detail));
 }
 
 /* ── alert lifecycle: acknowledge, resolve, dismiss (and mute), reopen ── */
@@ -1151,6 +1231,7 @@ async function refreshCapture() {
   const { source: c, now } = await api('/api/v1/capture');
   noteServerNow(now);
   state.capture = c;
+  renderVisibility();
   const STATES = { capturing: 'receiving packets', quiet: 'open, but no packets are arriving', error: 'failing', stopped: 'stopped' };
   const facts = [['State', c.simulated ? 'simulated traffic' : (STATES[c.state] || c.state)]];
   const n = (value) => Number(value).toLocaleString();
@@ -1158,14 +1239,28 @@ async function refreshCapture() {
   if (c.error) facts.push(['Error', c.error]);
   else if (c.last_error) facts.push(['Last error', `${c.last_error} (${ago(c.last_error_ts)})`]);
   if (c.last_packet_ts) facts.push(['Last packet', ago(c.last_packet_ts)]);
+  const seen = c.visibility;
+  if (seen && !c.simulated) {
+    facts.push(['Hearing', `${seen.title}. ${seen.detail}`],
+      ['Between other devices', n(seen.totals.unicast_third_party)],
+      ['To or from SentryPi', n(seen.totals.unicast_appliance)],
+      ['Broadcast and multicast', `${n(seen.totals.broadcast)} and ${n(seen.totals.multicast)}`]);
+  }
   if (c.received !== undefined) facts.push(['Received', n(c.received)]);
   facts.push(['Analysed', `${n(c.analysed)} (${bytes(c.analysed_bytes)})`]);
+  if (c.unsupported !== undefined) {
+    facts.push(['Not analysed: IPv6', `${n(c.unsupported_ipv6)} (${bytes(c.unsupported_ipv6_bytes)}). `
+      + 'SentryPi only counts IPv6: no rule looks at it, and it raises no alert.'],
+    ['Not analysed: other', n(c.unsupported_other)]);
+  }
   if (c.dropped !== undefined) {
     facts.push(['Lost by the kernel', n(c.dropped_kernel)], ['Lost by SentryPi', n(c.dropped_queue)]);
   }
   if (c.malformed) facts.push(['Unreadable', n(c.malformed)]);
   $('#capture-dl').replaceChildren(...facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))]));
 }
+
+const refreshCaptureSoon = throttle(refreshCapture, 5000, '/api/v1/capture');
 
 async function refreshSystem() {
   refreshCapture().catch(() => {});
@@ -1324,17 +1419,31 @@ function restoreBackup(backup) {
 // back an alert that was just resolved.
 let alertsGeneration = 0;
 
-async function refreshAlerts() {
-  const generation = ++alertsGeneration;
-  const [alerts, counts] = await Promise.all([api(alertsUrl()), api('/api/v1/alerts/summary')]);
-  if (generation !== alertsGeneration) return;
-  state.alerts = alerts;
+/** The counts, unless newer ones are already shown: an answer can overtake a pushed event. */
+function applyCounts(counts) {
+  if (state.counts && counts.now < state.counts.now && Date.now() - state.countsAt < COUNTS_MAX_AGE_MS) return;
   state.counts = counts;
-  renderFeed(state.alerts);
+  state.countsAt = Date.now();
+  noteServerNow(counts.now);
   renderCounts();
 }
 
-const refreshAlertsSoon = throttle(() => refreshAlerts().catch(() => {}), 3000);
+// The stream pushes the counts with every change and once a minute. Older than this, it is
+// not doing so, and the page asks for them itself.
+const COUNTS_MAX_AGE_MS = 90000;
+
+async function refreshAlerts() {
+  const generation = ++alertsGeneration;
+  const pushed = streamLive && Date.now() - state.countsAt < COUNTS_MAX_AGE_MS;
+  const [alerts, counts] = await Promise.all([
+    api(alertsUrl()), pushed ? null : api('/api/v1/alerts/summary')]);
+  if (counts) applyCounts(counts);
+  if (generation !== alertsGeneration) return;
+  state.alerts = alerts;
+  renderFeed(state.alerts);
+}
+
+const refreshAlertsSoon = throttle(refreshAlerts, 3000, '/api/v1/alerts');
 
 /** In the order they joined: the API lists the most recently seen first, which would
  * shuffle the page on every refresh. */
@@ -1351,7 +1460,7 @@ async function refreshDevices() {
   await refreshDrawer();
 }
 
-const refreshDevicesSoon = throttle(() => refreshDevices().catch(() => {}), 3000);
+const refreshDevicesSoon = throttle(refreshDevices, 3000, '/api/v1/devices');
 
 async function refreshAll() {
   try {
@@ -1363,10 +1472,8 @@ async function refreshAll() {
       api('/api/v1/alerts/summary'),
       api('/api/v1/onboarding/state'),
     ]);
-    if (generation === alertsGeneration) {
-      state.alerts = alerts;
-      state.counts = counts;
-    }
+    if (generation === alertsGeneration) state.alerts = alerts;
+    applyCounts(counts);
     state.devices = inJoinOrder(devices);
     state.status = status;
     state.capture = status.capture;
@@ -1378,6 +1485,7 @@ async function refreshAll() {
     renderDevices();
     renderCounts();
     renderQueue();
+    renderVisibility();
     renderVitals({ health: status.health && status.health.reading });
     refreshMap().catch(() => {});
     refreshMutes().catch(() => {});
@@ -1416,8 +1524,10 @@ async function refreshAll() {
 
     $('#device-grid').dataset.ready = '1';
   } catch (error) {
-    if (error.status === 401) signOut();
-    else toast(error.message, 'error');
+    if (error.status === 401) { signOut(); return; }
+    toast(error.message, 'error');
+    // Too many tabs opened at once: this one would otherwise stay empty.
+    if (error.status === 429) setTimeout(() => { if (state.authenticated) refreshAll(); }, error.retryMs);
   }
 }
 
@@ -1483,6 +1593,8 @@ async function refreshMap() {
   }
 }
 
+const refreshMapSoon = throttle(refreshMap, 30000, '/api/v1/map');
+
 /* ── wiring ─────────────────────────────────────────────────────── */
 
 function signOut({ revoke = false } = {}) {
@@ -1495,6 +1607,8 @@ function signOut({ revoke = false } = {}) {
   state.session = null;
   localStorage.removeItem('sentrypi.token'); // left over from older builds
   if (stream) stream.close();
+  stream = null;
+  streamLive = false;
   show('login-view');
 }
 
@@ -1568,18 +1682,18 @@ function wire() {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') { closeDrawer(); $('#modal').hidden = true; }
   });
-  setInterval(() => { if (state.authenticated) refreshDevices().catch(() => {}); }, 20000);
-  setInterval(() => { if (state.authenticated) refreshAlerts().catch(() => {}); }, 45000);
+  setInterval(refreshDevicesSoon, 20000);
+  setInterval(refreshAlertsSoon, 45000);
   setInterval(() => { if (state.authenticated && !$('#dial').classList.contains('hovering')) renderOverviewDial(); }, 60000);
-  setInterval(() => { if (state.authenticated) refreshMap().catch(() => {}); }, 60000);
+  setInterval(refreshMapSoon, 60000);
   setInterval(() => {
-    if (state.authenticated && $('.tab-panel[data-panel="system"]').classList.contains('active')) refreshCapture().catch(() => {});
+    if ($('.tab-panel[data-panel="system"]').classList.contains('active')) refreshCaptureSoon();
   }, 10000);
   setInterval(refreshToken, 60000);
   const markActivity = () => { state.lastActivity = Date.now(); };
   document.addEventListener('pointerdown', markActivity, { passive: true });
   document.addEventListener('keydown', markActivity);
-  document.addEventListener('visibilitychange', markActivity);
+  document.addEventListener('visibilitychange', () => { markActivity(); followVisibility(); });
 }
 
 async function boot() {
