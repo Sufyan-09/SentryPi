@@ -181,7 +181,7 @@ class RemediationService:
             )
             raise ConfirmationRequired("only the operator who requested the action may confirm it")
         # Compared as bytes: compare_digest raises on text that is not ASCII.
-        if not token or not hmac.compare_digest(str(token).encode(), record.confirm_token.encode()):
+        if not token or not hmac.compare_digest(str(token).encode("utf-8", "replace"), record.confirm_token.encode()):
             self.audit.append(
                 action_id=action_id, action=record.action, target=record.target, actor=actor,
                 status="rejected", device_id=record.device_id, alert_id=record.alert_id,

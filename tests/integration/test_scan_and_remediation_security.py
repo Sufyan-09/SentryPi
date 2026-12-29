@@ -329,7 +329,7 @@ class TestRemediationAuthorization:
         assert answer.status_code == 403 and answer.get_json()["error"]["code"] == "csrf_required"
         assert len(box.ctx.pending.list_pending()) == 1 and box.enforced == []
 
-    @pytest.mark.parametrize("token", ["", "guess", "é", "x" * 10_000])
+    @pytest.mark.parametrize("token", ["", "guess", "é", "\ud800", "x" * 10_000])
     def test_an_invalid_confirmation_token_is_refused_and_audited(self, box, token):
         waiting = box.request().get_json()
         answer = box.confirm(waiting, token)

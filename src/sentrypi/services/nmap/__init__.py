@@ -524,7 +524,7 @@ class PortScanRuns:
             run = self._runs.get(scan_id)
             expected = self._tokens.get(scan_id)
             if run is None or not expected or not secrets.compare_digest(
-                expected.encode(), (token or "").encode()  # as bytes: text must be ASCII
+                expected.encode(), (token or "").encode("utf-8", "replace")  # as bytes: text must be ASCII
             ):
                 raise PortScanRefused("Unknown or already used scan request")
             if self.running:
