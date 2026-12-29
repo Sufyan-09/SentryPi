@@ -71,8 +71,9 @@ from sentrypi.services.jobs import BackgroundJob
 from sentrypi.services.llm.templates import APPLIANCE_ROLE
 from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
-from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner
+from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner, parse_scan_networks
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
+from sentrypi.services.remediation.safeguards import TargetGuard, parse_targets
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
@@ -349,17 +350,24 @@ class Application:
         self.health = HealthMonitor(
             self.hal.health, disk_warn_pct=settings.disk_warn_pct, disk_prune_pct=settings.disk_prune_pct
         )
+        scan_networks = parse_scan_networks(settings.scan_networks)
         self.scanner = VulnerabilityScanner(
             self.hal.scanner,
             cve_client=CveClient(cache=self.cache, api_key=settings.nvd_api_key),
             cve_repo=self.cve_repo,
+            networks=scan_networks,
+            guard=self._vulnerability_scan_refusal,
         )
         self.scan_scheduler = ScanScheduler(self.scanner, tz=self.tz)
         # On-demand port scans of one device, confirmed by the owner (M06).
         self.port_scans = PortScanRuns(
-            NmapAdapter(self.devices, pipeline=self.pipeline, scanner=hal_scanner(self.hal.scanner)),
+            NmapAdapter(
+                self.devices, pipeline=self.pipeline, scanner=hal_scanner(self.hal.scanner),
+                networks=scan_networks,
+            ),
             audit=self.audit,
-            ready=self._scan_blocked_reason,
+            ready=self.scan_blocked_reason,
+            authorize=self._stale_target,
             clock=self.clock.now,
         )
         # Database backups (None when the database lives only in memory, as in tests).
@@ -377,6 +385,12 @@ class Application:
             devices=self.devices,
             alerts=self.alerts,
             unavailable=PASSIVE_NO_BLOCKING if settings.topology == "passive" else None,
+            guard=TargetGuard(
+                self.devices,
+                own=lambda: {*self.hal.identity.own_macs(), *self.hal.identity.own_ips()},
+                gateways=self.hal.identity.gateway_ips,
+                listed=parse_targets(settings.protected_targets),
+            ),
         )
 
         self.grace = GracePolicy(
@@ -804,12 +818,44 @@ class Application:
             self.schema_version = self.db.migrate()
         return result
 
-    def _scan_blocked_reason(self) -> str | None:
+    def scan_blocked_reason(self) -> str | None:
         """Why active scanning is not allowed right now (FR-16), or None."""
         onboarding = self.settings_repo.get("onboarding", {}) or {}
         if not onboarding.get("consent"):
             return "Confirm that you own this network (in setup) before scanning devices"
         return None
+
+    def _stale_target(self, device_id: str, ip: str) -> str | None:
+        """Why a scan of ``ip`` might reach another device than ``device_id``, or None."""
+        device = self.devices.get(device_id)
+        if device is None:
+            return "this device is no longer registered"
+        if device.ip != ip:
+            return f"its address changed from {ip} to {device.ip or 'none'}"
+        for other in self.devices.sharing_ip(device):
+            if other.last_seen >= device.last_seen:
+                return f"{ip} is also recorded for {other.display_name}, which may be using it now"
+        return None
+
+    def _scan_ineligible(self, device: Device, now: float) -> str | None:
+        """Why the vulnerability scan leaves this device out, or None (blueprint 9.1)."""
+        if device.fragile:
+            return device.fragile_reason or "fragile"
+        if device.trust is TrustState.IGNORED:
+            return "ignored by the owner"
+        if self.grace.is_inside_grace(device, now):
+            return "still in the listen-only period"
+        if not device.ip:
+            return "no IP address"
+        return None
+
+    def _vulnerability_scan_refusal(self, device: Device, now: float) -> str | None:
+        """The policy the scanner checks before every scan, nightly or asked for."""
+        return (
+            self.scan_blocked_reason()
+            or self._stale_target(device.device_id, device.ip or "")
+            or self._scan_ineligible(self.devices.get(device.device_id) or device, now)
+        )
 
     def _refresh_feeds(self, now: float) -> None:
         reports = self.feeds.refresh_due(now)
@@ -830,21 +876,15 @@ class Application:
         eligible: list[Device] = []
         skipped: dict[str, str] = {}
         for device in self.devices.list(limit=5000):
-            if device.fragile:
-                skipped[device.device_id] = device.fragile_reason or "fragile"
-            elif device.trust is TrustState.IGNORED:
-                skipped[device.device_id] = "ignored by the owner"
-            elif self.grace.is_inside_grace(device, now):
-                skipped[device.device_id] = "still in the listen-only period"
-            elif not device.ip:
-                skipped[device.device_id] = "no IP address"
-            else:
+            reason = self._scan_ineligible(device, now)
+            if reason is None:
                 eligible.append(device)
+            else:
+                skipped[device.device_id] = reason
         return eligible, skipped
 
     def _scheduled_scan(self, now: float) -> None:
-        onboarding = self.settings_repo.get("onboarding", {}) or {}
-        if not onboarding.get("consent"):
+        if self.scan_blocked_reason():
             # FR-16: no active scanning of a network nobody has claimed.
             log.info("nightly scan skipped: ownership consent has not been recorded")
             self.last_scheduled_scan = {"ts": now, "skipped": "consent not recorded"}
@@ -858,6 +898,9 @@ class Application:
             except Exception as exc:  # noqa: BLE001 - one device must not stop the run
                 errors[device.device_id] = f"{type(exc).__name__}: {exc}"
                 log.exception("nightly scan of %s failed", device.display_name)
+                continue
+            if report.status == "failed":
+                errors[device.device_id] = report.skipped_reason
                 continue
             if not report.scanned:
                 skipped[device.device_id] = report.skipped_reason or "not scanned"

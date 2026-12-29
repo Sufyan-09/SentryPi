@@ -25,7 +25,8 @@ SentryPi runs inline on a home network. Its design assumptions:
   systemd-sandboxed root helper may run `ip`/`nft`, and it accepts requests over an
   AF_UNIX socket after checking the peer's UID.
 * **Human in the loop.** Blocking and other remediation is two-phase (request → confirm),
-  written to an append-only, hash-chained audit log, and reversible. Bridge activation is
+  written to an append-only, hash-chained audit log, and reversible. The appliance, its gateway
+  and `SENTRYPI_PROTECTED_TARGETS` are refused as targets. Bridge activation is
   protected by a 90-second watchdog rollback.
 * **Authentication.**
   * One local account, with the password hashed by bcrypt.
@@ -40,8 +41,9 @@ SentryPi runs inline on a home network. Its design assumptions:
   Production serving requires secure cookies and a TLS reverse proxy.
 * **Data minimisation.** No telemetry. The few outbound requests are listed in the README.
   Notifications never carry a MAC address, IP address or rule ID.
-* **Scanning safety.** Fragile devices (medical, industrial, some IoT) are never actively
-  scanned. The Nmap adapter is LAN-only and requires a separate operator approval for each
+* **Scanning safety.** Nothing is scanned before ownership consent is recorded, and only private
+  LAN addresses of known devices (`SENTRYPI_SCAN_NETWORKS` narrows this). Fragile devices
+  (medical, industrial, some IoT) are never actively scanned. The Nmap adapter is LAN-only and requires a separate operator approval for each
   scan.
 
 ## What CI checks on every change
@@ -61,5 +63,8 @@ Details are in `docs/development/CI_CD.md`.
 * Releases are not signed. Do not use the OTA updater with them.
 * `POST /api/v1/bridge/activate` changes host networking (real HAL) with one
   authenticated request. It relies on the watchdog rather than two-phase confirmation.
+* The gateway is recognised by this machine's default route or by the traffic it carries. When
+  neither is available, name it in `SENTRYPI_PROTECTED_TARGETS`.
+* The root helper checks the form of an address, not whether it is protected.
 * CodeQL, GitHub secret scanning and push protection are not enabled. They need GitHub
   Advanced Security on this private repository; Gitleaks covers secrets in CI.

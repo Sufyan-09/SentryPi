@@ -18,6 +18,7 @@ import logging
 import os
 import shutil
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -411,6 +412,35 @@ class PiIdentity:
                 macs.add(mac)
         return macs
 
+    def own_ips(self, trie: Path = Path("/proc/net/fib_trie")) -> set[str]:
+        """This machine's IPv4 addresses, read from the kernel's routing table."""
+        ips: set[str] = set()
+        address = ""
+        try:
+            lines = trie.read_text(encoding="ascii").splitlines()
+        except OSError:
+            return ips
+        for line in lines:
+            words = line.split()
+            if words[:1] == ["|--"]:
+                address = words[1]
+            elif words == ["/32", "host", "LOCAL"]:
+                ips.add(address)
+        return ips
+
+    def gateway_ips(self, routes: Path = Path("/proc/net/route")) -> set[str]:
+        """The IPv4 default gateways this machine uses."""
+        gateways: set[str] = set()
+        try:
+            rows = [line.split() for line in routes.read_text(encoding="ascii").splitlines()[1:]]
+        except OSError:
+            return gateways
+        for row in rows:
+            # Interface, destination, gateway, flags: hexadecimal in host byte order.
+            if len(row) > 3 and row[1] == "00000000" and int(row[3], 16) & 0x2:  # RTF_GATEWAY
+                gateways.add(socket.inet_ntoa(int(row[2], 16).to_bytes(4, sys.byteorder)))
+        return gateways
+
 
 class PiAccessPoint:
     """AP mode for onboarding Scenario B (FR-04), via hostapd + dnsmasq."""
@@ -439,6 +469,9 @@ class PiAccessPoint:
 class NmapScanner:
     """Active scan primitive for M06. The *caller* owns the fragile-device guard."""
 
+    #: Nmap gives up on the host after this, and then reports it without any port.
+    HOST_TIMEOUT_S = 60
+
     def syn_scan(self, ip: str, ports: list[int], timeout_s: float = 30) -> dict[str, Any]:
         normalise_ip(ip)
         if any(p <= 0 or p > 65535 for p in ports):
@@ -450,16 +483,26 @@ class NmapScanner:
                 "python-nmap is not installed (pip install 'sentrypi[capture]')",
                 operation="scanner.syn_scan",
             ) from exc
-        scanner = nmap.PortScanner()
+        deadline = max(timeout_s, self.HOST_TIMEOUT_S) + 30
         started = time.monotonic()
         try:
-            scanner.scan(hosts=ip, ports=",".join(str(p) for p in ports), arguments="-sS -sV -T4 --host-timeout 60s")
+            scanner = nmap.PortScanner()  # raises when the nmap program is missing
+            scanner.scan(
+                hosts=ip, ports=",".join(str(p) for p in ports),
+                arguments=f"-sS -sV -T4 --host-timeout {self.HOST_TIMEOUT_S}s",
+                timeout=deadline,  # kills Nmap itself, should it hang
+            )
+        except nmap.PortScannerTimeout as exc:
+            raise HalTimeout(f"nmap did not finish within {deadline:g}s", operation="scanner.syn_scan") from exc
         except Exception as exc:  # noqa: BLE001 - nmap raises a variety of types
             raise HalError(f"nmap scan failed for {ip}", operation="scanner.syn_scan", detail=str(exc)) from exc
-        if (time.monotonic() - started) > timeout_s * 3:
-            log.warning("nmap scan for %s exceeded expected duration", ip)
+        hosts = scanner.all_hosts()
+        answered = ip in hosts and any(scanner[ip][p] for p in scanner[ip].all_protocols())
+        if not answered and time.monotonic() - started >= self.HOST_TIMEOUT_S:
+            # Otherwise an abandoned scan would look like a device without open ports.
+            raise HalTimeout(f"nmap gave up on {ip} after {self.HOST_TIMEOUT_S}s", operation="scanner.syn_scan")
         services = []
-        for host in scanner.all_hosts():
+        for host in hosts:
             for proto in scanner[host].all_protocols():
                 for port in scanner[host][proto]:
                     data = scanner[host][proto][port]
@@ -473,4 +516,4 @@ class NmapScanner:
                                 "version": data.get("version", ""),
                             }
                         )
-        return {"host": ip, "state": scanner[ip].state() if ip in scanner.all_hosts() else "unknown", "services": services}
+        return {"host": ip, "state": scanner[ip].state() if ip in hosts else "unknown", "services": services}

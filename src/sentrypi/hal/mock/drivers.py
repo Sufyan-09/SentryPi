@@ -374,3 +374,9 @@ class MockIdentity:
 
     def own_macs(self) -> set[str]:
         return set()
+
+    def own_ips(self) -> set[str]:
+        return set()
+
+    def gateway_ips(self) -> set[str]:
+        return set()

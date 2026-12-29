@@ -6,13 +6,13 @@ what the table does not say, the open decisions, and the plan. Older status repo
 roadmaps and session hand-offs are in [`history/`](history/README.md) and are **not**
 current.
 
-Last checked: **2026-12-28**, branch `muneeb_main`, version `0.2.0` (untagged).
+Last checked: **2026-12-29**, branch `muneeb_main`, version `0.2.0` (untagged).
 
 ## Verified now
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **1008 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
+* **1157 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
   more run the real engines and are deselected by default: 27 `suricata`
   [`pytest -m suricata`], 26 `zeek` [`pytest -m zeek`] and 27 `snort` [`pytest -m snort`,
   after `deploy/snort/build-snort3.sh`].

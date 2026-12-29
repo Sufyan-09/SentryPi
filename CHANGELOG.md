@@ -261,6 +261,22 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that misreport the state of the project. They remain in git history.
 
 ### Security
+- **Active scans follow one policy.** `POST /api/v1/scan/run` scanned without the recorded ownership
+  consent and accepted any stored address, also a public one. Consent, the private LAN scope and
+  a current address are now checked right before every scan, asked for or nightly, and a manual
+  scan leaves out ignored and listen-only devices as documented. An empty or unreadable
+  `device_id` is an error instead of a scan of every device. `SENTRYPI_SCAN_NETWORKS` narrows the scope.
+- **A failed scan says so.** Any scanner error, timeout or unusable answer gives a report with
+  `status: failed` and stores no finding; Nmap now has a deadline. Before, unexpected errors
+  gave a 500 and a host that did not answer looked like one without open ports.
+- **Protected targets.** The appliance, its gateway, broadcast and loopback addresses, the console's
+  own name and `SENTRYPI_PROTECTED_TARGETS` can no longer be blocked or rate-limited.
+- A confirmation or rollback can be applied only once, also when sent several times at the same
+  moment. `GET /api/v1/remediation/pending` no longer contains the confirmation tokens.
+- An `Authorization` header other than the session's own token no longer switches off the CSRF check
+  of a request that is authenticated by the session cookie.
+- Enforcement failures of any kind are answered with an error and audited; a failed rollback or
+  bridge removal used to answer 200. Wrong remediation parameters give 400 instead of 500.
 - **GeoIP no longer goes online.** Without a GeoLite2 file, `GET /api/v1/geoip/<ip>`
   sent public addresses to ip-api.com over plain HTTP, revealing which hosts the household
   talks to. All location lookups are now local only; without GeoLite2 they return

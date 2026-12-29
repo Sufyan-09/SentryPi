@@ -49,7 +49,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/backups/<backup_id>/verify` | session | default | Check a backup's checksum, schema and audit chain |
 | `GET` | `/bridge` | session | default | Transparent-bridge state |
 | `POST` | `/bridge/activate` | session | default | Activate the bridge and nftables ruleset (watchdog rolls back if unverified). **Changes host networking on the real HAL** |
-| `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge |
+| `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge; 409 when it could not be removed |
 | `GET` | `/capture` | session | default | Live capture: packets received, analysed and dropped, interface state, and each device's traffic since start |
 | `GET` | `/devices` | session | default | Device inventory with grace-period state, recent events and hourly traffic |
 | `GET` | `/devices/<device_id>` | session | default | One device |
@@ -77,11 +77,11 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/remediation/audit-verify` | session | default | Recompute the audit hash chain |
 | `POST` | `/remediation/confirm` | session | 10 per minute | Phase 2: confirm with the token; executes and writes the audit log |
 | `GET` | `/remediation/history` | session | default | The hash-chained remediation audit log |
-| `GET` | `/remediation/pending` | session | default | Requested actions awaiting confirmation |
-| `POST` | `/remediation/request` | session | 10 per minute | Phase 1: request an action; returns a confirm token (nothing is changed yet) |
-| `POST` | `/remediation/rollback` | session | 10 per minute | Roll back an executed action (audited) |
+| `GET` | `/remediation/pending` | session | default | Requested actions awaiting confirmation (without their tokens) |
+| `POST` | `/remediation/request` | session | 10 per minute | Phase 1: request an action; returns a confirm token (nothing is changed yet). The appliance, the gateway and `SENTRYPI_PROTECTED_TARGETS` are refused (`protected_target`) |
+| `POST` | `/remediation/rollback` | session | 10 per minute | Roll back an executed action (audited); 409 when it could not be undone |
 | `GET` | `/rules` | session | default | Loaded static detection rules |
-| `POST` | `/scan/run` | session | 10 per minute | Vulnerability-scan one device (`device_id`) or all; fragile devices are skipped. **Active scan on the real HAL** |
+| `POST` | `/scan/run` | session | 10 per minute | Vulnerability-scan one device (`device_id`) or all, after ownership consent (403 without). Each report has a `status`: completed, refused (fragile, ignored, listen-only, outside the scan scope or stale address) or failed. **Active scan on the real HAL** |
 | `POST` | `/settings/llm` | session | default | Enable or disable LLM alert translation (templates always work) |
 | `POST` | `/settings/mode` | session | default | Switch this session between Layman and Professional mode |
 | `GET` | `/snort/status` | session | default | Snort adapter status |

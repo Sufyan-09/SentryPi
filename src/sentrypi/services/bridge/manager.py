@@ -167,8 +167,11 @@ class BridgeManager:
         self._emit("bridge.rolled_back", {"reason": reason, **report.to_dict()})
 
     # ------------------------------------------------------------------
-    def deactivate(self) -> None:
-        """Deliberate teardown. Keeps the management interface up (FR-30)."""
+    def deactivate(self) -> str | None:
+        """Deliberate teardown. Keeps the management interface up (FR-30).
+
+        Returns why the bridge is still there, or None once it is gone.
+        """
         self.watchdog.disarm()
         try:
             self.bridge.remove()
@@ -176,6 +179,8 @@ class BridgeManager:
             self._emit("bridge.removed", {"reason": "operator shutdown"})
         except HalError as exc:
             log.error("could not remove the bridge: %s", exc)
+            return str(exc)
+        return None
 
     def apply_remediation(self, action: str, target: str, **params: Any) -> None:
         """Route a confirmed remediation to the bridge (called by M13 only)."""

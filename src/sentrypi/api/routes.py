@@ -39,6 +39,7 @@ from sentrypi.services.nmap import PortScanRefused
 from sentrypi.services.remediation.service import (
     ConfirmationRequired,
     InvalidTarget,
+    ProtectedTarget,
     RemediationError,
 )
 from sentrypi.services.threatintel import is_public_ip
@@ -124,6 +125,23 @@ def _as_bool(value: Any, default: bool = True) -> bool:
     return bool(value)
 
 
+def _json_object(allowed: set[str] | None = None) -> dict[str, Any]:
+    """The JSON object sent, ``{}`` when nothing was. Raises ``ValueError`` on anything else.
+
+    For routes that act on the network: a body that could not be read must not be taken for
+    "no restrictions given". With ``allowed``, neither must a misspelt field.
+    """
+    if not request.get_data(cache=True):
+        return {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ValueError("the request body must be a JSON object")
+    unknown = set(body) - allowed if allowed is not None else set()
+    if unknown:
+        raise ValueError(f"unknown field(s): {', '.join(sorted(unknown))}")
+    return body
+
+
 def _bad_request(message: str) -> tuple[Response, int]:
     return _error("bad_request", message, 400)
 
@@ -157,11 +175,15 @@ def _require_csrf() -> tuple[Response, int] | None:
     # authentication and cannot require a CSRF cookie that doesn't exist yet.
     if (request.method, request.path) in PUBLIC_ROUTES:
         return None
-    # CSRF only applies when the session cookie is being used. If the caller
-    # sends an Authorization header, they're using bearer-token auth and CSRF
-    # does not apply (bearer tokens are already unforgeable secrets).
-    auth_header = request.headers.get("Authorization")
-    if auth_header:
+    # CSRF only applies when the session cookie is what authenticates the caller. A
+    # bearer token is an unforgeable secret, so it exempts a request that has no cookie
+    # or proves to know the cookie's own token. Any other Authorization header does not:
+    # the cookie wins in ``_get_token_from_request``, and a browser adds a proxy's Basic
+    # credentials to forged requests too.
+    cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    if request.headers.get("Authorization") and (
+        not cookie or bearer_token(request.headers.get("Authorization")) == cookie
+    ):
         return None
     if request.method not in _STATE_CHANGING_METHODS:
         return None
@@ -830,12 +852,19 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @get("/api/v1/remediation/pending")
     def remediation_pending():
-        return _ok([a.to_dict() for a in ctx.remediation.pending_actions()])
+        # Without the token: only the caller who made the request was given it.
+        return _ok([
+            {k: v for k, v in action.to_dict().items() if k != "confirm_token"}
+            for action in ctx.remediation.pending_actions()
+        ])
 
     @post("/api/v1/remediation/request")
     @limit(LIMIT_REMEDIATION)
     def remediation_request():
-        body = request.get_json(silent=True) or {}
+        try:
+            body = _json_object()
+        except ValueError as exc:
+            return _bad_request(str(exc))
         try:
             action = ctx.remediation.request(
                 action=str(body.get("action", "")),
@@ -843,8 +872,10 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 actor=g.session.username,
                 device_id=body.get("device_id"),
                 alert_id=body.get("alert_id"),
-                params=body.get("params") or {},
+                params=body.get("params"),
             )
+        except ProtectedTarget as exc:
+            return _error("protected_target", str(exc), 400)
         except (InvalidTarget, RemediationError) as exc:
             return _error("invalid_target", str(exc), 400)
         # The token is returned once, to this authenticated caller only.
@@ -863,7 +894,10 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/remediation/confirm")
     @limit(LIMIT_REMEDIATION)
     def remediation_confirm():
-        body = request.get_json(silent=True) or {}
+        try:
+            body = _json_object()
+        except ValueError as exc:
+            return _bad_request(str(exc))
         try:
             result = ctx.remediation.confirm(
                 str(body.get("action_id", "")),
@@ -872,6 +906,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             )
         except ConfirmationRequired as exc:
             return _error("confirmation_required", str(exc), 409)
+        except ProtectedTarget as exc:
+            return _error("protected_target", str(exc), 400)
         except RemediationError as exc:
             return _error("remediation_failed", str(exc), 400)
         if not result.get("ok"):
@@ -881,13 +917,18 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/remediation/rollback")
     @limit(LIMIT_REMEDIATION)
     def remediation_rollback():
-        body = request.get_json(silent=True) or {}
+        try:
+            body = _json_object()
+        except ValueError as exc:
+            return _bad_request(str(exc))
         try:
             result = ctx.remediation.rollback(str(body.get("action_id", "")), actor=g.session.username)
         except ConfirmationRequired as exc:
             return _error("confirmation_required", str(exc), 409)
         except RemediationError as exc:
             return _error("remediation_failed", str(exc), 400)
+        if not result.get("ok"):
+            return _error("remediation_failed", str(result.get("error", "rollback failed")), 409)
         return _ok(result)
 
     @get("/api/v1/remediation/history")
@@ -978,7 +1019,9 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def bridge_deactivate():
         if ctx.settings.topology == "passive":
             return _error("unavailable", "SentryPi is placed passively and has no bridge", 409)
-        ctx.bridge.deactivate()
+        error = ctx.bridge.deactivate()
+        if error is not None:
+            return _error("bridge_failed", f"The bridge could not be removed: {error}", 409)
         return _ok({"ok": True, "state": ctx.bridge.state.value})
 
     @get("/api/v1/feeds")
@@ -994,22 +1037,34 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/scan/run")
     @limit(LIMIT_REMEDIATION)
     def scan_run():
-        body = request.get_json(silent=True) or {}
-        targets = [ctx.devices.get(body["device_id"])] if body.get("device_id") else ctx.devices.list()
+        try:
+            body = _json_object({"device_id"})
+            if "device_id" in body and not (isinstance(body["device_id"], str) and body["device_id"]):
+                raise ValueError("device_id must be a device's id; leave it out to scan every device")
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        blocked = ctx.scan_blocked_reason()
+        if blocked:
+            return _error("consent_required", blocked, 403)
+        targets = ctx.devices.list(limit=5000)
+        if "device_id" in body:
+            targets = [d for d in targets if d.device_id == body["device_id"]]
+            if not targets:
+                return _error("not_found", "No such device", 404)
         reports = []
         for device in targets:
-            if device is None:
-                continue
             report = ctx.scanner.scan_device(device, now=ctx.clock.now())
             for detection in ctx.scanner.detections_for(report, device, now=ctx.clock.now()):
                 ctx.pipeline.submit(detection, now=ctx.clock.now())
             reports.append(
                 {
                     "device_id": report.device_id,
+                    "status": report.status,
                     "scanned": report.scanned,
                     "skipped_reason": report.skipped_reason,
                     "ports": report.ports,
                     "findings": [f.to_dict() for f in report.findings],
+                    "cve_error": report.cve_error,
                     "duration_s": report.duration_s,
                 }
             )

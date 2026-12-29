@@ -157,6 +157,13 @@ class DeviceRepo:
             (device_class.value, source, reason, device_id),
         )
 
+    def sharing_ip(self, device: Device) -> builtins.list[Device]:
+        """Other devices recorded at this device's address."""
+        rows = self.db.query(
+            "SELECT * FROM devices WHERE ip=? AND device_id<>?", (device.ip, device.device_id)
+        )
+        return [self._row(r) for r in rows]
+
     def holder_of_ip(self, ip: str, since: float) -> str | None:
         """MAC of the device that used ``ip`` most recently, if that was after ``since``."""
         mac = self.db.scalar(
@@ -750,6 +757,14 @@ class PendingActionRepo:
         self.db.execute(
             "UPDATE pending_actions SET status=?, error=? WHERE action_id=?", (status, error, action_id)
         )
+
+    def transition(self, action_id: str, old: str, new: str) -> bool:
+        """Move from ``old`` to ``new`` in one step. False when it was not (or no longer) ``old``."""
+        cursor = self.db.execute(
+            "UPDATE pending_actions SET status=?, error=NULL WHERE action_id=? AND status=?",
+            (new, action_id, old),
+        )
+        return cursor.rowcount == 1
 
     def expired(self, now: float) -> list[str]:
         rows = self.db.query(

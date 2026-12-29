@@ -237,6 +237,14 @@ class DeviceIdentity(Protocol):
         """MAC addresses of this machine's network interfaces, upper case."""
         ...
 
+    def own_ips(self) -> set[str]:
+        """IPv4 addresses of this machine."""
+        ...
+
+    def gateway_ips(self) -> set[str]:
+        """IPv4 default gateways of this machine; empty when it has none."""
+        ...
+
 
 @runtime_checkable
 class AccessPointController(Protocol):
