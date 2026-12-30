@@ -769,7 +769,8 @@ async function renderSocDetail() {
   }
   const remote = socRemoteAddress(e);
   if (remote && !blocked) {
-    respond.push(el('button', { class: 'small', onclick: () => requestRemediation('block_ip', remote, alert.device_id || null, `Block ${remote}`, alert.alert_id) }, `Block ${remote}…`));
+    // No device: the block hits the other side, not the device that the alert is about.
+    respond.push(el('button', { class: 'small', onclick: () => requestRemediation('block_ip', remote, null, `Block ${remote}`, alert.alert_id) }, `Block ${remote}…`));
   }
   if (respond.length) {
     box.append(el('h3', {}, 'Respond'));

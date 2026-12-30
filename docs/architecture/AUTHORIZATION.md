@@ -32,7 +32,8 @@ A scan that cannot be written into the log does not begin. Consent that ends dur
 nothing that was found is stored or raised as an alert; a running Nmap process itself is not cancelled, it ends at its deadline
 (OBS-16D-08).
 
-A block names a device or an address on the internet. If the address is one of a device, the block is bound to that
+A block names a device or an address on the internet. `device_id` is the device that is to be blocked; the alert that
+led to it goes into `alert_id`. If the address is one of a device, the block is bound to that
 device when it is asked for. If the address has passed to another device before the confirmation, it is refused.
 After a block by address was applied, SentryPi does not follow the device to a new address: block by MAC address for that.
 

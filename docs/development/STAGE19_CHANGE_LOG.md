@@ -51,7 +51,7 @@ most of them variants of DEV-19C-06.
 | DEV-19C-01 | A port scan raised its alert although consent was withdrawn, or the address had moved, while it ran | The alert comes after both checks | `TestConsentEndsDuringAScan` |
 | DEV-19C-02 | Findings and alerts of a vulnerability scan were stored, and more lookups sent out, after consent ended during the lookups | Checked after each lookup; nothing is stored before the last | `TestConsentEndsDuringAScan` |
 | DEV-19C-03 | Manual, nightly and port scans could run at the same time against one device | One place for all scans | `TestOneScanAtATime` |
-| DEV-19C-04 | A block by address was applied to whichever device had the address when it was confirmed. A request could name one device and hit another | Bound to the device, checked at the request and at the confirmation | `TestBlocksAreBoundToTheirDevice` |
+| DEV-19C-04 | A block by address was applied to whichever device had the address when it was confirmed. A request could name one device and hit another | Bound to the device, checked at the request and at the confirmation. The SOC page named the device of the alert when it asked for a block of the remote address; it no longer does, `alert_id` links the alert | `TestBlocksAreBoundToTheirDevice`, `browser/test_professional` |
 | DEV-19C-05 | The bridge could be switched by one request without confirmation, record or limit, also twice at once | Explicit confirmation, record, limit, one at a time | `TestTheBridge` |
 | DEV-19C-06 | JSON that is not an object gave a 500 in 15 routes (13 have a case). An unreadable port list became the usual ports | 400 | `TestWhatIsSent` |
 | DEV-19C-07 | A new password of more than 72 bytes gave a 500 | 400 with the reason | `TestWhatIsSent` |
