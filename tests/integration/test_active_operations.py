@@ -185,6 +185,11 @@ class TestBlocksAreBoundToTheirDevice:
         assert box.request(action, target, device_id="dev-nope").status_code == 400
         assert box.enforced == [] and count(box, "pending_actions") == 0
 
+    def test_a_free_address_that_a_device_got_meanwhile(self, box):  # noqa: F811
+        asked = box.request("block_ip", CAMERA_IP).get_json()
+        box.device()
+        assert box.confirm(asked).status_code == 400 and box.enforced == []
+
     def test_what_did_not_change_is_still_blocked(self, box):  # noqa: F811
         device = box.device()
         for action, target in (("block_ip", CAMERA_IP), ("block_mac", CAMERA), ("rate_limit", CAMERA_IP)):

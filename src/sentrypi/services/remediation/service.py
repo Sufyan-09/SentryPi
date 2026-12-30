@@ -235,8 +235,11 @@ class RemediationService:
         self._deadline_check(record, now)
         refusal = self._refusal(record.action, record.target)
         elsewhere = None
-        if refusal is None and record.action in DEVICE_BLOCKS and record.device_id:
-            elsewhere = self.moved(record.action, record.target, record.device_id)
+        if refusal is None and record.action in DEVICE_BLOCKS:
+            if record.device_id:
+                elsewhere = self.moved(record.action, record.target, record.device_id)
+            elif self.owner(record.action, record.target):
+                elsewhere = f"{record.target} belonged to no device when this was asked for, and does now"
         if refusal is not None or elsewhere is not None:  # since the request
             if self.pending.transition(record.action_id, "pending", "refused"):
                 self.audit.append(
