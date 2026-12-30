@@ -86,7 +86,7 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
 | `services/health` | Thermal, disk and capture-stall checks |
 | `services/notify` | ntfy and WhatsApp |
 | `services/llm` | Template or llama.cpp translation, with output validation |
-| `services/onboarding` | Ownership consent and the setup wizard state |
+| `services/onboarding` | Consent to monitoring with its history (`consent.py`), and the setup wizard state |
 | `services/backup` | **Library:** consistent, verified, optionally encrypted backups and restore |
 | `services/ota` | **Library:** release check and GPG + SHA-256 verification |
 | `services/nmap` | **Library:** operator-approved, LAN-only scans |

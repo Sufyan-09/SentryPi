@@ -162,6 +162,11 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Changed
+- **Monitoring needs consent, and existing installations are asked again.** After this update SentryPi does not
+  listen, read engine logs or scan until somebody signs in and confirms the wording of the report, which names
+  co-owners and co-users. Consent can be withdrawn under System. Example data plays without it.
+- **SR-20 is low when an address changes hands once**, as with DHCP. It is high when both machines are heard with the
+  address, and for the gateway and protected addresses.
 - **The display mode belongs to a login session**, not to the user. Tabs of one browser stay together.
 - An action or a port scan is confirmed in the session that asked for it.
 - The root helper refuses protected targets by itself. `sentrypi.service` no longer has `CAP_NET_ADMIN`.

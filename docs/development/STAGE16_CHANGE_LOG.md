@@ -13,7 +13,7 @@ verification**. None is closed, merged or deployed.
 | 16B | `4f71621` | Core application corrections |
 | 16B.1 | `295b5e3` | Follow-up corrections |
 | 16C | `892b926`, `d09df6f` | Dashboard corrections, and DEV-16B-08 |
-| 16D | the commits after `d09df6f` on the same branch | Mode per session, architecture and capability review, bounded corrections |
+| 16D | `3b11c1c`, `bbaf71d`, `9078f7c`, `ec5c446` | Mode per session, architecture and capability review, bounded corrections |
 
 ## Findings of the independent register
 
@@ -65,7 +65,7 @@ verification**. None is closed, merged or deployed.
 | DEV-16C-09 | "You can undo this from the activity log" was shown, but the log had no such control | Corrected in 16C, awaiting independent verification |
 | DEV-16C-10 | Home explanations ran facts and assumptions together, and some stated as fact what no rule had measured | Corrected in 16C, awaiting independent verification |
 | DEV-16C-11 | On a phone the detection rules page was wider than the screen | Corrected in 16C, awaiting independent verification |
-| OBS-16C-01 | SR-20 reports an address that DHCP passes from one device to another (limitation 14) | Observation. Options and a recommendation are in [the proposal](../architecture/HYBRID_ENFORCEMENT.md#address-conflicts-sr-20-obs-16c-01). Not changed: it needs Lupin's decision |
+| OBS-16C-01 | SR-20 reports an address that DHCP passes from one device to another (limitation 14) | Lupin approved the correction on 2026-12-30. Corrected in 16D.1 (`d530187`), awaiting independent verification. Cases: `unit/test_address_handover.py` |
 | OBS-16C-02 | The display mode was stored for the user, while the API says "applies to this session" | Lupin decided on 2026-12-30: it belongs to the session. Corrected in 16D, awaiting independent verification |
 | DEV-16D-01 | The event stream announced a connection that stays open, and the server closed it. Chrome sent the next request over it, which hung for up to 20 seconds | Corrected in 16D, awaiting independent verification |
 | DEV-16D-02 | Blocking or slowing down an address had no effect on a transparent bridge: the rules were in a table that bridged frames do not pass unless `br_netfilter` is on. The action was reported as applied | Corrected in 16D, awaiting independent verification |
@@ -83,14 +83,14 @@ verification**. None is closed, merged or deployed.
 | DEV-16D-14 | After "unblock", or after undoing one of two equal actions, the other action still counted as applied | Corrected in 16D, awaiting independent verification |
 | DEV-16D-15 | The web process of the inline unit had `CAP_NET_ADMIN`, with which it could change interfaces and firewall past the helper | Corrected in 16D, awaiting independent verification |
 | DEV-16D-16 | Names in mixed case such as "MacBook" or "OpenWrt" were not recognised, and an Apple TV was taken for a speaker | Corrected in 16D, awaiting independent verification |
-| OBS-16D-01 | Monitoring starts before consent is recorded, the text does not name co-owners and co-users, consent cannot be withdrawn, and a new consent overwrites the earlier one (report 6.17, REQ-15) | Observation, not changed. Proposal in the 16D handover |
-| OBS-16D-02 | The update library has no caller. It accepts an unsigned release when no key is set, checks the signature over a list that it builds itself, and would take an older version as an update. Releases are not signed | Observation, not changed. Proposal in the 16D handover |
-| OBS-16D-03 | A block has no expiry | Observation, not changed. Proposal in the 16D handover |
-| OBS-16D-04 | Suricata 7.0, which Debian 13 and CI use, is no longer supported by its makers since July 2026. 8.0 has not been tested here | Observation, not changed. Proposal in the 16D handover |
-| OBS-16D-05 | The appliance is served by the development server of Flask. `--production` refuses to start it, and no other server is included | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-01 | Monitoring starts before consent is recorded, the text does not name co-owners and co-users, consent cannot be withdrawn, and a new consent overwrites the earlier one (report 6.17, REQ-15) | Lupin approved the policy on 2026-12-30. Corrected in 16D.1 (`d530187`), awaiting independent verification. Cases: `integration/test_consent.py`, `browser/test_consent.py` |
+| OBS-16D-02 | The update library has no caller. It accepts an unsigned release when no key is set, checks the signature over a list that it builds itself, and would take an older version as an update. Releases are not signed | Observation, not changed. Updates stay manual; [design](../architecture/UPDATE_DESIGN.md) |
+| OBS-16D-03 | A block has no expiry | Observation, not changed. Part of the approved design |
+| OBS-16D-04 | Suricata 7.0, which Debian 13 and CI use, is no longer supported by its makers since July 2026. 8.0 has not been tested here | Deferred by Lupin on 2026-12-30. Outstanding requirement |
+| OBS-16D-05 | The appliance is served by the development server of Flask. `--production` refuses to start it, and no other server is included | Deferred by Lupin on 2026-12-30. What to verify is in the [update design](../architecture/UPDATE_DESIGN.md) |
 | OBS-16D-06 | The shipped unit does not bring the inline bridge up at boot: after a reboot of an inline appliance the network stays interrupted until somebody activates it | Observation, not changed. Proposal in the 16D handover |
 | OBS-16D-07 | Pruning at 90 % deletes rows, but SQLite keeps the space, and the logs of the engines are not pruned. Expired login sessions are never deleted | Observation, not changed. Proposal in the 16D handover |
-| OBS-16D-08 | A running scan cannot be stopped, and a manual scan of all devices holds its request until it is done | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-08 | A running scan cannot be stopped, and a manual scan of all devices holds its request until it is done | Cancelling a scan deferred by Lupin on 2026-12-30. Outstanding requirement |
 | OBS-16D-09 | A database made by a newer version is opened without a warning, and the last commits before a power cut can be lost (WAL, `synchronous=NORMAL`) | Observation, not changed. Proposal in the 16D handover |
 
 ## Stage 16B: what changed
@@ -201,6 +201,32 @@ they had no effect; it now expects `bridge`. In `integration/test_scan_and_remed
 of the five-minute limit makes its request for the session of its browser. The browser helper reads the mode
 of a session. No assertion was removed.
 
+## Stage 16D.1: what changed
+
+**Consent.** `services/onboarding/consent.py` holds the wording of report 6.17.1, a version number of it, and
+every answer. `Application` has one state, listening or not, which follows the answer at start, in every round
+and at once when it is given or withdrawn. A change waits for the running round, so nothing reads any more when
+the withdrawal is confirmed. Frames that wait are dropped, open rule windows are emptied, and the engines' logs are
+read from their end after a new consent. No migration: the answer stays in `app_settings`, and each answer is
+also in the activity log.
+
+| Kept apart | Where |
+|---|---|
+| May this network be monitored | One answer for the appliance |
+| May this device be scanned | Every port scan asks; the vulnerability scan leaves out fragile, ignored and new devices |
+| What a user may do | Signing in; one role exists |
+| Home or Professional | The session. It changes nothing about the other three |
+
+A withdrawal deletes nothing. Recorded data stays under the retention rules that exist; blocks stay in force.
+
+**SR-20.** See the [contract](../architecture/HYBRID_ENFORCEMENT.md#address-conflicts-sr-20-obs-16c-01).
+Rules can now name `strong_fields`, `weak_severity` and `weak_name`. Only SR-20 does.
+
+**Tests that were changed.** Tests that recorded consent as `{"consent": True}` now add its version, since the old
+form no longer counts. Two tests on live capture give consent first. The case of SR-20 in `unit/test_rules.py`
+says that both machines were heard; without that the alert is low, which is the approved change. The smoke test
+ticks the box before it accepts.
+
 ## Decisions
 
 | Date (UTC) | Decision by Lupin |
@@ -211,6 +237,13 @@ of a session. No assertion was removed.
 | 2026-12-29 | Consent of co-owners and co-users: Stage 16D |
 | 2026-12-30 | The display mode belongs to a login session, not to the user (OBS-16C-02) |
 | 2026-12-30 | SR-20 ignores ARP probes from 0.0.0.0. Ordinary DHCP reassignment stays as it is until Stage 16D |
+| 2026-12-30 | Router-assisted enforcement: architecture and design only |
+| 2026-12-30 | Consent to monitoring as in the report: implement |
+| 2026-12-30 | SR-20: a single change of holder is low, conflicting ownership and protected addresses stay high: implement |
+| 2026-12-30 | Scanner: keep the unprivileged connect scan; cancelling a scan is deferred |
+| 2026-12-30 | Suricata 8: deferred |
+| 2026-12-30 | Production web server (Waitress): deferred |
+| 2026-12-30 | Updates: manual and controlled only |
 
 ## Limitations carried forward
 
@@ -221,7 +254,7 @@ From Stage 16A, all still valid:
 2. The gateway is recognised by the default route or observed traffic. With the default route on a
    separate management network and no internet traffic seen, it is unknown: name it in
    `SENTRYPI_PROTECTED_TARGETS`.
-3. Consent is recorded once and cannot be withdrawn (OBS-16D-01).
+3. ~~Consent is recorded once and cannot be withdrawn.~~ Corrected in 16D.1 (OBS-16D-01), awaiting independent verification.
 4. Stale addresses are detected only when SentryPi has seen the new holder. (DEF-12B4-01, which could
    store an old address, is now corrected.)
 5. ~~An action interrupted by power loss stays `executing`.~~ Corrected in 16D (DEV-16D-06), awaiting independent verification.
@@ -243,8 +276,8 @@ From Stage 16B:
 
 13. Two active devices that swap addresses keep their old ones until one is quiet for 5 minutes.
     The policy on device identity is unchanged.
-14. (OBS-16C-01) SR-20 still reports an address that passes from one device to another in the ordinary way, for
-    example by DHCP. Only the order of reading was corrected (DEV-16B-07).
+14. ~~SR-20 reports an address that DHCP passes on as a high alert.~~ It is low since 16D.1 (OBS-16C-01),
+    awaiting independent verification.
 15. ~~Refused Suricata records are not on the dashboards.~~ Corrected in 16C (DEV-16C-08), awaiting
     independent verification.
 16. A backup made after migration 006 is refused by earlier versions, as for every migration.
@@ -279,12 +312,27 @@ From Stage 16D:
 30. A database that an earlier version left half migrated is not repaired. It is no longer created.
 31. The stop signal waits for a running tick and for running jobs, up to about a minute.
 32. How often a home device takes a connect scan amiss is not known.
-33. The examples behind the recognition figures are written, not recorded, and served to improve it as well.
+33. The service units were never started under systemd. The group of the helper socket, the rights of the web
+    process and the stop signal were each tried by hand with the same settings.
+34. The examples behind the recognition figures are written, not recorded, and served to improve it as well.
+
+From Stage 16D.1:
+
+35. After a withdrawal Suricata, Snort, Zeek and a DNS filter go on writing their own logs until the owner
+    stops them. SentryPi does not read them.
+36. A scan that is running at a withdrawal ends by itself, at the latest at its deadline. Its result is dropped.
+37. One signed-in user answers for everybody. SentryPi cannot check that the others agreed.
+38. After the update an appliance does not monitor until somebody has answered in the console.
+39. Copying an old database file into place by hand, instead of restoring a backup in the console, also
+    brings back the answer in it.
+40. SR-20: a silent victim at an address that is not protected gives only a low alert, without a push message.
+    Repeaters that rewrite hardware addresses can look like a conflict.
 
 ## Open decisions
 
-Asked in the 16D handover, each with a recommendation: router-assisted enforcement, consent, SR-20 and
-DHCP, Suricata 8, the web server, updates, and isolation of the scanner. See also
+The seven questions of the 16D handover are answered, see "Decisions". Open for later: when to build the
+router backend (one migration), who keeps a key for signed releases, and whether recorded data should be
+deleted when consent is withdrawn. See also
 [`HYBRID_ENFORCEMENT.md`](../architecture/HYBRID_ENFORCEMENT.md) and
 [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md).
 
@@ -297,9 +345,9 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | Database migrations | `006_device_address_time.sql` (16B): adds `devices.ip_ts`. Runs by itself at start. 16D: none, but each migration is now one transaction |
 | Dependencies | None added, removed or updated |
 | Configuration | `SENTRYPI_SCAN_NETWORKS`, `SENTRYPI_PROTECTED_TARGETS` (16A), both optional and empty by default |
-| Rule file | Unchanged: `config/static_rules.yaml` |
-| Dashboards | `src/sentrypi/web/static`: `app.js`, `soc.js`, `index.html`, `css/components.css` (16C); `app.js` (16D) |
-| API | New `GET /api/v1/services`; new stream events `session.mode` and `session.ended`; `alerts/summary` also has `unread`; `remediation/request` accepts a `device_id` without `target` (16C). `bridge.enforcement` in `status`; action states `uncertain` and `not_in_force` (16D) |
+| Rule file | 16D.1: `config/static_rules.yaml`, SR-20 only (`strong_fields`, `weak_severity`, `weak_name`) |
+| Dashboards | `src/sentrypi/web/static`: `app.js`, `soc.js`, `index.html`, `css/components.css` (16C); `app.js` (16D); `app.js`, `index.html`, `css/components.css` (16D.1) |
+| API | New `GET /api/v1/services`; new stream events `session.mode` and `session.ended`; `alerts/summary` also has `unread`; `remediation/request` accepts a `device_id` without `target` (16C). `bridge.enforcement` in `status`; action states `uncertain` and `not_in_force` (16D). New `POST /api/v1/onboarding/consent/withdraw`; `onboarding/state` has the history; `accepted` must be `true`; `consent` in `status`; capture state `consent_required` (16D.1) |
 | CI | Job `e2e` also runs `pytest -m browser`, no skips allowed (16C). Playwright was already used there and is not a dependency of the application |
 | Service units, installer, helper | 16D: `sentrypi_helper.py`, `nftables/sentrypi.nft`, `sentrypi-helper.service` (group `sentrypi`, reads `/etc/sentrypi.env`), `sentrypi.service` (no `CAP_NET_ADMIN`). Installer unchanged |
 
@@ -324,6 +372,10 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `hal/lab/__init__.py`, `hal/mock/drivers.py`, `hal/real/drivers.py`, `services/bridge/manager.py`, `services/discovery/classify.py` | 16D |
 | `services/nmap/__init__.py`, `services/remediation/service.py`, `storage/db.py`, `storage/repos.py`, `web/static/app.js` | 16D |
 
+| Also changed in 16D.1: `services/onboarding/consent.py` (new), `services/onboarding/service.py`, `context.py`, `api/routes.py` | 16D.1 |
+| `services/capture/aggregator.py`, `services/rules/engine.py`, `services/llm/templates.py`, `services/overview.py` | 16D.1 |
+| `services/vulnscan/scanner.py`, `services/nmap/__init__.py`, `web/static/app.js`, `web/static/index.html` | 16D.1 |
+
 | Other files | Stages |
 |---|---|
 | `.env.example`, `SECURITY.md`, `scripts/gen_reference_docs.py`, `docs/development/CONFIGURATION.md` | 16A |
@@ -333,7 +385,8 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `docs/README.md` | 16B |
 | `docs/architecture/ARCHITECTURE.md`, `docs/architecture/CAPTURE_AND_TIME.md` | 16B, 16B.1 |
 | `docs/architecture/HYBRID_ENFORCEMENT.md`, `docs/development/CAPABILITY_MATRIX.md` (new), `docs/README.md`, `docs/ui/AUDIT.md`, `deploy/README.md`, `CHANGELOG.md`, `docs/STATUS.md` | 16D |
-| this file | 16B, 16B.1, 16C, 16D |
+| `docs/architecture/UPDATE_DESIGN.md` (new), `config/static_rules.yaml`, `SECURITY.md`, `docs/architecture/ARCHITECTURE.md`, `docs/development/API_REFERENCE.md`, `scripts/gen_reference_docs.py`, `scripts/e2e_dashboard_smoke.py` | 16D.1 |
+| this file | 16B, 16B.1, 16C, 16D, 16D.1 |
 
 | New tests | Cases | Stage |
 |---|---|---|
@@ -346,7 +399,24 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `browser/test_two_sessions.py`, `browser/test_blocking_state.py` | 12 | 16D |
 | `integration/test_live_enforcement.py` (kernel bridge, `pytest -m lab`) | 5 | 16D |
 
-Of the tests that existed at `afd496b`, only `unit/test_lab_runner.py` was changed (16D, see above).
+| `integration/test_consent.py`, `unit/test_address_handover.py`, one case in `unit/test_overview.py` | 63 | 16D.1 |
+| `browser/test_consent.py` | 8 | 16D.1 |
+| One case in `integration/test_live_network.py` (`pytest -m lab`) | 1 | 16D.1 |
+
+Tests that existed at `afd496b` and were changed: `unit/test_lab_runner.py` (16D), and for consent or SR-20
+`unit/test_rules.py`, `unit/test_restart_and_clock.py`, `unit/test_visibility.py`, `unit/test_scheduled_jobs.py`,
+`integration/test_api.py`, `integration/test_live_network.py` (16D.1). Reasons are given under each stage.
+
+## Independent acceptance criteria for Stage 16D.1
+
+1. A new installation and an upgraded one, on a disposable network: no capture socket is open and no device
+   appears before consent, whatever is asked over the API.
+2. Withdraw it while traffic flows: the socket is closed, nothing new is stored, scans are refused, and records
+   an engine wrote meanwhile are not read after a new consent.
+3. Neither a restart, a change of mode, a second session nor a restored backup brings consent back.
+4. Every answer is in the activity log with user and time, and the chain is intact.
+5. Pass an address on once: one low SR-20. Let the first machine speak again: a high one, also within the cooldown.
+6. Claim the gateway's address once: high.
 
 ## Independent acceptance criteria for Stage 16D
 

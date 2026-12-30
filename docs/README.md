@@ -10,6 +10,7 @@
 | | [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md): what each tool integration does with real tool output, and the primary IDS recommendation |
 | | [`architecture/SOC.md`](architecture/SOC.md): the SOC view and the detection rule set (Snort 3 signatures and behaviour rules), and how to add a rule |
 | | [`architecture/HYBRID_ENFORCEMENT.md`](architecture/HYBRID_ENFORCEMENT.md): what SentryPi can hear and what it can stop, and the proposal for blocking through a router |
+| | [`architecture/UPDATE_DESIGN.md`](architecture/UPDATE_DESIGN.md): how updates could become safe; today they are manual |
 | Development | [`development/TESTING.md`](development/TESTING.md): running and writing tests, scenario regression |
 | | [`development/CI_CD.md`](development/CI_CD.md): every CI gate, running them locally, manual deployment |
 | | [`development/API_REFERENCE.md`](development/API_REFERENCE.md): all REST endpoints (generated) |

@@ -1,4 +1,4 @@
-# Capability and requirements matrix (Stage 16D)
+# Capability and requirements matrix (Stage 16D and 16D.1)
 
 What SentryPi can do today, judged from the code and its tests, against the FYP report and the
 requirements register. "Tested" means automated tests in disposable environments. **No row is an
@@ -20,7 +20,7 @@ was exercised), *mock* (only simulated hardware) or *none*.
 
 | ID | Subject | Class | Operational | What is there, and what is missing |
 |---|---|---|---|---|
-| REQ-01 | Placement: inline, passive, hybrid | **P** | real (namespaces) | Passive capture and an optional bridge exist. The bridge ruleset now stops traffic on a real kernel bridge (DEV-16D-02). Router-assisted enforcement does not exist: [proposal](../architecture/HYBRID_ENFORCEMENT.md). Never run on two physical ports |
+| REQ-01 | Placement: inline, passive, hybrid | **P** | real (namespaces) | Passive capture and an optional bridge exist. The bridge ruleset now stops traffic on a real kernel bridge (DEV-16D-02). Router-assisted enforcement does not exist: [design](../architecture/HYBRID_ENFORCEMENT.md), approved as a design only. Never run on two physical ports |
 | REQ-02 | Onboarding, 90 s recovery, HTTPS | **P** | mock | Install script, web consent and setup, 90 s watchdog with rollback of the bridge. No setup access point or captive portal. HTTPS only through an example reverse proxy. No hardware bypass: a powered-off inline appliance interrupts the network |
 | REQ-03 | Discovery and identity | **V** | real | OUI, ARP, DHCP, mDNS and SSDP read passively, 24 h learning, late ARP corrected in 16B. No active M-SEARCH. Class accuracy measured on written examples only, see below |
 | REQ-04 | Vulnerability scan | **V** | real (loopback) | Consent, private LAN only, fragile devices excluded, 02:00 schedule, NVD with cache, Nmap deadline, now without root (DEV-16D-11). No cancellation; default credentials are listed as candidates and never tried |
@@ -33,8 +33,8 @@ was exercised), *mock* (only simulated hardware) or *none*.
 | REQ-11 | Notifications | **V** | mock | ntfy, and WhatsApp as opt-in with fallback to ntfy. No delivery through the real services was made |
 | REQ-12 | MITRE mapping | **T** | real | Every rule is mapped and checked; shown in Professional only |
 | REQ-13 | Failure handling | **P** | real, partly | See the failure table |
-| REQ-14 | Updates | **P** | none | A library checks SHA-256 and GPG. Nothing calls it, releases are not signed, and there is no installer or 7-day rollback (OBS-16D-02) |
-| REQ-15 | Consent and scope | **P** | real | Scans need recorded consent. Monitoring starts before consent, co-owners and co-users are not named, consent cannot be withdrawn (OBS-16D-01) |
+| REQ-14 | Updates | **P** | none | A library checks SHA-256 and GPG. Nothing calls it, releases are not signed, and there is no installer or 7-day rollback (OBS-16D-02). [Design](../architecture/UPDATE_DESIGN.md) |
+| REQ-15 | Consent and scope | **T** | real (namespaces) | Since 16D.1: nothing is captured, no engine log is read and nothing is scanned before consent in the wording of the report. It can be withdrawn, every answer is kept, and earlier installations are asked again. One user answers for the household; SentryPi cannot check that the others agreed |
 | REQ-16 | Physical hardware | **B** | none | No Raspberry Pi available to development |
 | REQ-17 | Live MQTT traffic | **P** | real (namespaces) | Port 1883/8883 is recognised as MQTT use. The protocol itself is not parsed. Third-party traffic needs a mirror port |
 | REQ-18 | Performance | **N** | none | No sustained measurement on target hardware. A container measurement of capture exists and says nothing about a Pi |

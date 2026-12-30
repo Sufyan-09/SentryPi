@@ -41,6 +41,10 @@ SentryPi runs inline on a home network. Its design assumptions:
   Production serving requires secure cookies and a TLS reverse proxy.
 * **Data minimisation.** No telemetry. The few outbound requests are listed in the README.
   Notifications never carry a MAC address, IP address or rule ID.
+* **Consent.** Without consent in the wording of the report, SentryPi opens no capture socket, reads no log of a
+  detection engine and scans nothing, whatever the console or the API is asked. Withdrawing it closes them before
+  the answer is sent. A restored backup does not bring an old consent back. Suricata, Snort, Zeek and DNS filters
+  are programs of their own, which SentryPi cannot stop.
 * **Scanning safety.** Nothing is scanned before ownership consent is recorded, and only private
   LAN addresses of known devices (`SENTRYPI_SCAN_NETWORKS` narrows this). Fragile devices
   (medical, industrial, some IoT) are never actively scanned. The Nmap adapter is LAN-only and requires a separate operator approval for each

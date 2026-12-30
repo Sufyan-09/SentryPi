@@ -65,7 +65,7 @@ The **two SSE endpoints are on a separate blueprint with no auth wrapper** → u
 | Remediation | `GET /remediation/actions` · `/pending` · `/history` · `/audit-verify` | yes | no |
 | | `POST /remediation/request` · `/confirm` · `/rollback` (10/min) | yes | n/a |
 | Onboarding | `GET /onboarding/state` | public* | no |
-| | `POST /onboarding/consent` · `/complete` | yes | n/a |
+| | `POST /onboarding/consent` · `/consent/withdraw` · `/complete` | yes | n/a |
 | Ops | `GET /bridge` · `POST /bridge/activate` · `/deactivate` | yes | no |
 | | `GET /feeds` · `POST /feeds/refresh` | yes | no |
 | | `POST /scan/run` (10/min) | yes | n/a |

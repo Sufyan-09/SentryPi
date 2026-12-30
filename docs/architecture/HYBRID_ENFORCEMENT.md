@@ -1,6 +1,22 @@
 # Visibility, enforcement and scanning: current state and proposal
 
-**Status: proposal of Stage 16D, not approved and not implemented**, except where a section says "today".
+**Status.** Lupin approved the direction on 2026-12-30 as **architecture and design only**. Router-assisted
+enforcement is not implemented and not operational. What exists is marked "today".
+
+## Four modes, and what stands behind each
+
+| Mode | Capability | State |
+|---|---|---|
+| **A. Passive monitoring** | Capture, discovery, traffic analysis, rules, alerts | Implemented and tested, in namespaces |
+| | Vulnerability assessment, with consent | Implemented and tested on loopback |
+| | Any blocking | **Unsupported.** The console says so |
+| **B. Inline bridge** (optional) | Block by MAC or IPv4, one fixed rate limit, undo | Implemented and tested on a kernel bridge in namespaces |
+| | Protected targets, read-back, reconciliation at start | Implemented and tested |
+| | Return after a failed activation (90 s) | Implemented, tested on mock hardware |
+| | Bridge up after a reboot, hardware bypass, expiry, IPv6 | **Not implemented.** Without power or before activation the network is interrupted |
+| **C. Router-assisted** | Everything in "Router-assisted enforcement" below | **Proposed** |
+| | Routers without a supported interface | **Unsupported**, falls back to A |
+| **D. Monitoring only** (fallback) | Block refused with the reason, undo stays possible | Implemented and tested |
 
 ## Two separate questions
 
@@ -102,6 +118,29 @@ EnforcementBackend
 * **By address, not by MAC:** a device with a new address escapes the block. The console says so, and
   SentryPi reports when a blocked device appears with another address.
 
+* **Password of the router account:** typed once by the owner, stored encrypted like the TOTP secrets with a
+  key outside the database, never returned by the API, never logged, and left out of backups. It can be
+  replaced or deleted in the console. Deleting it turns the backend off.
+* **Finding a router:** SentryPi proposes the gateway it already knows. It does not search for others and
+  signs in nowhere until the owner has named the router and accepted its certificate.
+
+### Reconciliation
+
+At the start, when the router comes back, and every few minutes, the list on the router is compared with the
+actions that should be in force:
+
+| On the router | In SentryPi | Result |
+|---|---|---|
+| Entry with our comment | `executed` | Nothing to do |
+| Entry with our comment | `uncertain` | `executed` |
+| Entry with our comment | undone or unknown | Shown to the owner, with a button to remove it. Not removed by itself |
+| No entry, time is up | `executed` | `expired` |
+| No entry, time left (router restarted) | `executed` | `not_in_force`, asks whether to block again |
+| Entry without our comment | | Left alone |
+
+After a restart the router's clock can be wrong. Remaining time is therefore taken from the entry, and never
+calculated from two clocks.
+
 ### When the router does not answer
 
 | Situation | What is recorded | What the console says |
@@ -171,19 +210,26 @@ never measured, and 768 MB for Suricata with the full Emerging Threats rules is 
 
 ## Address conflicts (SR-20, OBS-16C-01)
 
-A second machine that names an address raises SR-20 at once, with severity high. That is right for a
-spoofed gateway and wrong for an address that DHCP gave to the next device: one address that passed on
-after a day counted as one conflict in the reproduction, two machines taking turns as one with each turn.
+**Today, since Stage 16D.1.** Two machines naming one address are reported in every case. The severity says how
+strong the evidence is:
 
-| Option | Ordinary reassignment | Quiet victim, one false claim | Cost |
-|---|---|---|---|
-| Keep | high alert | high alert | false alarms |
-| **Lower the first claim to "low", keep "high" if the old holder speaks again within its window, or the target is protected** (recommended) | low alert | low at first, high when the victim speaks | a victim that stays silent is only a low alert |
-| Accept only with a DHCP acknowledgement | none | high alert | the acknowledgement is often unicast and not heard; it can be forged |
-| Only alternating claims | none | none until it repeats | hides a real attack |
+| What was heard | Severity |
+|---|---|
+| An address passes to another machine once | **low**, "Address changed hands". This is what DHCP does, and SentryPi says that it cannot tell |
+| The former holder is heard with the address again, by ARP or by ordinary traffic, within an hour of the other machine's last claim | **high** |
+| The two take turns | **high** for both |
+| The address belongs to the gateway, SentryPi or `SENTRYPI_PROTECTED_TARGETS` | **high** from the first claim |
+| The former holder comes back more than an hour after the last claim of the other | **low**: also a new lease |
+| ARP probes from 0.0.0.0, frames read late, one machine alone | No alert |
 
-No detection is removed by the recommended option. It changes the severity of one rule, so it waits
-for approval.
+Low and high have cooldowns of their own, so that a low alert never holds back the high one. After a high one, no
+low one follows within the 30 minutes. A frame that the former holder sent up to 2 seconds after the claim may
+have been on its way and is not counted.
+
+**What it cannot tell.** A victim that stays silent, at an address that is not protected, gives only a low
+alert, and low alerts are not sent to the phone. Repeaters that rewrite hardware addresses can look like a
+conflict. A restart forgets who held what. SentryPi does not read DHCP answers as proof, since they are often not
+heard and can be forged. Not every ARP or DHCP attack can be recognised from what one port hears.
 
 ## Sources (read 2026-12-30)
 
