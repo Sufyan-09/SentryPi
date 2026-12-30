@@ -78,10 +78,12 @@ class Database:
                 # The changes and the note that they were made are one transaction. Apart, a
                 # power cut between them left a database that no start could migrate again.
                 try:
-                    self._conn.executescript(
-                        f"BEGIN IMMEDIATE;\n{sql}\n;INSERT INTO schema_version (version, applied_ts) "
-                        f"VALUES ({version}, strftime('%s','now'));\nCOMMIT;"
+                    self._conn.executescript("BEGIN IMMEDIATE;\n" + sql + "\n;")
+                    self._conn.execute(
+                        "INSERT INTO schema_version (version, applied_ts) VALUES (?, strftime('%s','now'))",
+                        (version,),
                     )
+                    self._conn.execute("COMMIT")
                 except sqlite3.Error:
                     if self._conn.in_transaction:
                         self._conn.execute("ROLLBACK")

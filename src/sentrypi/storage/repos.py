@@ -805,10 +805,10 @@ class PendingActionRepo:
         return cursor.rowcount == 1
 
     def in_status(self, *statuses: str) -> list[RemediationAction]:
-        marks = ",".join("?" * len(statuses))
         rows = self.db.query(
-            f"SELECT * FROM pending_actions WHERE status IN ({marks}) ORDER BY requested_ts, action_id",  # noqa: S608
-            statuses,
+            "SELECT * FROM pending_actions WHERE status IN (SELECT value FROM json_each(?)) "
+            "ORDER BY requested_ts, action_id",
+            (json.dumps(statuses),),
         )
         return [self._row(r) for r in rows]
 

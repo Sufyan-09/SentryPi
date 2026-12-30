@@ -131,8 +131,8 @@ No new Python package is needed: `requests` is already used.
 ## Scanner
 
 **Until 16D** the application asked for a SYN scan while running without root. Nmap 7.94 refuses that and
-exits, also with the capability that the shipped unit grants (tried in a container). **Today** it makes ordinary TCP connections (`-sT`), which need no right at
-all; `-sS` remains when the process is root.
+exits, also with the capability that the shipped unit grants (tried in a container). **Today** it makes
+ordinary TCP connections (`-sT`), which need no right at all; `-sS` remains when the process is root.
 
 | | Connect scan (today) | SYN scan |
 |---|---|---|
