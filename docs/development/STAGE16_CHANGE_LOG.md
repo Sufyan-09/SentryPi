@@ -14,6 +14,7 @@ verification**. None is closed, merged or deployed.
 | 16B.1 | `295b5e3` | Follow-up corrections |
 | 16C | `892b926`, `d09df6f` | Dashboard corrections, and DEV-16B-08 |
 | 16D | `3b11c1c`, `bbaf71d`, `9078f7c`, `ec5c446` | Mode per session, architecture and capability review, bounded corrections |
+| 16D.1 | `d530187`, and the commits after it on the same branch | Consent to monitoring, SR-20 on address reassignment, router and update design |
 
 ## Findings of the independent register
 
@@ -29,6 +30,17 @@ verification**. None is closed, merged or deployed.
 | DEF-14A1-01 incomplete Suricata alert stored | 16B | Contract reviewed, confirmed as a defect; corrected, awaiting independent verification |
 | DEF-11-01 dashboard visibility exception | 16C | Reproduced in a real browser; corrected, awaiting independent verification |
 | DEF-12B2-01 failed mode change shown as done | 16C | Reproduced in a real browser; corrected, awaiting independent verification |
+
+Issues of the independent testing framework. They are not defects of the application, and development changes
+nothing there:
+
+| ID | State in the register |
+|---|---|
+| FW-12B3C-01 address classification in synthetic observations | Corrected in the framework |
+| FW-12B3C-02 separate SQLite verification connection raised `OperationalError` | Verified in a focused run; the original cause is unresolved |
+
+Together with the weaknesses below, 70 findings and observations are tracked: 12 of the register, 12 of 16A, 8 of
+16B, 13 of 16C and 25 of 16D. Stage 16D.1 found no new one.
 
 ## Weaknesses found during development
 

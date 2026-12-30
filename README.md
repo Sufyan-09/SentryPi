@@ -82,6 +82,7 @@ Status legend:
 | Alert pipeline: deduplication, cooldowns, Layman/Pro filtering | Verified | `services/alerts`, `api/routes.py` |
 | Alert lifecycle: acknowledge, resolve, dismiss, reopen, and time-limited mutes | Verified | Every change is recorded with who, when and an optional note. Muted alerts are still stored, arrive closed and send no notification |
 | Network map: internet traffic by country (last 24 h) | Verified (simulated locations on the mock HAL) | Needs `GeoLite2-Country.mmdb` in `SENTRYPI_DATA_DIR` on a real install; without it traffic shows as "location unknown". Never looked up online |
+| Consent to monitoring: asked before anything is captured or scanned, can be withdrawn, every answer kept | Verified | One answer for the appliance, in the wording of the report. Earlier installations are asked again |
 | Authentication | Verified | One account; bcrypt; JWT sessions; idle timeout; TOTP; single-use recovery key; login rate limit; CSRF; forced first-login password change |
 | Two-phase remediation with hash-chained audit log and rollback | Verified | `services/remediation`. The audit log is append-only by SQLite trigger |
 | Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned. The owner can rename a device, label it and set or clear its fragile flag. Names and kinds come from DHCP, mDNS, SSDP and observed behaviour, read passively |
