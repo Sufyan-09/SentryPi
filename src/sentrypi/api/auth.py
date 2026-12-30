@@ -38,13 +38,14 @@ import pyotp
 from cryptography.fernet import Fernet, InvalidToken
 
 from sentrypi.core.ids import new_id, new_token
-from sentrypi.storage.repos import SessionRepo, UserRepo
+from sentrypi.storage.repos import MODE_PREFIX, SessionRepo, UserRepo
 
 log = logging.getLogger(__name__)
 
 PBKDF2_ITERATIONS = 600_000
 JWT_ALGORITHM = "HS256"
 DEFAULT_USERNAME = "admin"
+MODES = ("layman", "pro")  # Home and Professional
 
 # Flask-Limiter strings (FR-19): login is the tightest, remediation is next.
 LIMIT_LOGIN = "5 per minute"
@@ -189,8 +190,10 @@ class AuthService:
         totp_code: str | None = None,
         user_agent: str = "",
         remote_addr: str = "",
+        replaces: str | None = None,
         now: float | None = None,
     ) -> tuple[str, Session]:
+        """Start a session. ``replaces`` is the token this browser held until now, if any."""
         now = now if now is not None else time.time()
         record = self.users.get_by_username(username)
         # Uniform failure message: never reveal whether the username exists.
@@ -220,13 +223,14 @@ class AuthService:
             record["user_id"], ttl_s=max(self.access_seconds, self.idle_seconds),
             user_agent=user_agent, remote_addr=remote_addr,
         )
+        self._start_mode(session_id, record["user_id"], replaces)
         session = Session(
             session_id=session_id,
             user_id=record["user_id"],
             username=record["username"],
             must_change=bool(record["must_change"]),
             totp_enabled=bool(record["totp_enabled"]),
-            mode=self._mode_for(record["user_id"]),
+            mode=self.mode_of(session_id, record["user_id"]),
         )
         return self._issue_token(session, now), session
 
@@ -242,7 +246,7 @@ class AuthService:
             username=user.get("username", DEFAULT_USERNAME),
             must_change=bool(user.get("must_change")),
             totp_enabled=bool(user.get("totp_enabled")),
-            mode=self._mode_for(row["user_id"]),
+            mode=self.mode_of(session_id, row["user_id"]),
         )
         return self._issue_token(session, now)
 
@@ -399,7 +403,7 @@ class AuthService:
             username=user["username"],
             must_change=bool(user["must_change"]),
             totp_enabled=bool(user["totp_enabled"]),
-            mode=self._mode_for(row["user_id"]),
+            mode=self.mode_of(row["session_id"], row["user_id"]),
         )
 
     def current_mode(self, session: Session, *, now: float | None = None) -> str | None:
@@ -413,7 +417,7 @@ class AuthService:
         if (row is None or row["revoked"] or now > float(row["expires_ts"])
                 or now - float(row["last_seen_ts"]) > self.idle_seconds):
             return None
-        return self._mode_for(session.user_id)
+        return self.mode_of(session.session_id, session.user_id)
 
     def require_password_change(self, session: Session, path: str) -> None:
         """T-AU-01: an unchanged default password can reach exactly one endpoint."""
@@ -557,18 +561,51 @@ class AuthService:
         return key
 
     # ------------------------------------------------------------------
-    # Pro / Layman preference (FR-17: per session, not global)
+    # Home / Professional (FR-17: per session, not per user and not global)
     # ------------------------------------------------------------------
-    def _mode_for(self, user_id: str) -> str:
+    def mode_of(self, session_id: str, user_id: str) -> str:
+        """What this session shows. It decides which details are sent, never what is permitted."""
         if self.settings_repo is None:
             return "layman"
-        return str(self.settings_repo.get(f"mode:{user_id}", "layman"))
+        mode = self.settings_repo.get(f"{MODE_PREFIX}{session_id}")
+        if mode is None:
+            # Signed in before modes were kept per session: what the account showed then.
+            mode = self.settings_repo.get(f"mode:{user_id}")
+        return mode if mode in MODES else "layman"
+
+    def _start_mode(self, session_id: str, user_id: str, replaces: str | None) -> None:
+        """A new session starts in the mode chosen at setup, or in Home.
+
+        A browser that signs in again without having signed out, normally after the idle timeout,
+        goes on in the mode it had. Its earlier session ends: the cookie is overwritten, so that
+        session could only live on in a tab whose requests already belong to the new one.
+        """
+        if self.settings_repo is None:
+            return
+        earlier = self._session_of(replaces, user_id)
+        if earlier is not None:
+            mode: Any = self.mode_of(earlier, user_id)
+            self.sessions.revoke(earlier)
+        else:
+            mode = (self.settings_repo.get("onboarding") or {}).get("default_mode")
+        self.sessions.forget_old_modes()
+        self.settings_repo.set(f"{MODE_PREFIX}{session_id}", mode if mode in MODES else "layman")
+
+    def _session_of(self, token: str | None, user_id: str) -> str | None:
+        """The session a token was issued for, also when it has expired. Nothing is granted by it."""
+        try:
+            payload = jwt.decode(token or "", self.secret_key, algorithms=[JWT_ALGORITHM],
+                                 options={"verify_exp": False})
+        except jwt.InvalidTokenError:
+            return None
+        row = self.sessions.get(str(payload.get("sid", "")))
+        return row["session_id"] if row is not None and row["user_id"] == user_id else None
 
     def set_mode(self, session: Session, mode: str) -> str:
-        if mode not in {"layman", "pro"}:
+        if mode not in MODES:
             raise AuthError("mode must be 'layman' or 'pro'", status=400)
         if self.settings_repo is not None:
-            self.settings_repo.set(f"mode:{session.user_id}", mode)
+            self.settings_repo.set(f"{MODE_PREFIX}{session.session_id}", mode)
         session.mode = mode
         return mode
 

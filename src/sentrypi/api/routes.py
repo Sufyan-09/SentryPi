@@ -465,9 +465,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 totp_code=body.get("totp"),
                 user_agent=request.headers.get("User-Agent", ""),
                 remote_addr=request.remote_addr or "",
+                replaces=request.cookies.get(SESSION_COOKIE_NAME),
             )
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
+        ctx.bus.publish(EV_SESSION, {})  # this browser's earlier session may have ended
         csrf_token = auth.csrf_token_value()
         app_settings = ctx.settings
         secure = bool(getattr(app_settings, "session_cookie_secure", False))

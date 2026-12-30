@@ -2101,7 +2101,7 @@ async function setMode(mode) {
     $$('.mode-toggle button').forEach((b) => b.removeAttribute('aria-busy'));
   }
   if (!modeHeard) return;
-  // Mostly our own change, but another window may have been the last to choose.
+  // Mostly our own change, but another tab may have been the last to choose.
   modeHeard = false;
   try {
     followMode((await api('/api/v1/auth/session')).mode);
@@ -2136,14 +2136,14 @@ async function changeMode(next) {
   }
 }
 
-/** The mode belongs to the account: another tab or browser may have changed it. */
+/** The mode belongs to the sign-in: another tab of this browser may have changed it. */
 function followMode(mode) {
   if (!MODE_NAMES[mode]) return;
   if (modeBusy) { modeHeard = true; return; }
   if (mode === state.mode) return;
   applyMode(mode);
   reloadForMode();
-  toast(`The display mode was changed to ${MODE_NAMES[mode]} in another window.`);
+  toast(`The display mode was changed to ${MODE_NAMES[mode]} in another tab.`);
 }
 
 function selectTab(name) {

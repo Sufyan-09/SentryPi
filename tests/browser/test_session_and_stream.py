@@ -134,7 +134,7 @@ def test_another_tab_follows_the_mode(tab, box):
     b.page.evaluate(RECORD)
     a.choose("layman")
     b.until("state.mode === 'layman'")
-    assert "in another window" in b.text("#toasts")
+    assert "in another tab" in b.text("#toasts")
     box.alert(2)
     b.until(f"{FEED}.includes('Alert number 2')")
     b.until("got.some(([name]) => name === 'alert.new')")

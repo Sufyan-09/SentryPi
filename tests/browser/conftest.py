@@ -108,15 +108,20 @@ class Box:
         self.faults.clear()
 
     # -- what the application knows
-    def mode(self):
-        return self.auth._mode_for(self.user_id)
+    def mode(self, session_id=None):
+        """What the server has for a session: the given one, or the newest."""
+        return self.auth.mode_of(session_id or self.session_id, self.user_id)
+
+    @property
+    def session_id(self):
+        return self.ctx.db.query_one("SELECT session_id FROM sessions ORDER BY created_ts DESC LIMIT 1")["session_id"]
 
     @property
     def user_id(self):
         return self.ctx.users.get_by_username("admin")["user_id"]
 
     def expire_sessions(self):
-        self.ctx.db.execute("UPDATE sessions SET expires_ts = 1")
+        self.ctx.db.execute("UPDATE sessions SET expires_ts = ?", (time.time() - 1,))
 
     def device(self, number=1, **changes):
         mac = f"aa:bb:cc:00:00:{number:02x}"
@@ -218,6 +223,9 @@ class Console:
     def shown_mode(self):
         return self.page.evaluate("document.body.dataset.mode")
 
+    def session_id(self):
+        return self.page.evaluate("fetch('/api/v1/auth/session').then((r) => r.json()).then((s) => s.session_id)")
+
     def text(self, selector="#app"):
         return self.page.locator(selector).inner_text()
 
@@ -226,9 +234,7 @@ class Console:
         self.page.wait_for_function(f"() => {expression}", timeout=timeout)
 
 
-@pytest.fixture
-def tab(box, context):
-    """Opens signed-in tabs of one browser: the first signs in, the rest share its cookie."""
+def _tabs(box, context):
     tabs = []
 
     def new(mode=None):
@@ -239,10 +245,25 @@ def tab(box, context):
             console.choose(mode)
             console.until(f"document.body.dataset.mode === '{mode}' && !document.querySelector('.mode-toggle [aria-busy]')")
             deadline = time.time() + 5
-            while box.mode() != mode and time.time() < deadline:
+            while box.mode(console.session_id()) != mode and time.time() < deadline:
                 time.sleep(0.02)
         return console
 
     yield new
     errors = [e for t in tabs for e in t.errors]
     assert errors == [], "errors in the page"
+
+
+@pytest.fixture
+def tab(box, context):
+    """Opens signed-in tabs of one browser: the first signs in, the rest share its cookie."""
+    yield from _tabs(box, context)
+
+
+@pytest.fixture
+def other_tab(box, chrome):
+    """The same for a second browser, with cookies of its own: the same user, another session."""
+    context = chrome.new_context(viewport={"width": 1366, "height": 900})
+    context.set_default_timeout(8000)
+    yield from _tabs(box, context)
+    context.close()

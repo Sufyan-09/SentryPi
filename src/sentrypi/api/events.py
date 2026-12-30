@@ -97,7 +97,7 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
                 username=user.get("username", DEFAULT_USERNAME),
                 must_change=bool(user.get("must_change")),
                 totp_enabled=bool(user.get("totp_enabled")),
-                mode=auth._mode_for(row["user_id"]),
+                mode=auth.mode_of(row["session_id"], row["user_id"]),
             )
             if session.must_change:
                 raise AuthError(
@@ -186,7 +186,6 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
                 "X-Accel-Buffering": "no",
-                "Connection": "keep-alive",
             },
         )
 

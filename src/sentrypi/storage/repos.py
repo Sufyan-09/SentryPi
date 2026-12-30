@@ -883,6 +883,10 @@ class UserRepo:
             self.db.execute("UPDATE users SET failed_attempts=failed_attempts+1 WHERE user_id=?", (user_id,))
 
 
+MODE_PREFIX = "session_mode:"  # app_settings key of one session's display mode
+MODE_KEEP_S = 7 * 86400  # how long after a session's end, for a browser that signs in again
+
+
 class SessionRepo:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -932,6 +936,18 @@ class SessionRepo:
             (user_id, keep_session_id),
         )
         return int(cursor.rowcount or 0)
+
+
+    def forget_old_modes(self) -> None:
+        """Drop the display modes of sessions that ended some time ago, or that are gone."""
+        self.db.execute(
+            """
+            DELETE FROM app_settings
+             WHERE substr(key, 1, ?) = ?
+               AND substr(key, ?) NOT IN (SELECT session_id FROM sessions WHERE expires_ts >= ?)
+            """,
+            (len(MODE_PREFIX), MODE_PREFIX, len(MODE_PREFIX) + 1, _now() - MODE_KEEP_S),
+        )
 
 
 class SettingsRepo:

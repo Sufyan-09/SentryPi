@@ -115,8 +115,8 @@ def test_two_tabs_changing_at_once_agree_in_the_end(tab, box):
     assert a.shown_mode() == b.shown_mode() == box.mode()
 
 
-def test_another_window_chooses_while_a_change_is_under_way(tab, box):
-    """The answer to this window's change is older than the other window's choice."""
+def test_another_tab_chooses_while_a_change_is_under_way(tab, box):
+    """The answer to this tab's change is older than the other tab's choice."""
     t = tab("layman")
     t.page.evaluate("""() => { const real = window.fetch; window.fetch = async (path, options) => {
         const answer = await real(path, options);
@@ -124,7 +124,7 @@ def test_another_window_chooses_while_a_change_is_under_way(tab, box):
         return answer; }; }""")
     t.choose("pro")
     t.page.wait_for_timeout(600)
-    box.ctx.settings_repo.set(f"mode:{box.user_id}", "layman")
+    box.ctx.settings_repo.set(f"session_mode:{box.session_id}", "layman")
     box.ctx.bus.publish("session.changed", {})
     t.page.wait_for_timeout(2500)
     _still(t, box, "layman")
