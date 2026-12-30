@@ -61,3 +61,6 @@ class NoBridge:
 
     def list_rules(self) -> list[dict[str, Any]]:
         return []
+
+    def active_blocks(self) -> set[tuple[str, str]]:
+        return set()

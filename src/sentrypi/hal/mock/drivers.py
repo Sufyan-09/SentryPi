@@ -243,6 +243,12 @@ class MockBridge:
             {"kind": "dns_block", "value": d} for d in sorted(self.dns_blocks)
         ]
 
+    def active_blocks(self) -> set[tuple[str, str]]:
+        return {
+            *(("block_mac", m) for m in self.blocked_macs), *(("block_ip", i) for i in self.blocked_ips),
+            *(("rate_limit", i) for i in self.rate_limits), *(("dns_block", d) for d in self.dns_blocks),
+        }
+
 
 class MockHealth:
     """Scriptable thermals/disk/self-protection status."""

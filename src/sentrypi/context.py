@@ -169,6 +169,7 @@ class Application:
         self.settings = settings
         self.clock = clock or Clock(time_scale=settings.time_scale)
         self.bus = EventBus()
+        self.stopping = threading.Event()
 
         # --- storage ---------------------------------------------------
         self.db = Database(settings.db_path)
@@ -207,6 +208,7 @@ class Application:
             on_event=lambda event, payload: self.bus.publish(
                 event if event.startswith("bridge") else EV_SYSTEM, payload
             ),
+            simulated=self.hal.mode == "mock",
         )
 
         # --- detection -------------------------------------------------
@@ -393,6 +395,7 @@ class Application:
                 gateways=self.hal.identity.gateway_ips,
                 listed=parse_targets(settings.protected_targets),
             ),
+            ready=self._no_enforcement,
         )
 
         self.grace = GracePolicy(
@@ -460,6 +463,14 @@ class Application:
         self._mac_cache[mac] = device.device_id
         return device.device_id
 
+    def _no_enforcement(self, action: str, params: dict[str, Any]) -> str | None:
+        """Why a block would have no effect right now, or None. A website block needs no bridge."""
+        rate = getattr(self.hal.bridge, "RATE", None)
+        if action == "rate_limit" and rate is not None and params.get("kbps") != rate:
+            return f"Only {rate} kbytes/second can be applied on this SentryPi"
+        found = self.bridge.enforcement()
+        return found["reason"] if found["state"] == "none" and action != "dns_block" else None
+
     def _serial(self) -> str:
         try:
             return self.hal.identity.serial()
@@ -499,6 +510,7 @@ class Application:
         elif activate_bridge:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
+        self.remediation.reconcile(self.clock.now())
         self.snort.start()
         self.suricata.start()
         self.zeek.start()
@@ -549,6 +561,18 @@ class Application:
             self._mac_cache[spec.mac] = device_id
 
     def stop(self) -> None:
+        if self.stopping.is_set():
+            return
+        self.stopping.set()
+        # First whatever still ticks: it reads and writes the database that closes below.
+        ticking = getattr(self, "tick_thread", None)
+        if ticking is not None and ticking is not threading.current_thread():
+            ticking.join(timeout=10)
+        runner = getattr(self, "runner", None)
+        if runner is not None:
+            runner.stop()
+            if runner.is_alive() and runner is not threading.current_thread():
+                runner.join(timeout=10)
         # Let a running refresh or scan finish its current step before the database
         # closes under it. Both threads are daemons, so this cannot hang shutdown.
         self.feed_job.join(timeout=5)

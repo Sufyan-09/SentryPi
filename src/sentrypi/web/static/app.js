@@ -1375,9 +1375,15 @@ function closeDrawer() {
 /* ── remediation (two-phase) ────────────────────────────────────── */
 
 /** Why nothing can be blocked from here, or null. */
+const onlyListens = () => Boolean(state.status) && state.status.topology === 'passive';
+/** Example hardware: a block is written down and shown, and no device is cut off. */
+const blockingSimulated = () => ((state.status || {}).bridge || {}).enforcement?.state === 'simulated';
+
 function blockingUnavailable() {
-  return state.status && state.status.topology === 'passive'
-    ? 'SentryPi only listens on this network, so it cannot block. Use your router to cut a device off.' : null;
+  if (!state.status) return null;
+  if (onlyListens()) return 'SentryPi only listens on this network, so it cannot block. Use your router to cut a device off.';
+  const enforcement = (state.status.bridge || {}).enforcement;
+  return enforcement && enforcement.state === 'none' ? enforcement.reason : null;
 }
 
 /** `target` is undefined in Home mode, which is never shown an address: the server finds it by the device. */
@@ -1427,7 +1433,10 @@ async function requestRemediation(action, target, deviceId, label, alertId, devi
         body: JSON.stringify({ action_id: request.action_id, confirm_token: request.confirm_token }),
       });
       close();
-      if (result.ok) toast('Applied. You can undo this in the activity log.', 'ok');
+      if (result.ok) {
+        toast(blockingSimulated() ? 'Applied to example hardware only: no device was cut off.'
+          : 'Applied. You can undo this in the activity log.', 'ok');
+      }
       else toast(result.error || 'The action could not be applied.', 'error');
       await refreshAudit();
     } catch (error) {
@@ -1468,14 +1477,18 @@ async function refreshAudit() {
   const rows = at('#audit-rows');
   const row = (text) => el('tr', {}, el('td', { colspan: '6', class: 'empty' }, text));
   if (history.value) {
-    const undone = new Set(history.value.filter((e) => e.status === 'rolled_back').map((e) => e.action_id));
+    // Newest first: the first entry of an action says how it stands now.
+    const latest = new Map();
+    for (const e of history.value) if (e.status !== 'rollback_failed' && !latest.has(e.action_id)) latest.set(e.action_id, e);
+    const canUndo = (e) => latest.get(e.action_id) === e && ['executed', 'uncertain'].includes(e.status)
+      && UNDOABLE.includes(e.action) && !onlyListens();
     rows.replaceChildren(...history.value.map((entry) => el('tr', {},
       el('td', {}, ago(entry.ts)),
       el('td', {}, actionWord(entry.action)),
       el('td', {}, actionTarget(entry)),
       el('td', {}, entry.actor),
       el('td', {}, entry.status.replace(/_/g, ' '), entry.error ? el('div', { class: 'muted small' }, entry.error) : null),
-      el('td', {}, entry.status === 'executed' && UNDOABLE.includes(entry.action) && !undone.has(entry.action_id) && !blockingUnavailable()
+      el('td', {}, canUndo(entry)
         ? el('button', { class: 'ghost small', onclick: () => undoAction(entry) }, 'Undo…') : null))));
     if (!history.value.length) rows.append(row('No actions taken yet.'));
   } else {

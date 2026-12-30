@@ -28,9 +28,10 @@ ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --host 127.0.0.1 --port
 Restart=on-failure
 RestartSec=3
 
-# AF_PACKET capture on br0 (M04) without running the app as root.
-AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+# AF_PACKET capture on br0 (M04) without running the app as root. No CAP_NET_ADMIN: with it
+# the web process could change interfaces and firewall rules itself, past the helper.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
 NoNewPrivileges=yes
 ProtectSystem=full
 ProtectHome=yes

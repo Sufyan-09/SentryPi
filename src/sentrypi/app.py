@@ -20,6 +20,7 @@ import argparse
 import logging
 import mimetypes
 import os
+import signal
 import sys
 import threading
 import time
@@ -283,7 +284,7 @@ def _start_live_loop(ctx: Application, interval_s: float = 1.0) -> threading.Thr
     """Tick the pipeline on wall time for lab/real deployments."""
 
     def loop() -> None:
-        while True:
+        while not ctx.stopping.is_set():
             started = time.monotonic()
             try:
                 ctx.tick()
@@ -291,7 +292,7 @@ def _start_live_loop(ctx: Application, interval_s: float = 1.0) -> threading.Thr
                 log.exception("tick failed")
             # Work counts towards the interval, so a busy network does not slow the ticks
             # down; the minimum leaves the web server some time when it does not fit.
-            time.sleep(max(0.05, interval_s - (time.monotonic() - started)))
+            ctx.stopping.wait(max(0.05, interval_s - (time.monotonic() - started)))
 
     thread = threading.Thread(target=loop, name="sentrypi-tick", daemon=True)
     thread.start()
@@ -366,11 +367,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    # systemd stops the service with SIGTERM, which would end Python on the spot: nothing
+    # saved, a scan or an alert cut off in the middle.
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(0))
     socketio = app.extensions.get("socketio")
-    if socketio is not None and os.environ.get("SENTRYPI_USE_SOCKETIO") == "1":
-        socketio.run(app, host=args.host, port=args.port, debug=args.debug, allow_unsafe_werkzeug=True)
-    else:
-        app.run(host=args.host, port=args.port, debug=args.debug, threaded=True, use_reloader=False)
+    try:
+        if socketio is not None and os.environ.get("SENTRYPI_USE_SOCKETIO") == "1":
+            socketio.run(app, host=args.host, port=args.port, debug=args.debug, allow_unsafe_werkzeug=True)
+        else:
+            app.run(host=args.host, port=args.port, debug=args.debug, threaded=True, use_reloader=False)
+    finally:
+        app.extensions["sentrypi"].stop()
     return 0
 
 

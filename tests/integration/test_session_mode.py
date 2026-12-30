@@ -168,7 +168,7 @@ def test_professional_permits_nothing_that_home_does_not(ctx, browsers):
         answers[mode] = [
             a.post("/api/v1/scan/run").status_code,
             a.post("/api/v1/remediation/confirm", {"token": "no-such"}).status_code,
-            a.post("/api/v1/remediation/request", {"action": "block_ip", "target": "192.168.1.1"}).status_code,
+            a.post("/api/v1/remediation/request", {"action": "block_ip", "target": "127.0.0.1"}).status_code,
             a.client.post("/api/v1/settings/mode", json={"mode": mode}).status_code,
         ]
     assert answers["pro"] == answers["layman"]
@@ -200,3 +200,51 @@ def test_every_stream_has_the_mode_of_its_own_session(browsers, ctx):
     assert read("a", "session.mode") == {"mode": "layman"}
     ctx.bus.publish("alert.new", alert)
     assert "rule_id" not in read("a", "alert.new")
+
+
+# ---------------------------------------------------------------------------
+# what else belongs to a session or a stream (Stage 16D)
+# ---------------------------------------------------------------------------
+def test_the_stream_does_not_promise_to_keep_its_connection(browsers):
+    """DEV-16D-01: the server closes it at the end. A browser that was told otherwise sent the
+    next request over the dead connection, and waited up to 20 seconds."""
+    a, _ = browsers
+    stream = a.client.get("/api/v1/events/stream", buffered=False)
+    assert "keep-alive" not in stream.headers.get("Connection", "").lower()
+    assert stream.headers["Content-Type"].startswith("text/event-stream")
+    stream.close()
+
+
+def test_an_action_is_confirmed_in_the_session_that_asked(browsers, ctx):
+    a, b = browsers
+    asked = a.post("/api/v1/remediation/request",
+                   {"action": "block_mac", "target": "84:0D:8E:AA:BB:CC"}).get_json()
+    body = {key: asked[key] for key in ("action_id", "confirm_token")}
+    refused = b.post("/api/v1/remediation/confirm", body)
+    assert refused.status_code == 409 and "session" in refused.get_json()["error"]["message"]
+    assert ctx.hal.bridge.blocked_macs == set()
+    assert a.post("/api/v1/remediation/confirm", body).status_code == 200
+
+
+def test_a_port_scan_is_confirmed_in_the_session_that_asked(browsers, ctx):
+    a, b = browsers
+    ctx.settings_repo.set("onboarding", {"consent": True})
+    now = ctx.clock.now()
+    ctx.devices.ensure("AA:00:00:00:00:09", ip="192.168.1.9", ts=now - 5 * 86400)
+    device = ctx.devices.get_by_mac("AA:00:00:00:00:09")
+    asked = a.post(f"/api/v1/devices/{device.device_id}/portscan").get_json()
+    path, body = f"/api/v1/portscans/{asked['scan_id']}/confirm", {"confirm_token": asked["confirm_token"]}
+    refused = b.post(path, body)
+    assert refused.status_code == 409 and "session" in refused.get_json()["error"]["message"]
+    assert a.post(path, body).status_code == 202
+    ctx.port_scans.join(5)
+
+
+def test_no_block_is_accepted_where_it_would_do_nothing(browsers, ctx):
+    a, _ = browsers
+    ctx.bridge.simulated = False  # as on real hardware, whose bridge was never activated
+    status = a.client.get("/api/v1/status").get_json()["bridge"]["enforcement"]
+    assert status["state"] == "none" and "no effect" in status["reason"]
+    answer = a.post("/api/v1/remediation/request", {"action": "block_mac", "target": "84:0D:8E:AA:BB:CC"})
+    assert answer.status_code == 400 and "no effect" in answer.get_json()["error"]["message"]
+    assert ctx.pending.list_pending() == [] and ctx.hal.bridge.blocked_macs == set()

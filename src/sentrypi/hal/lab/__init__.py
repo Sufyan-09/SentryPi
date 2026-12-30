@@ -12,6 +12,7 @@ catches drift between the two real code paths.
 
 from __future__ import annotations
 
+import json
 import logging
 import shlex
 import shutil
@@ -170,7 +171,13 @@ class LocalNetnsRunner:
 
     def _v_nft_list(self) -> dict[str, Any]:
         out = self._run_nft(["list", "ruleset"])
-        return {"rules": [line for line in out.splitlines() if line.strip()]}
+        listed = json.loads(self._run_nft(["-j", "list", "ruleset"]) or "{}")
+        sets = {
+            found["name"]: [e for e in found.get("elem", []) if isinstance(e, str)]
+            for found in (entry.get("set") for entry in listed.get("nftables", []))
+            if found and (found["family"], found["table"]) == ("bridge", "sentrypi_pre")
+        }
+        return {"rules": [line for line in out.splitlines() if line.strip()], "sets": sets}
 
     def _v_nft_block_mac(self, mac: str) -> dict[str, Any]:
         self._element("bridge", "sentrypi_pre", "blocked_macs", mac, add=True)
@@ -181,22 +188,22 @@ class LocalNetnsRunner:
         return {"mac": mac, "action": "delete"}
 
     def _v_nft_block_ip(self, ip: str) -> dict[str, Any]:
-        self._element("inet", "sentrypi_fw", "blocked_ips", ip, add=True)
+        self._element("bridge", "sentrypi_pre", "blocked_ips", ip, add=True)
         return {"ip": ip, "action": "add"}
 
     def _v_nft_unblock_ip(self, ip: str) -> dict[str, Any]:
-        self._element("inet", "sentrypi_fw", "blocked_ips", ip, add=False)
+        self._element("bridge", "sentrypi_pre", "blocked_ips", ip, add=False)
         return {"ip": ip, "action": "delete"}
 
     def _v_nft_rate_limit(self, ip: str, kbps: int) -> dict[str, Any]:
         if int(kbps) <= 0:
             raise ValueError("kbps must be positive")
         # The shipped ruleset applies its configured ceiling to members of this set.
-        self._element("inet", "sentrypi_fw", "rate_limited_ips", ip, add=True)
+        self._element("bridge", "sentrypi_pre", "rate_limited_ips", ip, add=True)
         return {"ip": ip, "kbps": int(kbps)}
 
     def _v_nft_unrate_limit(self, ip: str) -> dict[str, Any]:
-        self._element("inet", "sentrypi_fw", "rate_limited_ips", ip, add=False)
+        self._element("bridge", "sentrypi_pre", "rate_limited_ips", ip, add=False)
         return {"ip": ip, "kbps": 0}
 
     def _v_dns_block(self, domain: str) -> dict[str, Any]:

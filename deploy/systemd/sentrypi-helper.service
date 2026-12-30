@@ -9,7 +9,11 @@ Type=simple
 ExecStart=/usr/bin/python3 /opt/sentrypi/deploy/sentrypi_helper.py \
     --socket /run/sentrypi/helper.sock --peer-uid sentrypi
 User=root
-Group=root
+# The group of the runtime directory and of the socket in it (0750 and 0660): with root's
+# group the application could not even reach the socket, and no block was ever applied.
+Group=sentrypi
+# SENTRYPI_PROTECTED_TARGETS, which this side checks for itself.
+EnvironmentFile=-/etc/sentrypi.env
 RuntimeDirectory=sentrypi
 RuntimeDirectoryMode=0750
 Restart=on-failure

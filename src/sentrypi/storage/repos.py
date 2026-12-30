@@ -804,6 +804,14 @@ class PendingActionRepo:
         )
         return cursor.rowcount == 1
 
+    def in_status(self, *statuses: str) -> list[RemediationAction]:
+        marks = ",".join("?" * len(statuses))
+        rows = self.db.query(
+            f"SELECT * FROM pending_actions WHERE status IN ({marks}) ORDER BY requested_ts, action_id",  # noqa: S608
+            statuses,
+        )
+        return [self._row(r) for r in rows]
+
     def expired(self, now: float) -> list[str]:
         rows = self.db.query(
             "SELECT action_id FROM pending_actions WHERE status='pending' AND expires_ts < ?", (now,)

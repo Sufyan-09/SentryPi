@@ -35,13 +35,13 @@ def test_nft_set_mutations_execute_inside_the_configured_namespace(monkeypatch):
 
     assert calls == [
         ["ip", "netns", "exec", "sentry-test", "nft", "add", "element",
-         "inet", "sentrypi_fw", "blocked_ips", "{", "192.168.50.8", "}"],
+         "bridge", "sentrypi_pre", "blocked_ips", "{", "192.168.50.8", "}"],
         ["ip", "netns", "exec", "sentry-test", "nft", "delete", "element",
          "bridge", "sentrypi_pre", "blocked_macs", "{", "AA:BB:CC:DD:EE:FF", "}"],
         ["ip", "netns", "exec", "sentry-test", "nft", "add", "element",
-         "inet", "sentrypi_fw", "rate_limited_ips", "{", "192.168.50.9", "}"],
+         "bridge", "sentrypi_pre", "rate_limited_ips", "{", "192.168.50.9", "}"],
         ["ip", "netns", "exec", "sentry-test", "nft", "delete", "element",
-         "inet", "sentrypi_fw", "rate_limited_ips", "{", "192.168.50.9", "}"],
+         "bridge", "sentrypi_pre", "rate_limited_ips", "{", "192.168.50.9", "}"],
     ]
 
 

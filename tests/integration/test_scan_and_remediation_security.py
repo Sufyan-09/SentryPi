@@ -46,6 +46,10 @@ class Appliance:
         return self.client.post(f"/api/v1/{path}", json=body, headers=self.csrf if headers is None else headers)
 
     @property
+    def session_id(self) -> str:
+        return self.ctx.auth.authenticate(self.client.get_cookie("sentrypi_session").value).session_id
+
+    @property
     def scans(self) -> list[str]:
         return self.ctx.hal.scanner.calls
 
@@ -355,7 +359,8 @@ class TestRemediationAuthorization:
 
     @pytest.mark.parametrize(("age", "status"), [(290, 200), (301, 409)])
     def test_a_confirmation_expires_after_five_minutes(self, box, age, status):
-        old = box.ctx.remediation.request(action="block_mac", target=TARGET, actor="admin", now=time.time() - age)
+        old = box.ctx.remediation.request(action="block_mac", target=TARGET, actor="admin", now=time.time() - age,
+                                             session=box.session_id)
         assert box.confirm({"action_id": old.action_id, "confirm_token": old.confirm_token}).status_code == status
         assert len(box.enforced) == (status == 200)
 

@@ -929,6 +929,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 device_id=body.get("device_id"),
                 alert_id=body.get("alert_id"),
                 params=body.get("params"),
+                session=g.session.session_id,
             )
         except ProtectedTarget as exc:
             return _error("protected_target", _wording(str(exc)), 400)
@@ -959,6 +960,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 str(body.get("action_id", "")),
                 str(body.get("confirm_token", "")),
                 actor=g.session.username,
+                session=g.session.session_id,
             )
         except ConfirmationRequired as exc:
             return _error("confirmation_required", _wording(str(exc)), 409)
@@ -1142,7 +1144,9 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         except ValueError as exc:
             return _bad_request(str(exc))
         try:
-            run = ctx.port_scans.request(device, ports, actor=g.session.username)
+            run = ctx.port_scans.request(
+                device, ports, actor=g.session.username, session=g.session.session_id
+            )
         except PortScanRefused as exc:
             return _error("scan_refused", str(exc), 409)
         return _ok(_filter_for_mode(run, g.mode, _SCAN_KEYS), 201)
@@ -1154,7 +1158,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         body = request.get_json(silent=True) or {}
         try:
             run = ctx.port_scans.confirm(
-                scan_id, str(body.get("confirm_token", "")), actor=g.session.username
+                scan_id, str(body.get("confirm_token", "")), actor=g.session.username,
+                session=g.session.session_id,
             )
         except PortScanRefused as exc:
             return _error("scan_refused", str(exc), 409)

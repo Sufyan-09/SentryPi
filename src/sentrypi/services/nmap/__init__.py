@@ -471,6 +471,7 @@ class PortScanRuns:
         self.keep = keep
         self._runs: dict[str, dict[str, Any]] = {}
         self._tokens: dict[str, str] = {}  # scan_id -> consent token (never returned by get)
+        self._asked: dict[str, tuple[str, str]] = {}  # scan_id -> (user, login session)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -479,7 +480,9 @@ class PortScanRuns:
         thread = self._thread
         return thread is not None and thread.is_alive()
 
-    def request(self, device: Device, ports: list[int] | None, *, actor: str) -> dict[str, Any]:
+    def request(
+        self, device: Device, ports: list[int] | None, *, actor: str, session: str = ""
+    ) -> dict[str, Any]:
         """Validate a scan of ``device`` and return what the owner must confirm."""
         blocked = self.ready()
         if blocked:
@@ -515,10 +518,11 @@ class PortScanRuns:
         with self._lock:
             self._runs[scan_id] = run
             self._tokens[scan_id] = consent.consent_token or ""
+            self._asked[scan_id] = (actor, session)
             self._trim()
         return {**run, "confirm_token": consent.consent_token}
 
-    def confirm(self, scan_id: str, token: str, *, actor: str) -> dict[str, Any]:
+    def confirm(self, scan_id: str, token: str, *, actor: str, session: str = "") -> dict[str, Any]:
         """Approve a requested scan and start it in the background."""
         with self._lock:
             run = self._runs.get(scan_id)
@@ -527,6 +531,8 @@ class PortScanRuns:
                 expected.encode(), (token or "").encode("utf-8", "replace")  # as bytes: text must be ASCII
             ):
                 raise PortScanRefused("Unknown or already used scan request")
+            if self._asked.get(scan_id) != (actor, session):
+                raise PortScanRefused("Confirm the scan in the session that asked for it")
             if self.running:
                 raise PortScanRefused("Another scan is still running; try again when it finishes")
             # The token is spent here, under the lock, so two confirmations cannot both start.
@@ -612,3 +618,4 @@ class PortScanRuns:
                 continue
             self._runs.pop(run["scan_id"], None)
             self._tokens.pop(run["scan_id"], None)
+            self._asked.pop(run["scan_id"], None)
