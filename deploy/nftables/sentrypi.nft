@@ -8,22 +8,51 @@
 #
 # Design notes:
 #
-# * Two families. ``bridge`` sees frames the kernel has not routed yet, which is what
-#   makes MAC-level blocking possible on a transparent bridge. ``inet`` handles the
-#   routed/forwarded path for IP and rate-limit actions.
-# * Empty sets, not generated rules. M13 adds elements to ``blocked_macs`` and
-#   ``blocked_ips`` through the helper; nothing rewrites this file at runtime, so the
-#   ruleset a running appliance executes is exactly the file on disk and can be
-#   reviewed as a unit.
+# * Everything that blocks lives in the ``bridge`` family. A frame that crosses the
+#   transparent bridge is seen there and nowhere else: the ``inet`` forward hook only sees
+#   bridged packets while the br_netfilter module is loaded and switched on, which is not
+#   the normal state. A block in ``inet`` was accepted, listed and had no effect (DEV-16D-02).
+# * Empty sets, not generated rules. M13 adds elements to ``blocked_macs``,
+#   ``blocked_ips`` and ``rate_limited_ips`` through the helper; nothing rewrites this
+#   file at runtime, so the ruleset a running appliance executes is exactly the file on
+#   disk and can be reviewed as a unit.
+# * It can be loaded again. The tables are declared, emptied of rules and filled in one
+#   transaction: loading twice does not double the rules, and the sets keep what the
+#   owner blocked.
 # * ``counter`` on every terminal rule. Those counters are how the dashboard can show
 #   that a block is actually doing something rather than merely existing.
 # * Default policy is ``accept``. FR-01 asks for a transparent bridge; a default-drop
 #   policy would silently break the home network the first time a rule was wrong.
+# * Only traffic that crosses the bridge can be blocked here. Two devices on the same side
+#   of it (the same switch or access point) reach each other without passing SentryPi.
+
+table bridge sentrypi_pre { }
+flush table bridge sentrypi_pre
+table inet sentrypi_fw { }
+flush table inet sentrypi_fw
 
 table bridge sentrypi_pre {
     set blocked_macs {
         type ether_addr
         flags interval
+    }
+
+    set blocked_ips {
+        type ipv4_addr
+        flags interval
+    }
+
+    set rate_limited_ips {
+        type ipv4_addr
+        flags interval
+    }
+
+    # One limiter for each slowed-down address, so two of them do not share one allowance.
+    set rate_state {
+        type ipv4_addr
+        size 1024
+        flags dynamic,timeout
+        timeout 1m
     }
 
     chain forward {
@@ -42,30 +71,21 @@ table bridge sentrypi_pre {
         type filter hook input priority -200; policy accept;
         ether saddr @blocked_macs counter drop
     }
-}
-
-table inet sentrypi_fw {
-    set blocked_ips {
-        type ipv4_addr
-        flags interval
-    }
-
-    set rate_limited_ips {
-        type ipv4_addr
-        flags interval
-    }
 
     chain device_filter {
         type filter hook forward priority 0; policy accept;
 
-        # FR-21: rate limiting first — a slow device is better than a disconnected one.
-        ip saddr @rate_limited_ips limit rate over 512 kbytes/second counter drop
-
-        # Then hard blocks.
+        # Hard blocks, in both directions.
         ip saddr @blocked_ips counter drop
         ip daddr @blocked_ips counter drop
-    }
 
+        # FR-21: slow a device down. The rate is fixed; the helper refuses any other.
+        ip saddr @rate_limited_ips update @rate_state { ip saddr limit rate over 512 kbytes/second } counter drop
+        ip daddr @rate_limited_ips update @rate_state { ip daddr limit rate over 512 kbytes/second } counter drop
+    }
+}
+
+table inet sentrypi_fw {
     chain egress_guard {
         type filter hook output priority 0; policy accept;
         # The appliance does not scan arbitrary networks (report §20.3). This is a

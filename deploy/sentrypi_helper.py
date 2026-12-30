@@ -64,13 +64,14 @@ IFACE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,14}$")
 MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
+# All three sets are in the bridge family: a bridged frame passes no other table.
 NFT_TABLE_BRIDGE = "bridge"
 NFT_TABLE_BRIDGE_NAME = "sentrypi_pre"
 NFT_SET_MACS = "blocked_macs"
-NFT_TABLE_INET = "inet"
-NFT_TABLE_INET_NAME = "sentrypi_fw"
 NFT_SET_IPS = "blocked_ips"
 NFT_SET_RATE = "rate_limited_ips"
+#: What the shipped ruleset lets a slowed-down address use, in kbytes/second.
+RULESET_RATE = 512
 
 
 class HelperError(Exception):
@@ -99,6 +100,13 @@ def want_ip(value: Any) -> str:
         return str(ipaddress.ip_address(str(value or "").strip()))
     except ValueError as exc:
         raise HelperError(f"invalid IP address: {value!r}") from exc
+
+
+def want_ipv4(value: Any) -> str:
+    text = want_ip(value)
+    if ":" in text:
+        raise HelperError(f"only IPv4 addresses can be blocked: {text}")
+    return text
 
 
 def want_domain(value: Any) -> str:
@@ -142,6 +150,70 @@ class Runner:
             detail = (proc.stderr or proc.stdout or "").strip()[:500]
             raise HelperError(f"{argv[0]} failed ({proc.returncode}): {detail}")
         return proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# protected targets (the application checks them too — this side must not trust it)
+# ---------------------------------------------------------------------------
+def not_a_host(target: str) -> str | None:
+    """Why a MAC or IPv4 address does not name one device, or None when it does."""
+    if ":" in target:
+        if int(target[:2], 16) & 1 or target == "00:00:00:00:00:00":
+            return "a broadcast, multicast or empty address"
+        return None
+    addr = ipaddress.IPv4Address(target)
+    if addr.is_loopback or addr.is_multicast or addr.is_reserved or addr in ipaddress.ip_network("0.0.0.0/8"):
+        return "a loopback, broadcast, multicast or reserved address"
+    return None
+
+
+def listed_targets(value: str) -> frozenset[str]:
+    """``SENTRYPI_PROTECTED_TARGETS``, as the application reads it. Raises ``HelperError``."""
+    return frozenset(
+        want_mac(item.replace("-", ":")) if ":" in item or "-" in item else want_ipv4(item)
+        for item in filter(None, (part.strip() for part in value.split(",")))
+    )
+
+
+def protected_addresses(run: Runner) -> dict[str, str]:
+    """This machine's own addresses and its gateways' (IP and MAC), read now.
+
+    A failure is a refusal: what cannot be ruled out must not be blocked.
+    """
+    if run.dry_run:
+        return {}
+    found: dict[str, str] = {}
+    try:
+        for link in json.loads(run.run("ip", "-j", "addr", "show") or "[]"):
+            if link.get("address") and link.get("link_type") == "ether":
+                found[str(link["address"]).upper()] = "this SentryPi"
+            for addr in link.get("addr_info", []):
+                found[str(addr.get("local", ""))] = "this SentryPi"
+        gateways = {
+            str(route["gateway"])
+            for route in json.loads(run.run("ip", "-j", "route", "show", "default") or "[]")
+            if route.get("gateway")
+        }
+        for neighbour in json.loads(run.run("ip", "-j", "neigh", "show") or "[]"):
+            if neighbour.get("dst") in gateways and neighbour.get("lladdr"):
+                found.setdefault(str(neighbour["lladdr"]).upper(), "the gateway")
+        for gateway in gateways:
+            found.setdefault(gateway, "the gateway")
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HelperError(f"cannot tell which addresses are protected: {exc}") from exc
+    return found
+
+
+def refuse_protected(run: Runner, target: str) -> str:
+    """``target`` again, or ``HelperError`` when it must never be cut off or slowed down."""
+    why = not_a_host(target)
+    if why is None and target in listed_targets(os.environ.get("SENTRYPI_PROTECTED_TARGETS", "")):
+        why = "on the owner's protected list"
+    if why is None:
+        why = protected_addresses(run).get(target)
+    if why is not None:
+        raise HelperError(f"protected target: {target} is {why}")
+    return target
 
 
 # ---------------------------------------------------------------------------
@@ -246,15 +318,20 @@ def nft_apply(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
     return {"applied": True}
 
 
-def nft_list(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
+def nft_list(run: Runner, params: dict[str, Any], conf: Path | None = None) -> dict[str, Any]:
+    """The rules, and what is blocked right now. Fails rather than answering "nothing"."""
     if run.dry_run:
-        return {"rules": [], "dry_run": True}
+        return {"rules": [], "sets": {}, "domains": blocked_domains(conf), "dry_run": True}
     try:
         payload = json.loads(run.run("nft", "-j", "-a", "list", "ruleset"))
-    except (json.JSONDecodeError, HelperError):
-        return {"rules": []}
+    except json.JSONDecodeError as exc:
+        raise HelperError(f"nft answered something that is not JSON: {exc}") from exc
     rules = []
+    sets: dict[str, list[str]] = {}
     for entry in payload.get("nftables", []):
+        found = entry.get("set")
+        if found and (found.get("family"), found.get("table")) == (NFT_TABLE_BRIDGE, NFT_TABLE_BRIDGE_NAME):
+            sets[str(found.get("name"))] = [e for e in found.get("elem", []) if isinstance(e, str)]
         rule = entry.get("rule")
         if not rule:
             continue
@@ -268,53 +345,68 @@ def nft_list(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
                 ],
             }
         )
-    return {"rules": rules}
+    return {"rules": rules, "sets": sets, "domains": blocked_domains(conf)}
 
 
-def _element(run: Runner, table: str, family: str, set_name: str, element: str, add: bool) -> dict[str, Any]:
-    verb = "add" if add else "delete"
-    run.run("nft", verb, "element", family, table, set_name, "{", element, "}")
-    return {"set": set_name, "element": element, "op": verb}
+def _add(run: Runner, set_name: str, element: str) -> dict[str, Any]:
+    refuse_protected(run, element)
+    run.run("nft", "add", "element", NFT_TABLE_BRIDGE, NFT_TABLE_BRIDGE_NAME, set_name, "{", element, "}")
+    return {"set": set_name, "element": element, "op": "add"}
+
+
+def _delete(run: Runner, set_name: str, element: str) -> dict[str, Any]:
+    """Undo a block. Never refused, and an element that is not there is already undone."""
+    try:
+        run.run("nft", "delete", "element", NFT_TABLE_BRIDGE, NFT_TABLE_BRIDGE_NAME, set_name,
+                "{", element, "}")
+    except HelperError:
+        present = [e.upper() for e in nft_list(run, {})["sets"].get(set_name, [])]
+        if element.upper() in present:
+            raise
+        return {"set": set_name, "element": element, "op": "delete", "absent": True}
+    return {"set": set_name, "element": element, "op": "delete"}
 
 
 def nft_block_mac(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
-    return _element(run, NFT_TABLE_BRIDGE_NAME, NFT_TABLE_BRIDGE, NFT_SET_MACS,
-                    want_mac(params.get("mac")), True)
+    return _add(run, NFT_SET_MACS, want_mac(params.get("mac")))
 
 
 def nft_unblock_mac(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
-    return _element(run, NFT_TABLE_BRIDGE_NAME, NFT_TABLE_BRIDGE, NFT_SET_MACS,
-                    want_mac(params.get("mac")), False)
+    return _delete(run, NFT_SET_MACS, want_mac(params.get("mac")))
 
 
 def nft_block_ip(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
-    return _element(run, NFT_TABLE_INET_NAME, NFT_TABLE_INET, NFT_SET_IPS,
-                    want_ip(params.get("ip")), True)
+    return _add(run, NFT_SET_IPS, want_ipv4(params.get("ip")))
 
 
 def nft_unblock_ip(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
-    return _element(run, NFT_TABLE_INET_NAME, NFT_TABLE_INET, NFT_SET_IPS,
-                    want_ip(params.get("ip")), False)
+    return _delete(run, NFT_SET_IPS, want_ipv4(params.get("ip")))
 
 
 def nft_rate_limit(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
-    ip = want_ip(params.get("ip"))
-    kbps = want_int(params.get("kbps", 512), 1, 1_000_000, "kbps")
-    result = _element(run, NFT_TABLE_INET_NAME, NFT_TABLE_INET, NFT_SET_RATE, ip, True)
-    # The shipped ruleset enforces one ceiling (512 kbytes/s) for the whole set;
-    # kbps stays in the protocol so a parameterised ruleset can use it unchanged.
-    result["kbps"] = kbps
-    return result
+    ip = want_ipv4(params.get("ip"))
+    kbps = want_int(params.get("kbps", RULESET_RATE), 1, 1_000_000, "kbps")
+    if kbps != RULESET_RATE:
+        # The ruleset has one fixed rate. Accepting another would report a limit nobody applies.
+        raise HelperError(f"the ruleset only limits to {RULESET_RATE} kbytes/second, not {kbps}")
+    return {**_add(run, NFT_SET_RATE, ip), "kbps": kbps}
 
 
 def nft_unrate_limit(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
-    return _element(run, NFT_TABLE_INET_NAME, NFT_TABLE_INET, NFT_SET_RATE,
-                    want_ip(params.get("ip")), False)
+    return _delete(run, NFT_SET_RATE, want_ipv4(params.get("ip")))
 
 
 # ---------------------------------------------------------------------------
 # dnsmasq blocking
 # ---------------------------------------------------------------------------
+def blocked_domains(conf: Path | None) -> list[str]:
+    if conf is None or not conf.exists():
+        return []
+    lines = (text.strip() for text in conf.read_text(encoding="utf-8").splitlines())
+    return [text[len("address=/"):-len("/#")] for text in lines
+            if text.startswith("address=/") and text.endswith("/#")]
+
+
 def dns_block(run: Runner, params: dict[str, Any], conf: Path) -> dict[str, Any]:
     domain = want_domain(params.get("domain"))
     line = f"address=/{domain}/#"
@@ -349,8 +441,8 @@ def dns_unblock(run: Runner, params: dict[str, Any], conf: Path) -> dict[str, An
 def dnsmasq_reload(run: Runner, params: dict[str, Any]) -> dict[str, Any]:
     """Reload dnsmasq, tolerating a box where it is not installed or not running.
 
-    A failed reload never turns a successful dns.block into an error — the block is
-    on disk and will apply on the next start; the caller gets a warning instead.
+    The answer says whether dnsmasq took the change over. The client decides what that
+    means: a block that no resolver applies is not a block.
     """
     if run.dry_run:
         run.run("systemctl", "reload", "dnsmasq.service")
@@ -393,7 +485,7 @@ def build_verbs(conf: Path, run: Runner) -> dict[str, Callable[..., dict[str, An
         "link.set": lambda p: link_set(run, p),
         "addr.flush": lambda p: addr_flush(run, p),
         "nft.apply": lambda p: nft_apply(run, p),
-        "nft.list": lambda p: nft_list(run, p),
+        "nft.list": lambda p: nft_list(run, p, conf),
         "nft.block_mac": lambda p: nft_block_mac(run, p),
         "nft.unblock_mac": lambda p: nft_unblock_mac(run, p),
         "nft.block_ip": lambda p: nft_block_ip(run, p),

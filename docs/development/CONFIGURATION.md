@@ -40,6 +40,8 @@ server.
 | `SENTRYPI_NVD_API_KEY` | `str` | *(empty)* |
 | `SENTRYPI_FEEDS_AUTO_REFRESH` | `bool | None` | *(empty)* |
 | `SENTRYPI_SCAN_SCHEDULE_ENABLED` | `bool | None` | *(empty)* |
+| `SENTRYPI_SCAN_NETWORKS` | `str` | *(empty)* |
+| `SENTRYPI_PROTECTED_TARGETS` | `str` | *(empty)* |
 | `SENTRYPI_BACKUP_SCHEDULE_ENABLED` | `bool | None` | *(empty)* |
 | `SENTRYPI_BACKUP_HOUR` | `int` | `3` |
 | `SENTRYPI_BACKUP_RETENTION_DAYS` | `int` | `14` |
@@ -52,6 +54,7 @@ server.
 | `SENTRYPI_DISK_WARN_PCT` | `int` | `80` |
 | `SENTRYPI_DISK_PRUNE_PCT` | `int` | `90` |
 | `SENTRYPI_LOG_LEVEL` | `str` | `'INFO'` |
+| `SENTRYPI_ANOMALY_DETECTION_ENABLED` | `bool` | `False` |
 | `SENTRYPI_ANOMALY_MIN_CLEAN_SNAPSHOTS` | `int` | `500` |
 | `SENTRYPI_ANOMALY_MIN_DAYS` | `int` | `7` |
 | `SENTRYPI_ANOMALY_CONTAMINATION_ABORT_PCT` | `float` | `30.0` |
@@ -114,4 +117,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-101 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+104 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

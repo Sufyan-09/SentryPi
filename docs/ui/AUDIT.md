@@ -65,7 +65,7 @@ The **two SSE endpoints are on a separate blueprint with no auth wrapper** → u
 | Remediation | `GET /remediation/actions` · `/pending` · `/history` · `/audit-verify` | yes | no |
 | | `POST /remediation/request` · `/confirm` · `/rollback` (10/min) | yes | n/a |
 | Onboarding | `GET /onboarding/state` | public* | no |
-| | `POST /onboarding/consent` · `/complete` | yes | n/a |
+| | `POST /onboarding/consent` · `/consent/withdraw` · `/complete` | yes | n/a |
 | Ops | `GET /bridge` · `POST /bridge/activate` · `/deactivate` | yes | no |
 | | `GET /feeds` · `POST /feeds/refresh` | yes | no |
 | | `POST /scan/run` (10/min) | yes | n/a |
@@ -196,14 +196,12 @@ dependency (a decision).
 
 ### Q10 — Where the active mode lives
 
-`[MET]`. **Server-side, per user, in the settings store** — `settings_repo` key `mode:{user_id}`,
-default `"layman"` ([auth.py:280 `_mode_for`](../../src/sentrypi/api/auth.py), [auth.py:409 `set_mode`](../../src/sentrypi/api/auth.py)).
-The session object carries `mode` and `/auth/login` returns `session.to_dict()`. The client:
-`applyMode(result.session.mode)` on login/refresh, and stores **only the token** in `localStorage`
-([app.js:111,144,736-787](../../src/sentrypi/web/static/app.js)). On 401 it signs out and closes the stream
-(`[app.js:731-732](../../src/sentrypi/web/static/app.js)`). Mode **persists** across refresh and logout, and
-there is a mutation to change it: `POST /api/v1/settings/mode`. doc 08's "single source of truth = the
-server session" is already how it works.
+`[MET]`. **Server-side, per login session** (since Stage 16D; before, per user), in the settings store
+under `session_mode:<session>`. A new session starts in the mode chosen at setup, default `"layman"`.
+`AuthService.mode_of` reads it and `set_mode` writes it ([auth.py](../../src/sentrypi/api/auth.py)).
+Tabs of one browser share the session and follow each other over the event stream; another browser of the
+same user has a mode of its own. The mode survives a reload, ends with the session, and permits nothing:
+both modes ask for the same confirmations. It is changed with `POST /api/v1/settings/mode`.
 
 ### Q11 — Roles
 

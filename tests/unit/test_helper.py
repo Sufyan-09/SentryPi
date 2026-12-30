@@ -236,3 +236,98 @@ class TestLiveSocket:
             proc.terminate()
             proc.wait(timeout=5)
             shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Stage 16D: the root side checks protected targets and tells what is in force
+# ---------------------------------------------------------------------------
+class Kernel:
+    """Answers ``ip`` and ``nft`` like a machine with one bridge port, a gateway and one block."""
+
+    dry_run = False
+    ADDR = [{"link_type": "loopback", "address": "00:00:00:00:00:00", "addr_info": [{"local": "127.0.0.1"}]},
+            {"link_type": "ether", "address": "b8:27:eb:00:00:01", "addr_info": [{"local": "192.168.50.2"}]}]
+    ANSWERS = {
+        "addr": ADDR, "route": [{"dst": "default", "gateway": "192.168.50.1"}],
+        "neigh": [{"dst": "192.168.50.1", "lladdr": "10:00:00:00:00:01"}, {"dst": "192.168.50.7"}],
+        "ruleset": {"nftables": [
+            {"set": {"family": "bridge", "table": "sentrypi_pre", "name": "blocked_ips", "elem": ["192.168.50.8"]}},
+            {"set": {"family": "inet", "table": "other", "name": "blocked_ips", "elem": ["192.168.50.9"]}}]},
+    }
+
+    def __init__(self, broken=""):
+        self.broken, self.commands = broken, []
+
+    def run(self, *argv):
+        self.commands.append(argv)
+        if self.broken and self.broken in argv:
+            raise self.error(f"{argv[0]} failed")
+        return json.dumps(next((self.ANSWERS[word] for word in argv if word in self.ANSWERS), {}))
+
+
+@pytest.fixture
+def kernel(helper_mod, tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTRYPI_PROTECTED_TARGETS", "192.168.50.20, AA-BB-CC-00-00-20")
+
+    def build(broken=""):
+        run = Kernel(broken)
+        run.error = helper_mod.HelperError
+        table = helper_mod.build_verbs(tmp_path / "block.conf", run)
+        return run, lambda verb, **params: helper_mod.handle(
+            json.dumps({"verb": verb, "params": params}).encode(), table)
+
+    return build
+
+
+class TestProtectedTargetsInTheHelper:
+    @pytest.mark.parametrize(("verb", "params", "why"), [
+        ("nft.block_mac", {"mac": "B8:27:EB:00:00:01"}, "this SentryPi"),
+        ("nft.block_ip", {"ip": "192.168.50.2"}, "this SentryPi"),
+        ("nft.block_ip", {"ip": "192.168.50.1"}, "the gateway"),
+        ("nft.block_mac", {"mac": "10:00:00:00:00:01"}, "the gateway"),
+        ("nft.rate_limit", {"ip": "192.168.50.1", "kbps": 512}, "the gateway"),
+        ("nft.block_ip", {"ip": "192.168.50.20"}, "protected list"),
+        ("nft.block_mac", {"mac": "aa:bb:cc:00:00:20"}, "protected list"),
+        ("nft.block_mac", {"mac": "ff:ff:ff:ff:ff:ff"}, "broadcast"),
+        ("nft.block_ip", {"ip": "127.0.0.1"}, "loopback"),
+        ("nft.block_ip", {"ip": "239.1.1.1"}, "multicast"),
+        ("nft.block_ip", {"ip": "fe80::1"}, "only IPv4"),
+        ("nft.rate_limit", {"ip": "192.168.50.8", "kbps": 256}, "only limits to 512"),
+    ])
+    def test_it_is_refused_whatever_the_application_says(self, kernel, verb, params, why):
+        run, call = kernel()
+        answer = call(verb, **params)
+        assert answer["ok"] is False and why in answer["error"]
+        assert not any("element" in command for command in run.commands)
+
+    def test_another_device_is_blocked_in_the_bridge_table(self, kernel):
+        run, call = kernel()
+        assert call("nft.block_ip", ip="192.168.50.8")["ok"]
+        assert run.commands[-1][:6] == ("nft", "add", "element", "bridge", "sentrypi_pre", "blocked_ips")
+
+    @pytest.mark.parametrize("broken", ["addr", "route", "neigh"])
+    def test_a_check_that_cannot_be_made_is_a_refusal(self, kernel, broken):
+        run, call = kernel(broken)
+        assert call("nft.block_ip", ip="192.168.50.8")["ok"] is False
+        assert not any("element" in command for command in run.commands)
+
+    def test_undoing_is_never_refused(self, kernel):
+        _run, call = kernel()
+        assert call("nft.unblock_ip", ip="192.168.50.1")["ok"]
+
+    def test_undoing_what_is_already_gone_succeeds(self, kernel):
+        _run, call = kernel("delete")
+        assert call("nft.unblock_ip", ip="192.168.50.77")["result"]["absent"] is True
+        assert call("nft.unblock_ip", ip="192.168.50.8")["ok"] is False, "it is still in the set"
+
+
+class TestReadBackInTheHelper:
+    def test_the_sets_and_the_blocked_websites_are_listed(self, kernel):
+        _run, call = kernel()
+        call("dns.block", domain="ads.example.net")
+        listed = call("nft.list")["result"]
+        assert listed["sets"] == {"blocked_ips": ["192.168.50.8"]} and listed["domains"] == ["ads.example.net"]
+
+    def test_rules_that_cannot_be_read_are_not_an_empty_list(self, kernel):
+        _run, call = kernel("ruleset")
+        assert call("nft.list")["ok"] is False

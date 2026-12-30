@@ -14,6 +14,7 @@ import pytest
 from sentrypi.core.models import Device, TrustState
 from sentrypi.services.feeds.manager import BlocklistManager
 from sentrypi.services.jobs import BackgroundJob
+from sentrypi.services.onboarding.consent import CONSENT_VERSION
 from sentrypi.services.rules.engine import RuleEngine
 
 TWO_AM_UTC = datetime(2026, 12, 16, 2, 0, 5, tzinfo=UTC).timestamp()
@@ -178,7 +179,7 @@ class TestNightlyScan:
         app = _app(settings, start=TWO_AM_UTC)
         try:
             app.scanner.cve.session = mock_http
-            app.settings_repo.set("onboarding", {"consent": True})
+            app.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION})
             ok = self._device(app, "AA:00:00:00:00:01")
             app._scheduled_scan(app.clock.now())  # noqa: SLF001
             summary = app.last_scheduled_scan

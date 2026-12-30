@@ -30,8 +30,9 @@ connection.
 
 from __future__ import annotations
 
-import json
 import logging
+import math
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,7 +40,7 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
-from sentrypi.services.capture.aggregator import LineTailer
+from sentrypi.services.capture.aggregator import LineTailer, parse_json
 
 log = logging.getLogger(__name__)
 
@@ -200,13 +201,29 @@ class ZeekAdapter:
         if self._pending_events:
             events, self._pending_events = self._pending_events, []
             if self.network is not None:
-                try:
-                    self.stats.network_events += self.network.insert_many(events)
-                except Exception as exc:  # noqa: BLE001 - storage trouble must not stop the tick
-                    self.stats.errors += 1
-                    self.stats.last_error = f"cannot store Zeek network events: {exc}"
-                    log.exception("cannot store Zeek network events")
+                self._store_events(events)
         return submitted
+
+    def _store_events(self, events: list[dict[str, Any]]) -> None:
+        """Store the records read in this poll; one that cannot be stored costs only itself."""
+        try:
+            self.stats.network_events += self.network.insert_many(events)
+            return
+        except sqlite3.OperationalError as exc:  # the database, not a record
+            self._store_error(exc)
+            return
+        except Exception:  # noqa: BLE001 - a value SQLite cannot hold
+            log.debug("storing Zeek network events one by one")
+        for event in events:
+            try:
+                self.stats.network_events += self.network.insert_many([event])
+            except Exception as exc:  # noqa: BLE001 - one bad record must not stop the rest
+                self._store_error(exc)
+
+    def _store_error(self, exc: Exception) -> None:
+        self.stats.errors += 1
+        self.stats.last_error = f"cannot store Zeek network events: {exc}"
+        log.warning(self.stats.last_error)
 
     def _device_map(self) -> dict[str, str]:
         if self.devices is None:
@@ -254,10 +271,7 @@ class ZeekAdapter:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue  # blank, or a TSV header (Zeek is not writing JSON)
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                obj = None
+            obj = parse_json(line)
             if not isinstance(obj, dict):
                 self.stats.malformed_lines += 1
                 if self.stats.malformed_lines == 1:
@@ -380,7 +394,7 @@ class ZeekAdapter:
         if isinstance(value, bool):
             return None
         if isinstance(value, int | float):
-            return float(value)
+            return _finite(value)
         if not value or not isinstance(value, str):
             return None
         try:
@@ -392,7 +406,7 @@ class ZeekAdapter:
             return dt.timestamp()
         except (ValueError, TypeError):
             try:
-                return float(value)
+                return _finite(value)
             except (ValueError, TypeError):
                 return None
 
@@ -410,9 +424,18 @@ class ZeekAdapter:
 
 
 # --------------------------------------------------------------------------- network events
+def _finite(value: Any) -> float | None:
+    """JSON readers accept NaN, Infinity and numbers no float can hold; a time or size is none."""
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _num(value: Any) -> float | None:
     try:
-        return None if value is None or isinstance(value, bool) else float(value)
+        return None if value is None or isinstance(value, bool) else _finite(value)
     except (TypeError, ValueError):
         return None
 

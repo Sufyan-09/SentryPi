@@ -122,6 +122,42 @@ def is_lan_address(ip: str) -> bool:
     return any(addr in net for net in LAN_NETWORKS if net.version == addr.version)
 
 
+Networks = tuple["ipaddress.IPv4Network | ipaddress.IPv6Network", ...]
+
+
+def parse_scan_networks(value: str) -> Networks:
+    """``"10.10.10.0/24, 192.168.1.0/24"`` as networks. Raises ``ValueError``.
+
+    The list can only narrow what may be scanned: a network outside the private LAN ranges
+    is refused, so no configuration can point the scanner at the internet.
+    """
+    networks = []
+    for item in filter(None, (part.strip() for part in value.split(","))):
+        network = ipaddress.ip_network(item)
+        if not any(
+            network.version == lan.version and network.subnet_of(lan)  # type: ignore[arg-type]
+            for lan in LAN_NETWORKS
+        ):
+            raise ValueError(f"{item} is not a private LAN network")
+        networks.append(network)
+    return tuple(networks)
+
+
+def scope_refusal(ip: str, networks: Networks = ()) -> str | None:
+    """Why ``ip`` is outside the scope that may be scanned, or None when it is inside.
+
+    Every active scan passes through this: the nightly run, ``POST /scan/run`` and the
+    confirmed port scan. ``networks`` is the owner's own list; empty means every private range.
+    """
+    if not is_lan_address(ip):
+        return f"{ip} is not a private LAN address"
+    if networks:
+        addr = ipaddress.ip_address(ip)
+        if not any(addr in net for net in networks if net.version == addr.version):
+            return f"{ip} is outside the networks set in SENTRYPI_SCAN_NETWORKS"
+    return None
+
+
 class NmapAdapter:
     """Operator-approved, LAN-only active scanning.
 
@@ -146,7 +182,9 @@ class NmapAdapter:
         scanner: Scanner | None = None,
         *,
         consent_ttl_s: int = 300,
+        networks: Networks = (),
     ) -> None:
+        self.networks = networks
         self.devices = devices
         self.fragile_classifier = fragile_classifier or FragileClassifier()
         self.pipeline = pipeline
@@ -227,8 +265,8 @@ class NmapAdapter:
 
     # ------------------------------------------------------------------ validation
     def _validate_target(self, ip: str) -> bool:
-        """Only private LAN addresses may be scanned."""
-        return is_lan_address(ip)
+        """Only addresses inside the scan scope may be scanned."""
+        return scope_refusal(ip, self.networks) is None
 
     def _validate_ports(self, ports: list[int]) -> bool:
         """Non-empty, within 1..65535, and bounded in count."""
@@ -265,8 +303,9 @@ class NmapAdapter:
 
     def refusal_reason(self, target_ip: str, ports: list[int]) -> str | None:
         """Why a scan of ``target_ip`` on ``ports`` would be refused, or None if allowed."""
-        if not self._validate_target(target_ip):
-            return f"{target_ip} is not a private LAN address"
+        out_of_scope = scope_refusal(target_ip, self.networks)
+        if out_of_scope is not None:
+            return out_of_scope
         if not self._validate_ports(ports):
             return f"ports must be 1 to {MAX_PORTS} values between 1 and 65535"
         return self._refusal(self._device_for(target_ip), target_ip)
@@ -293,7 +332,7 @@ class NmapAdapter:
         """
         ports = list(ports) if ports is not None else list(DEFAULT_PORTS)
         if not self._validate_target(target_ip):
-            log.warning("nmap refused: %s is not a private LAN address", target_ip)
+            log.warning("nmap refused: %s", scope_refusal(target_ip, self.networks))
             return None
         if not self._validate_ports(ports):
             return None
@@ -410,6 +449,8 @@ class PortScanRuns:
     ``confirm`` approves it and starts the scan in the background; ``get`` reports
     progress and the result. ``ready`` is consulted before every request so scans
     can be refused until the owner has recorded that this is their network (FR-16).
+    ``authorize`` judges the device itself, before the request and again on confirmation:
+    in the five minutes between, its address may have passed to another device.
     """
 
     def __init__(
@@ -418,16 +459,19 @@ class PortScanRuns:
         *,
         audit: Any = None,
         ready: Callable[[], str | None] = lambda: None,
+        authorize: Callable[[str, str], str | None] = lambda device_id, ip: None,
         clock: Callable[[], float] = time.time,
         keep: int = 20,
     ) -> None:
         self.adapter = adapter
         self.audit = audit
         self.ready = ready
+        self.authorize = authorize
         self.clock = clock
         self.keep = keep
         self._runs: dict[str, dict[str, Any]] = {}
         self._tokens: dict[str, str] = {}  # scan_id -> consent token (never returned by get)
+        self._asked: dict[str, tuple[str, str]] = {}  # scan_id -> (user, login session)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -436,7 +480,9 @@ class PortScanRuns:
         thread = self._thread
         return thread is not None and thread.is_alive()
 
-    def request(self, device: Device, ports: list[int] | None, *, actor: str) -> dict[str, Any]:
+    def request(
+        self, device: Device, ports: list[int] | None, *, actor: str, session: str = ""
+    ) -> dict[str, Any]:
         """Validate a scan of ``device`` and return what the owner must confirm."""
         blocked = self.ready()
         if blocked:
@@ -444,7 +490,9 @@ class PortScanRuns:
         if not device.ip:
             raise PortScanRefused("This device has no IP address yet, so it cannot be scanned")
         ports = sorted(set(ports)) if ports else list(DEFAULT_PORTS)
-        refusal = self.adapter.refusal_reason(device.ip, ports)
+        refusal = self.adapter.refusal_reason(device.ip, ports) or self.authorize(
+            device.device_id, device.ip
+        )
         if refusal is not None:
             raise PortScanRefused(f"This device will not be scanned: {refusal}")
         consent = self.adapter.request_consent(
@@ -470,20 +518,29 @@ class PortScanRuns:
         with self._lock:
             self._runs[scan_id] = run
             self._tokens[scan_id] = consent.consent_token or ""
+            self._asked[scan_id] = (actor, session)
             self._trim()
         return {**run, "confirm_token": consent.consent_token}
 
-    def confirm(self, scan_id: str, token: str, *, actor: str) -> dict[str, Any]:
+    def confirm(self, scan_id: str, token: str, *, actor: str, session: str = "") -> dict[str, Any]:
         """Approve a requested scan and start it in the background."""
         with self._lock:
             run = self._runs.get(scan_id)
             expected = self._tokens.get(scan_id)
-            if run is None or not expected or not secrets.compare_digest(expected, token or ""):
+            if run is None or not expected or not secrets.compare_digest(
+                expected.encode(), (token or "").encode("utf-8", "replace")  # as bytes: text must be ASCII
+            ):
                 raise PortScanRefused("Unknown or already used scan request")
+            if self._asked.get(scan_id) != (actor, session):
+                raise PortScanRefused("Confirm the scan in the session that asked for it")
             if self.running:
                 raise PortScanRefused("Another scan is still running; try again when it finishes")
             # The token is spent here, under the lock, so two confirmations cannot both start.
             self._tokens.pop(scan_id, None)
+            refusal = self.ready() or self.authorize(run["device_id"], run["ip"])
+            if refusal:
+                run.update(status="refused", error=refusal)
+                raise PortScanRefused(f"This device will not be scanned: {refusal}")
             status = self.adapter.grant_consent(token)
             if status is not NmapConsentStatus.GRANTED:
                 run["status"] = status.value
@@ -503,7 +560,10 @@ class PortScanRuns:
             result = None
             run["error"] = f"{type(exc).__name__}: {exc}"
         run["finished_ts"] = self.clock()
-        if result is None:
+        withdrawn = self.ready()
+        if withdrawn:  # while it ran; what it found is not kept
+            run["status"], run["error"] = "refused", withdrawn
+        elif result is None:
             run["status"] = "failed"
             run["error"] = run["error"] or "the scanner did not return a result (see the log)"
         else:
@@ -561,3 +621,4 @@ class PortScanRuns:
                 continue
             self._runs.pop(run["scan_id"], None)
             self._tokens.pop(run["scan_id"], None)
+            self._asked.pop(run["scan_id"], None)

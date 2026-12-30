@@ -11,7 +11,6 @@ Disabled by default. Enable with ``SENTRYPI_DNS_SECURITY_ENABLED=1`` and point
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import time
@@ -21,7 +20,7 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
-from sentrypi.services.capture.aggregator import LineTailer
+from sentrypi.services.capture.aggregator import LineTailer, parse_json
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +40,8 @@ class DnsSecurityStatus:
     submitted: int = 0
     skipped: int = 0
     errors: int = 0
+    #: Lines that are neither a query log's JSON object nor in dnsmasq's text format.
+    malformed_lines: int = 0
     last_error: str | None = ""
 
 
@@ -135,9 +136,10 @@ class DnsSecurityAdapter:
             self.stats.received += 1
             try:
                 detection = self._normalize(record)
-            except Exception:  # noqa: BLE001
-                log.exception("failed to normalize DNS security record")
+            except Exception as exc:  # noqa: BLE001 - one bad record must not stop the rest
+                log.warning("cannot use a DNS security record: %s", exc)
                 self.stats.errors += 1
+                self.stats.last_error = f"cannot use a DNS security record: {exc}"
                 continue
             if detection is None:
                 self.stats.skipped += 1
@@ -190,18 +192,24 @@ class DnsSecurityAdapter:
             line = line.strip()
             if not line:
                 continue
-            obj: Any
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                obj = self._parse_text_line(line)  # Pi-hole/dnsmasq text format
+            if self._TEXT_LINE_RE.match(line):  # Pi-hole/dnsmasq text format
+                record = self._parse_text_line(line)
+                if record is not None:
+                    records.append(record)
+                continue
+            obj = parse_json(line)
             if isinstance(obj, dict):
                 records.append(obj)
+                continue
+            self.stats.malformed_lines += 1
+            if self.stats.malformed_lines == 1:
+                log.warning("%s: skipped a line that cannot be read", self.settings.dns_security_log_path)
         return records
 
     # dnsmasq / Pi-hole text log. The prefix is "Mon DD HH:MM:SS dnsmasq[pid]:" in older
     # Pi-hole releases and "Mon DD HH:MM:SS:" in Pi-hole v6; both are accepted.
     _TEXT_PREFIX = r"^\w+\s+\d+\s+\d+:\d+:\d+(?::|\s+\S+\[\d+\]:)\s+"
+    _TEXT_LINE_RE = re.compile(_TEXT_PREFIX)
     _QUERY_RE = re.compile(_TEXT_PREFIX + r"query\[([A-Z0-9]+)\]\s+(\S+)\s+from\s+(\S+)")
     # A block verdict names the domain but not the client; the client comes from the
     # query line for the same domain, which dnsmasq writes just before it.
@@ -276,6 +284,8 @@ class DnsSecurityAdapter:
         client_ip = raw.get("client") or raw.get("src") or raw.get("src_ip") or raw.get("IP")
         if not domain:
             return None
+        if not isinstance(domain, str) or not isinstance(client_ip or "", str):
+            raise ValueError("the domain or the client is not text")
         query_type = raw.get("query_type") or raw.get("type") or raw.get("QT") or ""
         raw_result = raw.get("Result")
         result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}

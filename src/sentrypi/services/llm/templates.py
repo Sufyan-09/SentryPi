@@ -24,8 +24,8 @@ from sentrypi.core.models import Alert
 TEMPLATES: dict[str, tuple[str, str, str]] = {
     "SR-01": (
         "{device} sent about {mb:.0f} MB of data to the internet in one hour.",
-        "That is much more than this device normally sends, so something on it may be "
-        "uploading your files.",
+        "That is a lot for one hour. It can be a backup or an upload that somebody started, or "
+        "something on the device sending your files out.",
         "Ask whether anyone started a large upload, then review the apps installed on "
         "this device.",
     ),
@@ -80,8 +80,8 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
     ),
     "SR-09": (
         "{device} tried to reach more than 20 different addresses in five minutes.",
-        "Scanning like this is what a device does when it looks for other machines it can "
-        "reach.",
+        "A device can do this when it looks for other machines that it can reach. Some network "
+        "tools and apps do it too.",
         "Disconnect this device from the network and check it before reconnecting.",
     ),
     "SR-10": (
@@ -92,9 +92,9 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
         "review its software.",
     ),
     "SR-11": (
-        "Traffic from {device} looks like it is hiding data inside network name lookups.",
-        "This pattern is used to smuggle information past a firewall by disguising it as "
-        "ordinary browsing.",
+        "{device} looked up several unusually long internet names in a short time.",
+        "Lookups like this can be used to smuggle information past a firewall. Some security "
+        "and cloud services also use them.",
         "Disconnect the device and check for recently installed or updated software.",
     ),
     "SR-12": (
@@ -105,7 +105,8 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
     ),
     "SR-13": (
         "Something on the internet probed {device} across many ports.",
-        "Someone outside your network is testing this device for ways in.",
+        "It can be someone looking for a way into this device. Many such probes are automatic and "
+        "not aimed at you.",
         "Make sure this device has the latest firmware and is not using its factory "
         "password.",
     ),
@@ -187,8 +188,8 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
     ),
     "SR-26": (
         "{device} connected to the same internet address more than 500 times in an hour.",
-        "Constant contact with one address is how a device checks in with someone controlling "
-        "it from outside.",
+        "Constant contact with one address can be how a device checks in with someone controlling "
+        "it from outside. Some apps also do this to stay connected.",
         "Disconnect the device from the network while you investigate.",
     ),
     "SR-27": (
@@ -199,7 +200,7 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
     ),
     "SR-28": (
         "{device} sent large bursts of data to many different addresses within a minute.",
-        "This is what a device does when it is made to take part in flooding other networks.",
+        "A device can do this when it is made to take part in flooding other networks.",
         "Disconnect the device and install its latest firmware before reconnecting it.",
     ),
     "SR-29": (
@@ -227,7 +228,7 @@ TEMPLATES: dict[str, tuple[str, str, str]] = {
         "If nobody was browsing on this device, check what is running on it.",
     ),
     "IF-01": (
-        "{device} is behaving in a way it never has before.",
+        "{device} is behaving differently from what SentryPi has learned about it.",
         "The traffic from this device does not match the pattern we learned over its "
         "first week on the network.",
         "Nothing is required right now — just take a look at the device's recent "
@@ -279,9 +280,21 @@ APPLIANCE_ADVICE = (
 )
 
 
+#: SR-20 when an address only changed hands, which is also what a router does with old leases.
+ADDRESS_CHANGED_HANDS = (
+    "A network address ({ip}) passed from one device to another.",
+    "Routers hand an address on when a device has left, so this is usually harmless. SentryPi "
+    "cannot see from this alone whether the first device gave it up.",
+    "Nothing, if a device joined or left recently. SentryPi warns you again, more urgently, if it "
+    "hears both devices using the address.",
+)
+
+
 def render_template(alert: Alert) -> str:
     """Produce the three-field plain-English card for an alert."""
     what, why, action = TEMPLATES.get(alert.rule_id or "", GENERIC)
+    if alert.rule_id == "SR-20" and (alert.evidence or {}).get("evidence_strength") == "weak":
+        what, why, action = ADDRESS_CHANGED_HANDS
     if (alert.evidence or {}).get("device_role") == APPLIANCE_ROLE:
         why, action = APPLIANCE_ADVICE
     ctx = _context(alert)

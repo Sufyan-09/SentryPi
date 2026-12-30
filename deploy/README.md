@@ -80,7 +80,9 @@ The helper (root) refuses everything that is not on its fixed verb allow-list,
 re-validates every value (MAC/IP/domain/interface syntax) before it touches a
 command, and builds argv lists — never a shell command line. On Linux it also
 checks `SO_PEERCRED`, so only the `sentrypi` uid can connect even if the socket
-mode is wrong.
+mode is wrong. It refuses to block this machine, its gateway and
+`SENTRYPI_PROTECTED_TARGETS`, whatever the application asks. After every change the
+application reads the rules back, and calls a block applied only when it is in them.
 
 Why not `sudoers`? Because a per-command allow-list with no arguments is unusable
 for `nft add element …`, and a wrapper that *does* take arguments needs exactly
@@ -109,9 +111,11 @@ real key in `/etc/sentrypi.env`, which the installer generates for you.
 `nftables/sentrypi.nft` is loaded by the helper (`nft.apply` verb) after a syntax
 check (`nft -c -f`), so a broken ruleset can never replace a working one. It is:
 
-* a `bridge` family table for MAC-level blocking (works even when the device
-  changes its IP),
-* an `inet` family table for IP blocks and a rate-limit set,
+* a `bridge` family table for every block: by MAC (works even when the device changes its
+  IP), by IPv4 address, and a rate limit of 512 kbytes/s for each device. Frames that cross
+  a transparent bridge pass no other table,
+* an `inet` family table that logs the appliance's own traffic to private networks,
+* safe to load again: rules are not doubled, and blocked devices stay blocked,
 * default-`accept`, because a default-drop policy would break the home network
   the first time a rule was wrong,
 * counters on every terminal rule, which is what the dashboard shows.

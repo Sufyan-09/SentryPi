@@ -94,11 +94,14 @@ class DeviceRepo:
         row = self.db.query_one("SELECT * FROM devices WHERE mac = ?", (mac,))
         return None if row is None else self._row(row)
 
-    def ensure(self, mac: str, *, ip: str | None = None, ts: float | None = None, **fields: Any) -> Device:
+    def ensure(self, mac: str, *, ip: str | None = None, ts: float | None = None,
+               ip_ts: float | None = None, **fields: Any) -> Device:
         """Get-or-create by MAC. The one entry point discovery should use.
 
         ``ts`` is when the device sent the frame this comes from. ``last_seen`` only moves
         forward: a clock that was set back does not make a device look unseen.
+
+        ``ip_ts`` is when the device itself named ``ip``; None if ``ip`` is a guess.
         """
         mac = normalise_mac(mac)
         existing = self.get_by_mac(mac)
@@ -111,6 +114,8 @@ class DeviceRepo:
                     setattr(existing, key, value)
             existing.last_seen = max(existing.last_seen, now)
             self._touch(existing)
+            if ip and ip_ts is not None:
+                self._confirm_ip(mac, ip_ts)
             return existing
         # Drop explicit ``None`` values: they mean "nothing learned this time", and
         # passing them to the dataclass would clobber a field's default (a None
@@ -124,7 +129,13 @@ class DeviceRepo:
             last_seen=now,
             **clean,
         )
-        return self.upsert(device)
+        stored = self.upsert(device)
+        if ip and ip_ts is not None:
+            self._confirm_ip(mac, ip_ts)
+        return stored
+
+    def _confirm_ip(self, mac: str, ip_ts: float) -> None:
+        self.db.execute("UPDATE devices SET ip_ts=? WHERE mac=?", (ip_ts, mac))
 
     def _touch(self, device: Device) -> None:
         self.db.execute(
@@ -140,22 +151,44 @@ class DeviceRepo:
         )
 
     def record_activity(self, seen: Sequence[tuple[str, float, str | None]]) -> None:
-        """Advance ``last_seen`` for ``(mac, ts, ip)`` rows in one transaction.
+        """Take in ``(mac, ts, ip)`` rows in one transaction: heard at ``ts``, using ``ip``.
 
-        ``last_seen`` never moves back and ``first_seen`` is not touched. ``ip`` is None
-        when nothing new was learned. A MAC that is not registered is ignored.
+        ``last_seen`` never moves back and ``first_seen`` is not touched. ``ip`` is None when
+        the frame did not name one. An address only replaces one that the device named
+        earlier. That is judged by the time of the claim, never by ``last_seen``, which any
+        frame moves. Of two claims from the same instant, the one that arrives last counts.
+        A MAC that is not registered is ignored.
         """
         with self.db.transaction():
             self.db.executemany(
-                "UPDATE devices SET last_seen=MAX(last_seen, ?), ip=COALESCE(?, ip) WHERE mac=?",
-                [(ts, ip, mac) for mac, ts, ip in seen],
+                "UPDATE devices SET last_seen=MAX(last_seen, ?) WHERE mac=?",
+                [(ts, mac) for mac, ts, _ip in seen],
             )
+            self.db.executemany(
+                "UPDATE devices SET ip=?, ip_ts=? WHERE mac=? AND (ip_ts IS NULL OR ip_ts<=?)",
+                [(ip, ts, mac, ts) for mac, ts, ip in seen if ip is not None],
+            )
+
+    def forget_future_addresses(self, now: float) -> None:
+        """Let the next claim replace an address that was confirmed after ``now``.
+
+        A clock that was wrong and has been set back leaves such times behind. Kept, they
+        would refuse every change of address until the clock is there again.
+        """
+        self.db.execute("UPDATE devices SET ip_ts=NULL WHERE ip_ts>?", (now,))
 
     def set_class(self, device_id: str, device_class: DeviceClass, *, source: str, reason: str) -> None:
         self.db.execute(
             "UPDATE devices SET device_class=?, class_source=?, class_reason=? WHERE device_id=?",
             (device_class.value, source, reason, device_id),
         )
+
+    def sharing_ip(self, device: Device) -> builtins.list[Device]:
+        """Other devices recorded at this device's address."""
+        rows = self.db.query(
+            "SELECT * FROM devices WHERE ip=? AND device_id<>?", (device.ip, device.device_id)
+        )
+        return [self._row(r) for r in rows]
 
     def holder_of_ip(self, ip: str, since: float) -> str | None:
         """MAC of the device that used ``ip`` most recently, if that was after ``since``."""
@@ -398,7 +431,10 @@ class AlertRepo:
         self.db = db
 
     def insert(self, alert: Alert, *, cooldown_s: int = 0) -> bool:
-        """Insert unless an identical ``dedup_key`` fired within ``cooldown_s`` of it.
+        """Insert unless an identical ``dedup_key`` fired less than ``cooldown_s`` from it.
+
+        At exactly ``cooldown_s`` the cooldown is over, as it is for the rule engine. The
+        difference is computed the way the engine does, so rounding cannot tell them apart.
 
         Only alerts near this one in time count. One stamped far in the future, by a clock
         that has since been set back, must not silence every later alert until then.
@@ -416,8 +452,10 @@ class AlertRepo:
             )
         if alert.dedup_key and cooldown_s > 0:
             existing = self.db.query_one(
-                "SELECT ts FROM alerts WHERE dedup_key=? AND ts BETWEEN ? AND ? LIMIT 1",
-                (alert.dedup_key, alert.ts - cooldown_s, alert.ts + cooldown_s),
+                "SELECT ts FROM alerts WHERE dedup_key=? AND ts BETWEEN ? AND ?"
+                " AND ABS(? - ts) < ? LIMIT 1",
+                (alert.dedup_key, alert.ts - cooldown_s - 1, alert.ts + cooldown_s + 1,
+                 alert.ts, cooldown_s),
             )
             if existing is not None:
                 return False
@@ -437,6 +475,13 @@ class AlertRepo:
             ),
         )
         return True
+
+    def last_ts(self, dedup_key: str, *, after: float, until: float) -> float | None:
+        """When this alert was last stored in ``(after, until]``, or None."""
+        ts = self.db.scalar(
+            "SELECT MAX(ts) FROM alerts WHERE dedup_key=? AND ts>? AND ts<=?", (dedup_key, after, until)
+        )
+        return None if ts is None else float(ts)
 
     def get(self, alert_id: str) -> Alert | None:
         row = self.db.query_one("SELECT * FROM alerts WHERE alert_id=?", (alert_id,))
@@ -751,6 +796,22 @@ class PendingActionRepo:
             "UPDATE pending_actions SET status=?, error=? WHERE action_id=?", (status, error, action_id)
         )
 
+    def transition(self, action_id: str, old: str, new: str) -> bool:
+        """Move from ``old`` to ``new`` in one step. False when it was not (or no longer) ``old``."""
+        cursor = self.db.execute(
+            "UPDATE pending_actions SET status=?, error=NULL WHERE action_id=? AND status=?",
+            (new, action_id, old),
+        )
+        return cursor.rowcount == 1
+
+    def in_status(self, *statuses: str) -> list[RemediationAction]:
+        rows = self.db.query(
+            "SELECT * FROM pending_actions WHERE status IN (SELECT value FROM json_each(?)) "
+            "ORDER BY requested_ts, action_id",
+            (json.dumps(statuses),),
+        )
+        return [self._row(r) for r in rows]
+
     def expired(self, now: float) -> list[str]:
         rows = self.db.query(
             "SELECT action_id FROM pending_actions WHERE status='pending' AND expires_ts < ?", (now,)
@@ -830,6 +891,10 @@ class UserRepo:
             self.db.execute("UPDATE users SET failed_attempts=failed_attempts+1 WHERE user_id=?", (user_id,))
 
 
+MODE_PREFIX = "session_mode:"  # app_settings key of one session's display mode
+MODE_KEEP_S = 7 * 86400  # how long after a session's end, for a browser that signs in again
+
+
 class SessionRepo:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -879,6 +944,18 @@ class SessionRepo:
             (user_id, keep_session_id),
         )
         return int(cursor.rowcount or 0)
+
+
+    def forget_old_modes(self) -> None:
+        """Drop the display modes of sessions that ended some time ago, or that are gone."""
+        self.db.execute(
+            """
+            DELETE FROM app_settings
+             WHERE substr(key, 1, ?) = ?
+               AND substr(key, ?) NOT IN (SELECT session_id FROM sessions WHERE expires_ts >= ?)
+            """,
+            (len(MODE_PREFIX), MODE_PREFIX, len(MODE_PREFIX) + 1, _now() - MODE_KEEP_S),
+        )
 
 
 class SettingsRepo:
@@ -977,11 +1054,12 @@ class NetworkEventRepo:
             tuple(_j(e.get("data") or {}) if c == "data" else e.get(c) for c in _NETEV_COLUMNS)
             for e in events
         ]
-        self.db.executemany(
-            f"INSERT INTO network_events ({', '.join(_NETEV_COLUMNS)}) "  # noqa: S608  # nosec B608 - fixed column names
-            f"VALUES ({', '.join('?' for _ in _NETEV_COLUMNS)})",
-            rows,
-        )
+        with self.db.transaction():  # all or none, so a failed batch can be tried again
+            self.db.executemany(
+                f"INSERT INTO network_events ({', '.join(_NETEV_COLUMNS)}) "  # noqa: S608  # nosec B608 - fixed column names
+                f"VALUES ({', '.join('?' for _ in _NETEV_COLUMNS)})",
+                rows,
+            )
         return len(rows)
 
     def search(

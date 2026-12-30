@@ -49,7 +49,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/backups/<backup_id>/verify` | session | default | Check a backup's checksum, schema and audit chain |
 | `GET` | `/bridge` | session | default | Transparent-bridge state |
 | `POST` | `/bridge/activate` | session | default | Activate the bridge and nftables ruleset (watchdog rolls back if unverified). **Changes host networking on the real HAL** |
-| `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge |
+| `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge; 409 when it could not be removed |
 | `GET` | `/capture` | session | default | Live capture: packets received, analysed and dropped, interface state, and each device's traffic since start |
 | `GET` | `/devices` | session | default | Device inventory with grace-period state, recent events and hourly traffic |
 | `GET` | `/devices/<device_id>` | session | default | One device |
@@ -65,9 +65,10 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/geoip/<ip>` | session | default | Country of one address from the local GeoLite2 file only (never looked up online) |
 | `GET` | `/health` | public | default | Liveness and whether the seeded password still must be changed |
 | `GET` | `/map` | session | default | Outbound destinations by country, from local GeoIP data only (12.1/12.2) |
-| `GET` | `/mitre` | session | default | MITRE ATT&CK coverage of the loaded rules |
+| `GET` | `/mitre` | session | default | ATT&CK techniques each rule declares (Professional mode) |
 | `POST` | `/onboarding/complete` | session | default | Finish onboarding and choose the default mode |
 | `POST` | `/onboarding/consent` | session | default | Record network-ownership consent; monitoring never starts without it (T-OB-01) |
+| `POST` | `/onboarding/consent/withdraw` | session | default | Stop monitoring and scanning. What was recorded stays |
 | `GET` | `/onboarding/state` | public | default | Onboarding progress (minimal before login) |
 | `GET` | `/ota/history` | session | default | Recorded OTA update attempts |
 | `GET` | `/portscans` | session | default | Recent port scans, newest first |
@@ -77,11 +78,12 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/remediation/audit-verify` | session | default | Recompute the audit hash chain |
 | `POST` | `/remediation/confirm` | session | 10 per minute | Phase 2: confirm with the token; executes and writes the audit log |
 | `GET` | `/remediation/history` | session | default | The hash-chained remediation audit log |
-| `GET` | `/remediation/pending` | session | default | Requested actions awaiting confirmation |
-| `POST` | `/remediation/request` | session | 10 per minute | Phase 1: request an action; returns a confirm token (nothing is changed yet) |
-| `POST` | `/remediation/rollback` | session | 10 per minute | Roll back an executed action (audited) |
+| `GET` | `/remediation/pending` | session | default | Requested actions awaiting confirmation (without their tokens) |
+| `POST` | `/remediation/request` | session | 10 per minute | Phase 1: request an action; returns a confirm token (nothing is changed yet). The appliance, the gateway and `SENTRYPI_PROTECTED_TARGETS` are refused (`protected_target`) |
+| `POST` | `/remediation/rollback` | session | 10 per minute | Roll back an executed action (audited); 409 when it could not be undone |
 | `GET` | `/rules` | session | default | Loaded static detection rules |
-| `POST` | `/scan/run` | session | 10 per minute | Vulnerability-scan one device (`device_id`) or all; fragile devices are skipped. **Active scan on the real HAL** |
+| `POST` | `/scan/run` | session | 10 per minute | Vulnerability-scan one device (`device_id`) or all, after ownership consent (403 without). Each report has a `status`: completed, refused (fragile, ignored, listen-only, outside the scan scope or stale address) or failed. **Active scan on the real HAL** |
+| `GET` | `/services` | session | default | What each part of SentryPi is doing: its state, and in Professional mode its record counters and last error |
 | `POST` | `/settings/llm` | session | default | Enable or disable LLM alert translation (templates always work) |
 | `POST` | `/settings/mode` | session | default | Switch this session between Layman and Professional mode |
 | `GET` | `/snort/status` | session | default | Snort adapter status |
@@ -96,4 +98,4 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/threatintel/lookup/<ip>` | session | 10 per minute | Reputation of one public address (cached for a day) |
 | `GET` | `/threatintel/status` | session | default | Threat-intelligence providers, lookup counts and daily budget |
 
-71 endpoints.
+73 endpoints.

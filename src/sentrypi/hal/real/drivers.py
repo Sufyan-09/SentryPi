@@ -18,6 +18,7 @@ import logging
 import os
 import shutil
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -77,11 +78,13 @@ class PrivilegedHelperClient:
             )
         request = json.dumps({"verb": verb, "params": params}).encode("utf-8") + b"\n"
         started = time.monotonic()
+        sent = False
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(HELPER_TIMEOUT_S)
                 sock.connect(self.socket_path)
                 sock.sendall(request)
+                sent = True
                 buf = b""
                 while not buf.endswith(b"\n"):
                     chunk = sock.recv(65536)
@@ -93,7 +96,11 @@ class PrivilegedHelperClient:
                 f"helper timed out after {HELPER_TIMEOUT_S}s", operation=verb
             ) from exc
         except OSError as exc:
+            if sent:  # asked, but not told: the helper may have done it
+                raise HalTimeout(f"lost the helper before it answered: {exc}", operation=verb) from exc
             raise HalError(f"helper transport failed: {exc}", operation=verb) from exc
+        if not buf:
+            raise HalTimeout("the helper closed the connection without an answer", operation=verb)
 
         elapsed = (time.monotonic() - started) * 1000
         try:
@@ -111,6 +118,9 @@ class PrivilegedHelperClient:
 
 class KernelBridge:
     """Transparent L2 bridge + nftables effects, executed through the helper."""
+
+    #: What deploy/nftables/sentrypi.nft lets a slowed-down address use, in kbytes/second.
+    RATE = 512
 
     def __init__(self, config: dict[str, Any], helper: PrivilegedHelperClient) -> None:
         self.wan_if = config.get("wan_if", "eth0")
@@ -184,6 +194,9 @@ class KernelBridge:
     def rate_limit(self, ip: str, kbps: int) -> None:
         if kbps <= 0:
             raise ValueError("kbps must be positive")
+        if kbps != self.RATE:
+            # One fixed rate in the ruleset: never report a limit that is not applied.
+            raise HalError(f"only {self.RATE} kbytes/second can be applied, not {kbps}", operation="nft.rate_limit")
         self.helper.call("nft.rate_limit", ip=normalise_ip(ip), kbps=int(kbps))
 
     def unrate_limit(self, ip: str) -> None:
@@ -194,7 +207,12 @@ class KernelBridge:
         if not domain or any(c in domain for c in " \t\n/;"):
             raise ValueError(f"invalid domain: {domain!r}")
         self.helper.call("dns.block", domain=domain)
-        self.helper.call("dnsmasq.reload")
+        if not self.helper.call("dnsmasq.reload").get("reloaded"):
+            # Saved for a resolver that is not running: nothing is blocked. Take it back.
+            self.helper.call("dns.unblock", domain=domain)
+            raise HalUnavailable(
+                "dnsmasq is not running on this SentryPi, so no website can be blocked", operation="dns.block"
+            )
 
     def unblock_dns(self, domain: str) -> None:
         self.helper.call("dns.unblock", domain=domain.strip().lower())
@@ -202,6 +220,17 @@ class KernelBridge:
 
     def list_rules(self) -> list[dict[str, Any]]:
         return list(self.helper.call("nft.list").get("rules", []))
+
+    def active_blocks(self) -> set[tuple[str, str]]:
+        """What the kernel and the resolver have now, not what was asked for."""
+        listed = self.helper.call("nft.list")
+        sets = listed.get("sets", {})
+        return {
+            *(("block_mac", normalise_mac(e)) for e in sets.get("blocked_macs", [])),
+            *(("block_ip", e) for e in sets.get("blocked_ips", [])),
+            *(("rate_limit", e) for e in sets.get("rate_limited_ips", [])),
+            *(("dns_block", e) for e in listed.get("domains", [])),
+        }
 
 
 class PiHealth:
@@ -411,6 +440,35 @@ class PiIdentity:
                 macs.add(mac)
         return macs
 
+    def own_ips(self, trie: Path = Path("/proc/net/fib_trie")) -> set[str]:
+        """This machine's IPv4 addresses, read from the kernel's routing table."""
+        ips: set[str] = set()
+        address = ""
+        try:
+            lines = trie.read_text(encoding="ascii").splitlines()
+        except OSError:
+            return ips
+        for line in lines:
+            words = line.split()
+            if words[:1] == ["|--"]:
+                address = words[1]
+            elif words == ["/32", "host", "LOCAL"]:
+                ips.add(address)
+        return ips
+
+    def gateway_ips(self, routes: Path = Path("/proc/net/route")) -> set[str]:
+        """The IPv4 default gateways this machine uses."""
+        gateways: set[str] = set()
+        try:
+            rows = [line.split() for line in routes.read_text(encoding="ascii").splitlines()[1:]]
+        except OSError:
+            return gateways
+        for row in rows:
+            # Interface, destination, gateway, flags: hexadecimal in host byte order.
+            if len(row) > 3 and row[1] == "00000000" and int(row[3], 16) & 0x2:  # RTF_GATEWAY
+                gateways.add(socket.inet_ntoa(int(row[2], 16).to_bytes(4, sys.byteorder)))
+        return gateways
+
 
 class PiAccessPoint:
     """AP mode for onboarding Scenario B (FR-04), via hostapd + dnsmasq."""
@@ -439,6 +497,21 @@ class PiAccessPoint:
 class NmapScanner:
     """Active scan primitive for M06. The *caller* owns the fragile-device guard."""
 
+    #: Nmap gives up on the host after this, and then reports it without any port.
+    HOST_TIMEOUT_S = 60
+
+    @staticmethod
+    def method(ports: str) -> tuple[str, str]:
+        """How to scan with the rights this process has: (name, Nmap arguments).
+
+        The service runs without root, where Nmap refuses a SYN scan and exits. A connect scan
+        finds the same open TCP ports with ordinary connections; the device can log them.
+        ``-PS`` asks the scanned ports themselves whether the device is there.
+        """
+        if getattr(os, "geteuid", lambda: 0)() == 0:
+            return "syn", "-sS"
+        return "connect", f"-sT -PS{ports}"
+
     def syn_scan(self, ip: str, ports: list[int], timeout_s: float = 30) -> dict[str, Any]:
         normalise_ip(ip)
         if any(p <= 0 or p > 65535 for p in ports):
@@ -450,16 +523,28 @@ class NmapScanner:
                 "python-nmap is not installed (pip install 'sentrypi[capture]')",
                 operation="scanner.syn_scan",
             ) from exc
-        scanner = nmap.PortScanner()
+        deadline = max(timeout_s, self.HOST_TIMEOUT_S) + 30
         started = time.monotonic()
+        port_list = ",".join(str(p) for p in ports)
+        method, how = self.method(port_list)
         try:
-            scanner.scan(hosts=ip, ports=",".join(str(p) for p in ports), arguments="-sS -sV -T4 --host-timeout 60s")
+            scanner = nmap.PortScanner()  # raises when the nmap program is missing
+            scanner.scan(
+                hosts=ip, ports=port_list,
+                arguments=f"{how} -sV -T4 --host-timeout {self.HOST_TIMEOUT_S}s",
+                timeout=deadline,  # kills Nmap itself, should it hang
+            )
+        except nmap.PortScannerTimeout as exc:
+            raise HalTimeout(f"nmap did not finish within {deadline:g}s", operation="scanner.syn_scan") from exc
         except Exception as exc:  # noqa: BLE001 - nmap raises a variety of types
             raise HalError(f"nmap scan failed for {ip}", operation="scanner.syn_scan", detail=str(exc)) from exc
-        if (time.monotonic() - started) > timeout_s * 3:
-            log.warning("nmap scan for %s exceeded expected duration", ip)
+        hosts = scanner.all_hosts()
+        answered = ip in hosts and any(scanner[ip][p] for p in scanner[ip].all_protocols())
+        if not answered and time.monotonic() - started >= self.HOST_TIMEOUT_S:
+            # Otherwise an abandoned scan would look like a device without open ports.
+            raise HalTimeout(f"nmap gave up on {ip} after {self.HOST_TIMEOUT_S}s", operation="scanner.syn_scan")
         services = []
-        for host in scanner.all_hosts():
+        for host in hosts:
             for proto in scanner[host].all_protocols():
                 for port in scanner[host][proto]:
                     data = scanner[host][proto][port]
@@ -473,4 +558,7 @@ class NmapScanner:
                                 "version": data.get("version", ""),
                             }
                         )
-        return {"host": ip, "state": scanner[ip].state() if ip in scanner.all_hosts() else "unknown", "services": services}
+        return {
+            "host": ip, "state": scanner[ip].state() if ip in hosts else "unknown",
+            "services": services, "method": method,
+        }

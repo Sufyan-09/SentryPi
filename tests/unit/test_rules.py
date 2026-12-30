@@ -196,7 +196,7 @@ BOUNDARY_CASES = {
         [],
         [Observation(kind="arp_conflict", device_id=DEV, ts=NOW,
                      fields={"ip": "192.168.50.1", "mac_a": "AA:BB:CC:DD:EE:01",
-                             "mac_b": "AA:BB:CC:DD:EE:02"})],
+                             "mac_b": "AA:BB:CC:DD:EE:02", "contested": True})],
     ),
     # SR-22 bulb or sensor, more than 5 addresses in an hour
     "SR-22": ([_metric("distinct_contacts", 5)], [_metric("distinct_contacts", 6)]),

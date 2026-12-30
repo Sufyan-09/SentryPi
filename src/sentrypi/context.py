@@ -71,8 +71,11 @@ from sentrypi.services.jobs import BackgroundJob
 from sentrypi.services.llm.templates import APPLIANCE_ROLE
 from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
-from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner
+from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner, parse_scan_networks
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
+from sentrypi.services.onboarding.consent import ConsentLog
+from sentrypi.services.overview import ProblemWatch
+from sentrypi.services.remediation.safeguards import TargetGuard, parse_targets
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
@@ -167,6 +170,7 @@ class Application:
         self.settings = settings
         self.clock = clock or Clock(time_scale=settings.time_scale)
         self.bus = EventBus()
+        self.stopping = threading.Event()
 
         # --- storage ---------------------------------------------------
         self.db = Database(settings.db_path)
@@ -205,6 +209,7 @@ class Application:
             on_event=lambda event, payload: self.bus.publish(
                 event if event.startswith("bridge") else EV_SYSTEM, payload
             ),
+            simulated=self.hal.mode == "mock",
         )
 
         # --- detection -------------------------------------------------
@@ -219,6 +224,7 @@ class Application:
             device_name_lookup=self._name_of,
             profile_lookup=self._profile_of,
             tz=self.tz,
+            last_alert=lambda key, after, until: self.alerts.last_ts(key, after=after, until=until),
         )
         self.mitre.verify_coverage(
             [s.id for s in self.rules.specs],
@@ -232,6 +238,7 @@ class Application:
             self.metrics,
             self.devices,
             model_dir=settings.data_dir / "models",
+            enabled=settings.anomaly_detection_enabled,
             settings_repo=self.settings_repo,
             min_clean_snapshots=settings.anomaly_min_clean_snapshots,
             min_days=settings.anomaly_min_days,
@@ -349,17 +356,24 @@ class Application:
         self.health = HealthMonitor(
             self.hal.health, disk_warn_pct=settings.disk_warn_pct, disk_prune_pct=settings.disk_prune_pct
         )
+        scan_networks = parse_scan_networks(settings.scan_networks)
         self.scanner = VulnerabilityScanner(
             self.hal.scanner,
             cve_client=CveClient(cache=self.cache, api_key=settings.nvd_api_key),
             cve_repo=self.cve_repo,
+            networks=scan_networks,
+            guard=self._vulnerability_scan_refusal,
         )
         self.scan_scheduler = ScanScheduler(self.scanner, tz=self.tz)
         # On-demand port scans of one device, confirmed by the owner (M06).
         self.port_scans = PortScanRuns(
-            NmapAdapter(self.devices, pipeline=self.pipeline, scanner=hal_scanner(self.hal.scanner)),
+            NmapAdapter(
+                self.devices, pipeline=self.pipeline, scanner=hal_scanner(self.hal.scanner),
+                networks=scan_networks,
+            ),
             audit=self.audit,
-            ready=self._scan_blocked_reason,
+            ready=self.scan_blocked_reason,
+            authorize=self._stale_target,
             clock=self.clock.now,
         )
         # Database backups (None when the database lives only in memory, as in tests).
@@ -370,6 +384,13 @@ class Application:
                 settings.backup_dir or settings.data_dir / "backups",
                 retention_days=settings.backup_retention_days,
             )
+        self.consent = ConsentLog(self.settings_repo, self.audit)
+        self.target_guard = TargetGuard(
+            self.devices,
+            own=lambda: {*self.hal.identity.own_macs(), *self.hal.identity.own_ips()},
+            gateways=self.hal.identity.gateway_ips,
+            listed=parse_targets(settings.protected_targets),
+        )
         self.remediation = RemediationService(
             bridge=self.bridge,
             pending=self.pending,
@@ -377,6 +398,8 @@ class Application:
             devices=self.devices,
             alerts=self.alerts,
             unavailable=PASSIVE_NO_BLOCKING if settings.topology == "passive" else None,
+            guard=self.target_guard,
+            ready=self._no_enforcement,
         )
 
         self.grace = GracePolicy(
@@ -411,10 +434,13 @@ class Application:
         self.last_scheduled_backup: dict[str, Any] | None = None
         self.last_scheduled_scan: dict[str, Any] | None = None
         self._last_tick: float | None = None
+        self.problems = ProblemWatch()
         self._counts_changed = threading.Event()
         for event in (EV_ALERT_NEW, EV_ALERT_UPDATED):
             self.bus.subscribe(event, lambda _event, _payload: self._counts_changed.set())
         self._booted = False
+        self._listening = False
+        self._round = threading.RLock()  # one processing round, or one change of consent
 
     # ------------------------------------------------------------------
     # lookups used by the rules engine
@@ -442,6 +468,21 @@ class Application:
             return None
         self._mac_cache[mac] = device.device_id
         return device.device_id
+
+    def _is_protected(self, ip: str) -> bool:
+        """Whether an address belongs to this appliance, the gateway or the owner's list."""
+        try:
+            return self.target_guard("block_ip", ip) is not None
+        except ValueError:
+            return False
+
+    def _no_enforcement(self, action: str, params: dict[str, Any]) -> str | None:
+        """Why a block would have no effect right now, or None. A website block needs no bridge."""
+        rate = getattr(self.hal.bridge, "RATE", None)
+        if action == "rate_limit" and rate is not None and params.get("kbps") != rate:
+            return f"Only {rate} kbytes/second can be applied on this SentryPi"
+        found = self.bridge.enforcement()
+        return found["reason"] if found["state"] == "none" and action != "dns_block" else None
 
     def _serial(self) -> str:
         try:
@@ -475,20 +516,98 @@ class Application:
         # context stays free of mock-specific imports.
         self._seed_known_devices()
         self._find_self()
-        self.hal.packet_source.start()
         self.llm.start()
         if activate_bridge and self.settings.topology == "passive":
             log.warning("not activating the bridge: SENTRYPI_TOPOLOGY=passive only listens")
         elif activate_bridge:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
-        self.snort.start()
-        self.suricata.start()
-        self.zeek.start()
-        self.dns_security.start()
+        self.remediation.reconcile(self.clock.now())
+        if self.monitoring_allowed():
+            self._start_listening()
+        else:
+            log.warning("not monitoring: nobody has confirmed consent for this network in the console yet")
         self.monitoring.start()
         self.threat_enricher.start()
         self._booted = True
+
+    # -- consent (report 6.17) -----------------------------------------------
+    def monitoring_allowed(self) -> bool:
+        """Whether SentryPi may listen: consent is given, or there is no real network to listen to.
+
+        A scripted scenario shows nobody's traffic, so it plays without an answer. After a
+        withdrawal it stops as well, so that the console never says one thing and does another.
+        """
+        return self.consent.given() or (not self.is_live and not self.consent.withdrawn())
+
+    def give_consent(self, *, actor: str) -> bool:
+        with self._round:
+            changed = self.consent.give(actor=actor, now=self.clock.now())
+            if self._booted:
+                self._follow_consent()
+        self._tell_consent()
+        return changed
+
+    def withdraw_consent(self, *, actor: str) -> bool:
+        """Stop listening. When this returns, nothing reads the network or the engines' logs."""
+        with self._round:
+            changed = self.consent.withdraw(actor=actor, now=self.clock.now())
+            if self._booted:
+                self._follow_consent()
+        self._tell_consent()
+        return changed
+
+    def _tell_consent(self) -> None:
+        self.bus.publish(EV_SYSTEM, {"capture": self.capture_status(), "consent": self.consent.given()})
+
+    def _follow_consent(self) -> None:
+        """Start or stop listening when the answer has changed. Caller holds the round lock."""
+        allowed = self.monitoring_allowed()
+        if allowed and not self._listening:
+            # What the engines wrote before the answer was not agreed to: begin at the end.
+            for key in self.settings_repo.all():
+                if key.startswith("tailer:"):
+                    self.settings_repo.set(key, None)
+            self._skip_scripted()
+            self._start_listening()
+            log.info("monitoring started: consent is recorded")
+        elif self._listening and not allowed:
+            self._stop_listening()
+            log.warning("monitoring stopped: there is no consent for this network")
+
+    def _start_listening(self) -> None:
+        self.hal.packet_source.start()
+        for engine in (self.snort, self.suricata, self.zeek, self.dns_security):
+            engine.start()
+        self._listening = True
+
+    def _stop_listening(self) -> None:
+        source = self.hal.packet_source
+        source.stop()
+        for engine in (self.snort, self.suricata, self.zeek, self.dns_security):
+            engine.stop()
+        # Frames that arrived and were not analysed yet are dropped, and half-counted windows
+        # cannot raise an alert later.
+        drain = getattr(source, "drain", None)
+        while callable(drain) and drain(CAPTURE_RECORDS_PER_TICK):
+            pass
+        for name in ("drain_announcements", "drain_unsupported"):
+            rest = getattr(source, name, None)
+            if callable(rest):
+                rest()
+        self.aggregator.reset()
+        self.rules.forget_windows()
+        self._listening = False
+
+    def _skip_scripted(self) -> None:
+        """A scenario goes on while nobody listens; its frames of that time are not made up for."""
+        traffic = getattr(self.hal.packet_source, "traffic", None)
+        if traffic is None or self._time_origin is None:
+            return
+        elapsed = self.clock.now() - self._time_origin
+        timeline = traffic.timeline()
+        while self._packet_cursor < len(timeline) and timeline[self._packet_cursor][0] <= elapsed:
+            self._packet_cursor += 1
 
     def _find_self(self) -> None:
         """Recognise this appliance among the devices it sees, by its interfaces' MACs."""
@@ -532,6 +651,18 @@ class Application:
             self._mac_cache[spec.mac] = device_id
 
     def stop(self) -> None:
+        if self.stopping.is_set():
+            return
+        self.stopping.set()
+        # First whatever still ticks: it reads and writes the database that closes below.
+        ticking = getattr(self, "tick_thread", None)
+        if ticking is not None and ticking is not threading.current_thread():
+            ticking.join(timeout=10)
+        runner = getattr(self, "runner", None)
+        if runner is not None:
+            runner.stop()
+            if runner.is_alive() and runner is not threading.current_thread():
+                runner.join(timeout=10)
         # Let a running refresh or scan finish its current step before the database
         # closes under it. Both threads are daemons, so this cannot hang shutdown.
         self.feed_job.join(timeout=5)
@@ -556,15 +687,24 @@ class Application:
     # the tick
     # ------------------------------------------------------------------
     def tick(self, now: float | None = None, *, packets: list[PacketMeta] | None = None) -> TickReport:
+        # Withdrawing consent takes the same lock, so no round is still reading when it returns.
+        with self._round:
+            return self._tick(now, packets=packets)
+
+    def _tick(self, now: float | None, *, packets: list[PacketMeta] | None) -> TickReport:
         now = now if now is not None else self.clock.now()
         report = TickReport()
         self._follow_clock(now)
+        if self._booted:
+            self._follow_consent()
 
         # 1. capture
-        frames = packets if packets is not None else self._drain(now)
+        paused = self._booted and not self.monitoring_allowed()
+        frames = [] if paused else packets if packets is not None else self._drain(now)
         report.packets = len(frames)
         observations: list[Observation] = []
-        observations.extend(self._emit_announcements(now))
+        if not paused:
+            observations.extend(self._emit_announcements(now))
         for meta in frames:
             # First wire sighting of a source MAC: ask discovery whether it is a
             # new device. Announcements enrich the record but do not mark a MAC as
@@ -610,6 +750,8 @@ class Application:
 
         # 3. rules
         for obs in observations:
+            if obs.kind == "arp_conflict":  # SR-20 is never "only a new lease" for these
+                obs.fields["protected"] = self._is_protected(str(obs.fields["ip"]))
             self.rules.observe(obs)
         report.observations = len(observations)
         detections = self.rules.evaluate(now)
@@ -642,12 +784,17 @@ class Application:
         dns_submitted = self.dns_security.poll(now=now)
         report.detections += dns_submitted
 
+        for name, adapter in (("suricata", self.suricata), ("snort", self.snort), ("zeek", self.zeek),
+                              ("dns", self.dns_security)):
+            self.problems.note(name, adapter.status(), now)
+
         # 3e. Monitoring (optional) — host/service health metrics, flows through pipeline.
         mon_submitted = self.monitoring.poll(now=now)
         report.detections += mon_submitted
 
         # 4. metrics + anomaly
-        self._train_and_score(now, report)
+        if not paused:
+            self._train_and_score(now, report)
 
         # 5. housekeeping
         if now - self._last_health > 60:
@@ -670,7 +817,7 @@ class Application:
             self.destinations.prune(now)
             self.retention.run(now, disk_used_pct=self.health.reading_disk())
 
-        if now - self._last_train > 900:
+        if self.anomaly.enabled and not paused and now - self._last_train > 900:
             self._last_train = now
             for device in self.devices.list():
                 if self.anomaly.maybe_train(device.device_id, now).get("trained"):
@@ -683,12 +830,18 @@ class Application:
             self.bus.publish(EV_ALERT_SUMMARY, self.alert_summary(now))
         return report
 
+    @property
+    def last_tick(self) -> float | None:
+        """When the last processing round began, or None before the first."""
+        return self._last_tick
+
     def alert_summary(self, now: float | None = None) -> dict[str, Any]:
         """The severity counts the console shows, pushed and on request alike."""
         now = self.clock.now() if now is None else now
         return {
             "now": now,
             "open": self.alerts.counts_by_severity(statuses=OPEN_ALERT_STATUSES),
+            "unread": self.alerts.counts_by_severity(statuses=("new",)),
             "last_24h": self.alerts.counts_by_severity(now - 86400),
             "last_7d": self.alerts.counts_by_severity(now - 7 * 86400),
         }
@@ -700,6 +853,7 @@ class Application:
         """Notice that the system clock was corrected, or that the machine was suspended."""
         previous, self._last_tick = self._last_tick, now
         if previous is None:
+            self.discovery.clock_went_back(now)  # it may have, while SentryPi was stopped
             return
         if now < previous:
             # "An hour since the last run" must not become "when the clock is there again".
@@ -718,6 +872,7 @@ class Application:
             self.traffic.forget_recent()
             self.visibility.restart(now)
             self.discovery.watching_since = now
+            self.discovery.clock_went_back(now)
         elif now - previous > CLOCK_GAP_S and self.is_live:
             log.warning("nothing was watched for %.0f s (suspended, or the clock was set)", now - previous)
             # Nobody listened in between, so nobody was silent.
@@ -795,7 +950,11 @@ class Application:
             raise BackupError(f"no backup named {backup_id}")
         # Wait for scheduled jobs so none writes into the database mid-restore.
         self.backup_job.join(timeout=30)
-        result = self.backups.restore(metadata, confirm=True, actor=actor)
+        with self._round:  # no round may see the consent that the backup holds
+            answer = self.consent.snapshot()
+            result = self.backups.restore(metadata, confirm=True, actor=actor)
+            if result.success:
+                self.consent.reinstate(answer)
         if result.success:
             self._mac_cache.clear()
             self._traffic_seen.clear()
@@ -804,12 +963,44 @@ class Application:
             self.schema_version = self.db.migrate()
         return result
 
-    def _scan_blocked_reason(self) -> str | None:
+    def scan_blocked_reason(self) -> str | None:
         """Why active scanning is not allowed right now (FR-16), or None."""
-        onboarding = self.settings_repo.get("onboarding", {}) or {}
-        if not onboarding.get("consent"):
-            return "Confirm that you own this network (in setup) before scanning devices"
+        if not self.consent.given():
+            return ("Confirm that you own this network, or that everybody concerned agreed, "
+                    "before scanning devices")
         return None
+
+    def _stale_target(self, device_id: str, ip: str) -> str | None:
+        """Why a scan of ``ip`` might reach another device than ``device_id``, or None."""
+        device = self.devices.get(device_id)
+        if device is None:
+            return "this device is no longer registered"
+        if device.ip != ip:
+            return f"its address changed from {ip} to {device.ip or 'none'}"
+        for other in self.devices.sharing_ip(device):
+            if other.last_seen >= device.last_seen:
+                return f"{ip} is also recorded for {other.display_name}, which may be using it now"
+        return None
+
+    def _scan_ineligible(self, device: Device, now: float) -> str | None:
+        """Why the vulnerability scan leaves this device out, or None (blueprint 9.1)."""
+        if device.fragile:
+            return device.fragile_reason or "fragile"
+        if device.trust is TrustState.IGNORED:
+            return "ignored by the owner"
+        if self.grace.is_inside_grace(device, now):
+            return "still in the listen-only period"
+        if not device.ip:
+            return "no IP address"
+        return None
+
+    def _vulnerability_scan_refusal(self, device: Device, now: float) -> str | None:
+        """The policy the scanner checks before every scan, nightly or asked for."""
+        return (
+            self.scan_blocked_reason()
+            or self._stale_target(device.device_id, device.ip or "")
+            or self._scan_ineligible(self.devices.get(device.device_id) or device, now)
+        )
 
     def _refresh_feeds(self, now: float) -> None:
         reports = self.feeds.refresh_due(now)
@@ -830,21 +1021,15 @@ class Application:
         eligible: list[Device] = []
         skipped: dict[str, str] = {}
         for device in self.devices.list(limit=5000):
-            if device.fragile:
-                skipped[device.device_id] = device.fragile_reason or "fragile"
-            elif device.trust is TrustState.IGNORED:
-                skipped[device.device_id] = "ignored by the owner"
-            elif self.grace.is_inside_grace(device, now):
-                skipped[device.device_id] = "still in the listen-only period"
-            elif not device.ip:
-                skipped[device.device_id] = "no IP address"
-            else:
+            reason = self._scan_ineligible(device, now)
+            if reason is None:
                 eligible.append(device)
+            else:
+                skipped[device.device_id] = reason
         return eligible, skipped
 
     def _scheduled_scan(self, now: float) -> None:
-        onboarding = self.settings_repo.get("onboarding", {}) or {}
-        if not onboarding.get("consent"):
+        if self.scan_blocked_reason():
             # FR-16: no active scanning of a network nobody has claimed.
             log.info("nightly scan skipped: ownership consent has not been recorded")
             self.last_scheduled_scan = {"ts": now, "skipped": "consent not recorded"}
@@ -858,6 +1043,9 @@ class Application:
             except Exception as exc:  # noqa: BLE001 - one device must not stop the run
                 errors[device.device_id] = f"{type(exc).__name__}: {exc}"
                 log.exception("nightly scan of %s failed", device.display_name)
+                continue
+            if report.status == "failed":
+                errors[device.device_id] = report.skipped_reason
                 continue
             if not report.scanned:
                 skipped[device.device_id] = report.skipped_reason or "not scanned"
@@ -982,6 +1170,8 @@ class Application:
         status = report() if callable(report) else {
             "capturing": source.running, "state": "capturing" if source.running else "stopped",
         }
+        if not self.monitoring_allowed():
+            status = {**status, "capturing": False, "state": "consent_required"}
         # "analysed" is what reached the rules; the driver's "packets" may still be queued.
         totals = self.traffic.totals()
         return {**status, "simulated": not self.is_live,
@@ -1067,10 +1257,12 @@ class Application:
                       "blocklists": self.rules.available_blocklists()},
             "bridge": self.bridge.status(),
             "capture": self.capture_status(),
+            "consent": {"given": self.consent.given(), "monitoring_allowed": self.monitoring_allowed()},
             "hal_capabilities": self.hal.describe()["capabilities"],
             "devices": self.devices.count(),
             "alerts": self.alerts.count(),
             "anomaly": self.anomaly.summary(),
+            "anomaly_detection_enabled": self.anomaly.enabled,
             "health": self.health.summary(),
             "feeds": self.feeds.summary(),
             "cve": self.scanner.cve.stats(),

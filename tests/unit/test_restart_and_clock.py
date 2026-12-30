@@ -112,6 +112,7 @@ def test_a_known_device_does_not_join_again_after_a_restart(boot, monkeypatch):
     monkeypatch.setattr("sentrypi.hal.mock.drivers.MockPacketSource.start", lambda self: None, raising=False)
     for ts, joined in ((T0, 2), (T0 + 7200, 0)):
         app = boot(ts)
+        app.give_consent(actor="owner")
         app.start()
         app.tick(ts, packets=[arp(ts, CAMERA, CAMERA_IP), arp(ts, ROUTER, ROUTER_IP)])
         assert len([a for a in app.alerts.list(limit=100) if a.rule_id == "SR-05" and a.ts >= ts]) == joined

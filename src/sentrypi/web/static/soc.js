@@ -1,6 +1,6 @@
 /* SentryPi SOC view: live security monitoring for the Professional mode.
  *
- * Loaded after app.js and uses its helpers ($, el, icon, api, ago, toast, state,
+ * Loaded after app.js and uses its helpers ($, at, el, icon, api, ago, toast, state,
  * SEVERITY, alertStatus, setAlertStatus, dismissAlert, openDevice, selectTab).
  * It does not open its own connection: app.js re-announces the event stream as
  * `sentrypi:alert` / `sentrypi:stream` document events, and tab and mode changes as
@@ -27,6 +27,7 @@ const soc = {
   ruleFilter: null, // { source, rule_id, label }
   loaded: false,
   generation: 0,
+  networkGeneration: 0,
   attack: null,
   attackDomain: 'enterprise',
   network: null,
@@ -130,8 +131,15 @@ function socMatches(alert) {
 
 async function socRefreshAlerts({ highlightNew = false } = {}) {
   const generation = ++soc.generation;
-  const alerts = await api(`/api/v1/soc/alerts?${socQuery()}`);
-  if (generation !== soc.generation) return; // a newer filter change won
+  const epoch = state.epoch;
+  let alerts;
+  try {
+    alerts = await api(`/api/v1/soc/alerts?${socQuery()}`);
+  } catch (error) {
+    if (generation === soc.generation && epoch === state.epoch && error.status !== 429) socRowsFailed(error);
+    throw error;
+  }
+  if (generation !== soc.generation || epoch !== state.epoch) return; // a newer filter or mode change won
   const before = new Set(soc.alerts.map((a) => a.alert_id));
   const fresh = highlightNew ? new Set(alerts.filter((a) => !before.has(a.alert_id)).map((a) => a.alert_id)) : new Set();
   soc.alerts = alerts;
@@ -143,6 +151,16 @@ async function socRefreshAlerts({ highlightNew = false } = {}) {
   renderSocQueued();
 }
 
+/** The list may answer another filter than the one now set, so it must not stay as if it did. */
+function socRowsFailed(error) {
+  soc.alerts = [];
+  at('#soc-rows').replaceChildren(el('tr', {}, el('td', { colspan: '5' },
+    el('div', { class: 'empty-state' }, `The alerts could not be loaded. ${error.message}`))));
+  at('#soc-count').replaceChildren('Not known how many alerts match · ', el('button', {
+    class: 'ghost small', onclick: () => socRefreshAlerts().catch(() => {}),
+  }, 'Try again'));
+}
+
 /* Live alerts trigger a reload rather than inserting the event's copy: an alert.new event
  * can arrive after the alert was resolved, and its stale "new" status would put a closed
  * alert back in the list. Bursts are coalesced into one reload. */
@@ -150,7 +168,18 @@ const socReloadSoon = throttle(
   () => (socPanelActive() ? socRefreshAlerts({ highlightNew: true }) : null), 3000, '/api/v1/soc/alerts');
 
 async function socRefreshOverview() {
-  soc.overview = await api(`/api/v1/soc/overview?window=${soc.window}`);
+  const epoch = state.epoch;
+  const asked = soc.window;
+  let overview;
+  try {
+    overview = await api(`/api/v1/soc/overview?window=${asked}`);
+  } catch (error) {
+    if (epoch === state.epoch && asked === soc.window && error.status !== 429) socOverviewFailed(error);
+    throw error;
+  }
+  if (epoch !== state.epoch || asked !== soc.window) return;
+  soc.overview = overview;
+  at('#soc-kpis').classList.remove('stale');
   noteServerNow(soc.overview.now);
   soc.categories = soc.overview.categories || soc.categories;
   fillCategorySelects();
@@ -161,8 +190,36 @@ async function socRefreshOverview() {
   renderSocTop();
 }
 
+/** Old numbers for the same window stay, marked as old. For another window nothing is known. */
+function socOverviewFailed(error) {
+  const sameWindow = soc.overview && soc.overview.window === soc.window;
+  at('#soc-kpis').classList.add('stale');
+  if (sameWindow) {
+    if (!$('#soc-kpis .soc-stale')) {
+      at('#soc-kpis').append(el('p', { class: 'soc-stale small' }, `Could not be refreshed since ${socTime(soc.overview.now)}.`));
+    }
+    return;
+  }
+  soc.overview = null;
+  at('#soc-kpis').replaceChildren(el('p', { class: 'soc-stale small' }, `The numbers could not be loaded. ${error.message}`));
+  for (const id of ['#soc-timeline', '#soc-timeline-rows', '#soc-sensors', '#soc-categories', '#soc-top-rules', '#soc-top-devices']) {
+    at(id).replaceChildren();
+  }
+  at('#soc-sensors').append(el('li', { class: 'muted' }, 'It is not known whether the sensors work.'));
+}
+
 async function socRefreshRules() {
-  const body = await api('/api/v1/soc/rules');
+  const epoch = state.epoch;
+  let body;
+  try {
+    body = await api('/api/v1/soc/rules');
+  } catch (error) {
+    if (epoch === state.epoch && !soc.rules.length && error.status !== 429) {
+      at('#soc-rule-rows').replaceChildren(el('tr', {}, el('td', { colspan: '9', class: 'muted' }, `The rules could not be loaded. ${error.message}`)));
+    }
+    throw error;
+  }
+  if (epoch !== state.epoch) return;
   soc.rules = body.rules;
   soc.rulesById = Object.fromEntries(body.rules.map((r) => [`${r.engine}|${r.rule_id}`, r]));
   soc.categories = body.categories || soc.categories;
@@ -171,11 +228,17 @@ async function socRefreshRules() {
 }
 
 async function socRefreshAttack() {
+  const epoch = state.epoch;
+  const domain = soc.attackDomain;
+  let attack;
   try {
-    soc.attack = await api(`/api/v1/soc/attack?domain=${soc.attackDomain}`);
+    attack = await api(`/api/v1/soc/attack?domain=${domain}`);
   } catch (error) {
-    soc.attack = { error: error.message };
+    if (error.status === 429 && soc.attack && soc.attack.domain === domain) return;
+    attack = { error: error.message };
   }
+  if (epoch !== state.epoch || domain !== soc.attackDomain) return;
+  soc.attack = attack;
   renderSocAttack();
 }
 
@@ -188,11 +251,17 @@ async function socRefreshNetwork() {
     const value = String(form.get(name) || '').trim();
     if (value) params.set(name, value);
   }
+  const epoch = state.epoch;
+  const generation = ++soc.networkGeneration;
+  let network;
   try {
-    soc.network = await api(`/api/v1/soc/network?${params}`);
+    network = await api(`/api/v1/soc/network?${params}`);
   } catch (error) {
-    soc.network = { error: error.message, events: [], counts_1h: {} };
+    if (error.status === 429 && soc.network) return;
+    network = { error: error.message };
   }
+  if (epoch !== state.epoch || generation !== soc.networkGeneration) return;
+  soc.network = network;
   renderSocNetwork();
 }
 
@@ -217,10 +286,14 @@ function renderSocNetwork() {
   const n = soc.network;
   body.innerHTML = '';
   if (!n) return;
+  if (n.error) {
+    at('#soc-network-counts').textContent = '';
+    note.textContent = `The network activity could not be loaded. ${n.error}`;
+    return;
+  }
   const counts = n.counts_1h || {};
-  $('#soc-network-counts').textContent = Object.keys(SOC_NET_KINDS)
+  at('#soc-network-counts').textContent = Object.keys(SOC_NET_KINDS)
     .map((k) => `${(counts[k] || 0).toLocaleString()} ${SOC_NET_KINDS[k].toLowerCase()}`).join(' · ') + ' in the last hour';
-  if (n.error) { note.textContent = n.error; return; }
   for (const event of n.events) body.append(socNetRow(event));
   if (!n.enabled) note.textContent = 'Zeek is not enabled, so no network activity is recorded. deploy/zeek/setup-zeek.sh sets it up.';
   else if (!n.events.length) note.textContent = 'No network activity matches.';
@@ -253,13 +326,30 @@ async function socAlertNetwork(alert, holder) {
 
 async function socLoad() {
   if (state.mode !== 'pro') return;
-  try {
-    await Promise.all([socRefreshOverview(), socRefreshRules(), socRefreshAlerts(), socRefreshAttack(), socRefreshNetwork()]);
-    soc.loaded = true;
-    if (soc.selected) renderSocDetail();
-  } catch (error) {
-    if (error.code !== 'pro_mode_required') toast(error.message, 'error');
+  const epoch = state.epoch;
+  // Each part says itself when it could not be loaded; the others are shown all the same.
+  const results = await Promise.allSettled([
+    socRefreshOverview(), socRefreshRules(), socRefreshAlerts(), socRefreshAttack(), socRefreshNetwork()]);
+  if (epoch !== state.epoch) return;
+  soc.loaded = results.every((r) => r.status === 'fulfilled');
+  if (soc.selected) renderSocDetail();
+}
+
+/** Everything here is for the Professional mode: leaving it, or signing out, takes it off the page. */
+function socClear() {
+  soc.generation += 1;
+  Object.assign(soc, {
+    alerts: [], selected: null, queued: [], overview: null, rules: [], rulesById: {}, ruleFilter: null,
+    loaded: false, attack: null, network: null,
+  });
+  for (const id of ['kpis', 'timeline', 'timeline-rows', 'tooltip', 'rows', 'count', 'sensors', 'categories', 'top-rules',
+    'top-devices', 'network-rows', 'network-note', 'network-counts', 'rule-rows', 'attack-matrix', 'attack-summary', 'attack-detail']) {
+    at(`#soc-${id}`).replaceChildren();
   }
+  at('#soc-attack-detail').hidden = true;
+  at('#soc-tooltip').hidden = true;
+  at('#soc-detail').replaceChildren(el('p', { class: 'muted' }, 'Select an alert to see its evidence, rule and history.'));
+  renderSocQueued();
 }
 
 /* Counters change with every alert; a refresh every 10 s at most is enough. */
@@ -280,21 +370,30 @@ function socKpi(label, value, detail, kind = '') {
     detail ? el('span', { class: 'small muted' }, detail) : null);
 }
 
+/** Why the others are not counted as working. */
+function sensorsNote(sensors) {
+  const words = {};
+  for (const { service_state: name } of sensors) {
+    if (name !== 'operational' && name !== 'simulated') words[SERVICE_WORDS[name]?.[0] || name] = (words[SERVICE_WORDS[name]?.[0] || name] || 0) + 1;
+  }
+  return Object.entries(words).map(([word, n]) => `${n} ${word}`).join(', ') || 'all working';
+}
+
 function renderSocKpis() {
   const o = soc.overview;
   if (!o) return;
   const box = $('#soc-kpis');
   box.innerHTML = '';
   const openCrit = o.open_by_severity.critical + o.open_by_severity.high;
-  const windowLabel = $('#soc-window').selectedOptions[0].textContent.toLowerCase();
-  const engines = (o.sensors || []).filter((s) => s.state === 'ok').length;
+  const windowLabel = at('#soc-window').selectedOptions[0].textContent.toLowerCase();
+  const engines = (o.sensors || []).filter((s) => ['operational', 'simulated'].includes(s.service_state)).length;
   box.append(
     socKpi('Open alerts', o.open_total, `${openCrit} critical or high`, openCrit ? 'crit' : ''),
     socKpi('Critical', o.by_severity.critical, windowLabel, o.by_severity.critical ? 'crit' : ''),
     socKpi('High', o.by_severity.high, windowLabel, o.by_severity.high ? 'warn' : ''),
     socKpi('All alerts', o.total, windowLabel),
     socKpi('Last 5 minutes', o.last_5m, o.last_5m ? 'new alerts' : 'quiet'),
-    socKpi('Sensors reporting', `${engines}/${(o.sensors || []).length}`, 'Suricata, Zeek, rules'),
+    socKpi('Sensors working', `${engines}/${(o.sensors || []).length}`, sensorsNote(o.sensors || [])),
   );
 }
 
@@ -362,7 +461,7 @@ function renderSocTimeline() {
     const hit = svgEl('rect', { x: pad.left + i * slot, y: pad.top, width: slot, height: plotH, class: 'soc-hit' });
     hit.addEventListener('pointerenter', (event) => socTooltip(event, t, i));
     hit.addEventListener('pointermove', (event) => socTooltip(event, t, i));
-    hit.addEventListener('pointerleave', () => { $('#soc-tooltip').hidden = true; });
+    hit.addEventListener('pointerleave', () => { at('#soc-tooltip').hidden = true; });
     svg.append(hit);
   }
 
@@ -406,14 +505,14 @@ function socTooltip(event, t, i) {
 function renderSocSensors() {
   const list = $('#soc-sensors');
   list.innerHTML = '';
-  const words = { ok: 'reporting', warn: 'check', off: 'off' };
   for (const sensor of soc.overview.sensors || []) {
-    list.append(el('li', {},
-      el('div', { class: 'row' },
-        el('strong', {}, sensor.name),
-        el('span', { class: `pill ${sensor.state === 'ok' ? 'ok' : sensor.state === 'warn' ? 'warn' : ''}` }, words[sensor.state] || sensor.state)),
+    const counters = serviceCounters(sensor.counters);
+    list.append(el('li', { 'data-sensor': sensor.id, 'data-state': sensor.service_state },
+      el('div', { class: 'row' }, el('strong', {}, sensor.name), serviceState(sensor.service_state)),
       el('span', { class: 'small muted' }, sensor.detail,
-        sensor.last_alert_ts ? `, last ${sensor.id === 'zeek' ? 'record' : 'alert'} ${ago(sensor.last_alert_ts)}` : '')));
+        sensor.last_alert_ts ? `, last ${sensor.id === 'zeek' ? 'record' : 'alert'} ${ago(sensor.last_alert_ts)}` : ''),
+      counters ? el('span', { class: 'small muted' }, counters) : null,
+      sensor.last_error ? el('span', { class: 'small muted' }, `Last problem: ${sensor.last_error}`) : null));
   }
 }
 
@@ -435,7 +534,7 @@ function renderSocCategories() {
         if (category === 'uncategorised') return;
         socShowView('alerts');
         $('#soc-filters [name="category"]').value = category;
-        socRefreshAlerts().catch((e) => toast(e.message, 'error'));
+        socRefreshAlerts().catch(() => {});
       },
     }, el('span', {}, label), el('span', { class: 'soc-bar-track' }, bar), el('span', { class: 'mono' }, String(count)))));
   }
@@ -521,7 +620,7 @@ function renderSocRows(freshIds = new Set()) {
   count.append(`${soc.alerts.length}${soc.alerts.length >= SOC_LIMIT ? '+' : ''} alerts shown`);
   if (rule) {
     count.append(' · only rule ', el('span', { class: 'mono' }, rule.rule_id), ' ',
-      el('button', { class: 'ghost small', onclick: () => { soc.ruleFilter = null; socRefreshAlerts(); } }, 'Show all rules'));
+      el('button', { class: 'ghost small', onclick: () => { soc.ruleFilter = null; socRefreshAlerts().catch(() => {}); } }, 'Show all rules'));
   }
 }
 
@@ -538,10 +637,17 @@ function socOnAlert(event) {
   socScheduleOverview();
   if (type === 'new') {
     if (!socMatches(alert) || soc.alerts.some((a) => a.alert_id === alert.alert_id)) return;
-    if (soc.paused) { soc.queued.unshift(alert); renderSocQueued(); return; }
+    if (soc.paused) {
+      if (!soc.queued.some((a) => a.alert_id === alert.alert_id)) soc.queued.unshift(alert);
+      renderSocQueued();
+      return;
+    }
     socReloadSoon();
     return;
   }
+  // An update that was overtaken by a newer one must not bring an old status back.
+  const older = (known) => known && Number(alert.status_ts || 0) < Number(known.status_ts || 0);
+  if (older(soc.alerts.find((a) => a.alert_id === alert.alert_id))) return;
   // updated: replace in place, or drop when it no longer matches (e.g. resolved under "Open")
   const index = soc.alerts.findIndex((a) => a.alert_id === alert.alert_id);
   if (index >= 0) {
@@ -549,7 +655,7 @@ function socOnAlert(event) {
     else soc.alerts.splice(index, 1);
     renderSocRows();
   }
-  if (soc.selected && soc.selected.alert_id === alert.alert_id) {
+  if (soc.selected && soc.selected.alert_id === alert.alert_id && !older(soc.selected)) {
     soc.selected = alert;
     renderSocDetail();
   }
@@ -567,7 +673,7 @@ function socTogglePause() {
   } else {
     pill.textContent = 'live';
     pill.className = 'pill ok';
-    socRefreshAlerts({ highlightNew: true }).catch((e) => toast(e.message, 'error'));
+    socRefreshAlerts({ highlightNew: true }).catch(() => {});
   }
 }
 
@@ -577,13 +683,13 @@ function socSelect(alert) {
   soc.selected = alert;
   $$('#soc-rows tr').forEach((row) => row.setAttribute('aria-selected', String(row.dataset.alertId === alert.alert_id)));
   renderSocDetail();
-  if (window.matchMedia('(max-width: 1100px)').matches) $('#soc-detail').scrollIntoView({ block: 'start' });
+  if (window.matchMedia('(max-width: 1100px)').matches) at('#soc-detail').scrollIntoView({ block: 'start' });
 }
 
 function socFilterRule(source, ruleId, label) {
   socShowView('alerts');
   soc.ruleFilter = { source, rule_id: ruleId, label };
-  socRefreshAlerts().catch((e) => toast(e.message, 'error'));
+  socRefreshAlerts().catch(() => {});
   $('.soc-stream').scrollIntoView({ block: 'start' });
 }
 
@@ -706,8 +812,8 @@ function socRuleSource(engine) {
 function renderSocRules() {
   const body = $('#soc-rule-rows');
   body.innerHTML = '';
-  const engine = $('#soc-rule-engine').value;
-  const category = $('#soc-rule-category').value;
+  const engine = at('#soc-rule-engine').value;
+  const category = at('#soc-rule-category').value;
   const rows = soc.rules
     .filter((r) => (!engine || r.engine === engine) && (!category || r.category === category))
     .sort((a, b) => (b.hits_24h - a.hits_24h) || (b.hits_7d - a.hits_7d)
@@ -742,7 +848,7 @@ function renderSocAttack() {
   matrix.innerHTML = '';
   const a = soc.attack;
   if (!a) return;
-  if (a.error) { summary.textContent = a.error; return; }
+  if (a.error) { summary.textContent = `The coverage could not be loaded. ${a.error}`; return; }
   summary.textContent = `ATT&CK ${a.version} (${a.library.techniques} techniques, offline copy). `
     + `SentryPi detects ${a.detected} techniques in this matrix; ${a.fired_7d} fired in the last 7 days.`;
   for (const column of a.matrix) {
@@ -803,40 +909,43 @@ async function socOpenTechnique(id, scroll = false) {
 /* ── wiring ────────────────────────────────────────────────────── */
 
 function socApplyMode(mode) {
-  const tab = $('.tab[data-tab="soc"]');
+  const tab = at('.tab[data-tab="soc"]');
   tab.hidden = mode !== 'pro';
-  if (mode !== 'pro' && tab.classList.contains('active')) selectTab('overview');
+  if (mode === 'pro') return;
+  if (tab.classList.contains('active')) selectTab('overview');
+  socClear();
 }
 
 function socWire() {
   $$('[data-soc-view]').forEach((b) => b.addEventListener('click', () => socShowView(b.dataset.socView)));
   let typing = null;
-  $('#soc-filters').addEventListener('submit', (event) => event.preventDefault());
-  $('#soc-filters').addEventListener('input', (event) => {
+  at('#soc-filters').addEventListener('submit', (event) => event.preventDefault());
+  at('#soc-filters').addEventListener('input', (event) => {
     clearTimeout(typing);
     const delay = event.target.name === 'q' ? 300 : 0;
-    typing = setTimeout(() => socRefreshAlerts().catch((e) => toast(e.message, 'error')), delay);
+    typing = setTimeout(() => socRefreshAlerts().catch(() => {}), delay);
   });
-  $('#soc-window').addEventListener('change', (event) => {
+  at('#soc-window').addEventListener('change', (event) => {
     soc.window = event.target.value;
-    socRefreshOverview().catch((e) => toast(e.message, 'error'));
+    socRefreshOverview().catch(() => {});
   });
-  $('#soc-pause').addEventListener('click', socTogglePause);
+  at('#soc-pause').addEventListener('click', socTogglePause);
   let netTyping = null;
-  $('#soc-network-filters').addEventListener('submit', (event) => event.preventDefault());
-  $('#soc-network-filters').addEventListener('input', (event) => {
+  at('#soc-network-filters').addEventListener('submit', (event) => event.preventDefault());
+  at('#soc-network-filters').addEventListener('input', (event) => {
     clearTimeout(netTyping);
     netTyping = setTimeout(socRefreshNetwork, event.target.tagName === 'SELECT' ? 0 : 400);
   });
-  $('#soc-rule-engine').addEventListener('change', renderSocRules);
-  $('#soc-rule-category').addEventListener('change', renderSocRules);
-  $('#soc-attack-domain').addEventListener('change', (event) => {
+  at('#soc-rule-engine').addEventListener('change', renderSocRules);
+  at('#soc-rule-category').addEventListener('change', renderSocRules);
+  at('#soc-attack-domain').addEventListener('change', (event) => {
     soc.attackDomain = event.target.value;
     socRefreshAttack();
   });
 
   document.addEventListener('sentrypi:alert', socOnAlert);
   document.addEventListener('sentrypi:mode', (event) => socApplyMode(event.detail.mode));
+  document.addEventListener('sentrypi:signout', socClear);
   document.addEventListener('sentrypi:tab', (event) => { if (event.detail.tab === 'soc') socLoad(); });
   document.addEventListener('sentrypi:stream', (event) => {
     if (soc.paused) return;
@@ -851,7 +960,7 @@ function socWire() {
   socApplyMode(state.mode);
 }
 
-socWire();
+attempt('SOC setup', socWire);
 
 /* ── response actions ───────────────────────────────────────────── */
 

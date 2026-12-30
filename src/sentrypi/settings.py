@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     # scan_schedule_enabled: the 02:00 vulnerability scan of eligible devices.
     feeds_auto_refresh: bool | None = None
     scan_schedule_enabled: bool | None = None
+    # Networks that may be actively scanned, such as "10.10.10.0/24" (comma separated).
+    #   Empty = any private LAN address of a discovered device. It can only narrow that.
+    scan_networks: str = ""
+    # Addresses that must never be blocked or slowed down, besides this appliance and the
+    #   gateway it finds: MAC or IPv4, comma separated, such as "10.10.10.1".
+    protected_targets: str = ""
     # backup_schedule_enabled: a daily database backup after backup_hour (local time),
     #   kept for backup_retention_days. Set SENTRYPI_BACKUP_KEY to encrypt backups.
     backup_schedule_enabled: bool | None = None
@@ -96,6 +102,9 @@ class Settings(BaseSettings):
     disk_prune_pct: int = 90
     log_level: str = "INFO"
 
+    # Isolation Forest anomaly detection: training, loading saved models and scoring. Off unless
+    # switched on; read at start. The other anomaly_* values matter only when it is on.
+    anomaly_detection_enabled: bool = False
     # Anomaly detection (OQ-09 defaults, tunable)
     anomaly_min_clean_snapshots: int = 500
     anomaly_min_days: int = 7
@@ -247,6 +256,22 @@ class Settings(BaseSettings):
     @property
     def backup_schedule_on(self) -> bool:
         return self.env == "prod" if self.backup_schedule_enabled is None else self.backup_schedule_enabled
+
+    @field_validator("scan_networks")
+    @classmethod
+    def _valid_scan_networks(cls, v: str) -> str:
+        from sentrypi.services.nmap import parse_scan_networks
+
+        parse_scan_networks(v)
+        return v
+
+    @field_validator("protected_targets")
+    @classmethod
+    def _valid_protected_targets(cls, v: str) -> str:
+        from sentrypi.services.remediation.safeguards import parse_targets
+
+        parse_targets(v)
+        return v
 
     @field_validator("backup_hour")
     @classmethod

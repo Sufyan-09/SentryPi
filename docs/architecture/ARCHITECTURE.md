@@ -72,7 +72,7 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
 | `api/` | `auth.py` (accounts, sessions, TOTP, recovery, SSE tickets), `routes.py` (REST, CSRF, Layman filtering), `events.py` (SSE and Socket.IO) |
 | `core/` | Data models (`Alert`, `Detection`, `Device`, …), the event bus, ID helpers |
 | `hal/` | Hardware abstraction: `interfaces.py` (protocols), `mock/` (simulator), `lab/` (Linux network namespaces), `real/` (Pi drivers via the helper) |
-| `services/alerts` | `AlertPipeline`: contamination guard → dedup/cooldown → MITRE → store → publish → translate → notify |
+| `services/alerts` | `AlertPipeline`: contamination guard → MITRE → mutes → dedup and store → publish → translate → notify. A rule's own `cooldown_s` decides when its alert may repeat, from exactly that many seconds on; storage never waits longer, and the engine looks its last alert up after a restart. Other sources have 900 s |
 | `services/rules` | Static rules engine (`config/static_rules.yaml`, SR-01…SR-32): metric, event, blocklist and time-box rules |
 | `services/anomaly` | Per-device Isolation Forest with a clean-data training window |
 | `services/discovery` | Passive-first discovery, OUI lookup, fragile classification, grace policy |
@@ -86,7 +86,7 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
 | `services/health` | Thermal, disk and capture-stall checks |
 | `services/notify` | ntfy and WhatsApp |
 | `services/llm` | Template or llama.cpp translation, with output validation |
-| `services/onboarding` | Ownership consent and the setup wizard state |
+| `services/onboarding` | Consent to monitoring with its history (`consent.py`), and the setup wizard state |
 | `services/backup` | **Library:** consistent, verified, optionally encrypted backups and restore |
 | `services/ota` | **Library:** release check and GPG + SHA-256 verification |
 | `services/nmap` | **Library:** operator-approved, LAN-only scans |
@@ -104,7 +104,7 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
    `Settings.timezone`. Detections go to the `AlertPipeline`.
 4. **Optional adapters.** Poll Snort, Suricata, Zeek, DNS security and monitoring; their
    detections go through the same pipeline.
-5. **Anomaly.** Train or score the per-device models.
+5. **Anomaly.** Train or score the per-device models, only with `SENTRYPI_ANOMALY_DETECTION_ENABLED=true`.
 6. **Housekeeping.** Run health checks (their detections go through the pipeline) and
    retention.
 

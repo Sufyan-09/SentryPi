@@ -75,11 +75,19 @@ class Database:
                     continue
                 sql = path.read_text(encoding="utf-8")
                 log.info("applying migration %s", path.name)
-                self._conn.executescript(sql)
-                self._conn.execute(
-                    "INSERT INTO schema_version (version, applied_ts) VALUES (?, strftime('%s','now'))",
-                    (version,),
-                )
+                # The changes and the note that they were made are one transaction. Apart, a
+                # power cut between them left a database that no start could migrate again.
+                try:
+                    self._conn.executescript("BEGIN IMMEDIATE;\n" + sql + "\n;")
+                    self._conn.execute(
+                        "INSERT INTO schema_version (version, applied_ts) VALUES (?, strftime('%s','now'))",
+                        (version,),
+                    )
+                    self._conn.execute("COMMIT")
+                except sqlite3.Error:
+                    if self._conn.in_transaction:
+                        self._conn.execute("ROLLBACK")
+                    raise
                 current = version
             if current == 0:
                 raise RuntimeError("no migrations were applied — migrations directory is empty")

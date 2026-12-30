@@ -18,7 +18,9 @@ Three cross-cutting behaviours:
 
 from __future__ import annotations
 
+import json
 import logging
+from dataclasses import asdict, is_dataclass
 from typing import Any
 
 from flask import Blueprint, Flask, Response, g, jsonify, make_response, request
@@ -30,15 +32,19 @@ from sentrypi.api.auth import (
     AuthService,
     bearer_token,
 )
-from sentrypi.api.soc import register_soc_routes
-from sentrypi.core.events import EV_ALERT_UPDATED
+from sentrypi.api.plain import home_status, plain_name, plain_text
+from sentrypi.api.soc import engine_services, pro_only, register_soc_routes
+from sentrypi.core.events import EV_ALERT_UPDATED, EV_SESSION
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES, OWNER_ALERT_STATUSES
 from sentrypi.services.backup import BackupError
 from sentrypi.services.geomap import build_map
 from sentrypi.services.nmap import PortScanRefused
+from sentrypi.services.onboarding.consent import CONSENT_DETAILS, CONSENT_TEXT
+from sentrypi.services.overview import for_home
 from sentrypi.services.remediation.service import (
     ConfirmationRequired,
     InvalidTarget,
+    ProtectedTarget,
     RemediationError,
 )
 from sentrypi.services.threatintel import is_public_ip
@@ -83,7 +89,17 @@ PRO_KEYS = {
     "services",
     "class_reason",
     "class_source",
+    # Remediation: the address or hardware address acted on. ``device_name`` says it in words.
+    "target",
+    "params",
+    "destinations",
+    # A finding's link, which holds the CVE number.
+    "url",
 }
+# Text written for both modes, which can name an address or a rule.
+_TEXT_KEYS = {"title", "description", "translation", "summary", "detail", "error", "last_error", "cve_error",
+              "result", "skipped_reason", "reason"}
+_NAME_KEYS = {"display_name", "device_name"}
 
 # --- Cookie session / CSRF / SSE ticket constants ---
 SESSION_COOKIE_NAME = "sentrypi_session"
@@ -124,6 +140,28 @@ def _as_bool(value: Any, default: bool = True) -> bool:
     return bool(value)
 
 
+def _json_object(allowed: set[str] | None = None) -> dict[str, Any]:
+    """The JSON object sent, ``{}`` when nothing was. Raises ``ValueError`` on anything else.
+
+    For routes that act on the network: a body that could not be read must not be taken for
+    "no restrictions given". With ``allowed``, neither must a misspelt field.
+    """
+    if not request.get_data(cache=True):
+        return {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ValueError("the request body must be a JSON object")
+    unknown = set(body) - allowed if allowed is not None else set()
+    if unknown:
+        raise ValueError(f"unknown field(s): {', '.join(sorted(unknown))}")
+    return body
+
+
+def _plain_json(payload: Any) -> Any:
+    """Status objects (dataclasses) as the dictionaries the client gets, so they can be filtered."""
+    return json.loads(json.dumps(payload, default=lambda o: asdict(o) if is_dataclass(o) and not isinstance(o, type) else str(o)))
+
+
 def _bad_request(message: str) -> tuple[Response, int]:
     return _error("bad_request", message, 400)
 
@@ -157,11 +195,15 @@ def _require_csrf() -> tuple[Response, int] | None:
     # authentication and cannot require a CSRF cookie that doesn't exist yet.
     if (request.method, request.path) in PUBLIC_ROUTES:
         return None
-    # CSRF only applies when the session cookie is being used. If the caller
-    # sends an Authorization header, they're using bearer-token auth and CSRF
-    # does not apply (bearer tokens are already unforgeable secrets).
-    auth_header = request.headers.get("Authorization")
-    if auth_header:
+    # CSRF only applies when the session cookie is what authenticates the caller. A
+    # bearer token is an unforgeable secret, so it exempts a request that has no cookie
+    # or proves to know the cookie's own token. Any other Authorization header does not:
+    # the cookie wins in ``_get_token_from_request``, and a browser adds a proxy's Basic
+    # credentials to forged requests too.
+    cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    if request.headers.get("Authorization") and (
+        not cookie or bearer_token(request.headers.get("Authorization")) == cookie
+    ):
         return None
     if request.method not in _STATE_CHANGING_METHODS:
         return None
@@ -187,7 +229,9 @@ def _filter_for_mode(payload: Any, mode: str, keep: frozenset[str] = frozenset()
         return [_filter_for_mode(item, mode, keep) for item in payload]
     if isinstance(payload, dict):
         return {
-            key: _filter_for_mode(value, mode, keep)
+            key: plain_text(value) if key in _TEXT_KEYS and isinstance(value, str)
+            else plain_name(value) if key in _NAME_KEYS and isinstance(value, str)
+            else _filter_for_mode(value, mode, keep)
             for key, value in payload.items()
             if key not in PRO_KEYS or key in keep
         }
@@ -422,9 +466,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 totp_code=body.get("totp"),
                 user_agent=request.headers.get("User-Agent", ""),
                 remote_addr=request.remote_addr or "",
+                replaces=request.cookies.get(SESSION_COOKIE_NAME),
             )
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
+        ctx.bus.publish(EV_SESSION, {})  # this browser's earlier session may have ended
         csrf_token = auth.csrf_token_value()
         app_settings = ctx.settings
         secure = bool(getattr(app_settings, "session_cookie_secure", False))
@@ -465,6 +511,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/auth/logout")
     def logout():
         auth.logout(g.session)
+        ctx.bus.publish(EV_SESSION, {})
         app_settings = ctx.settings
         cookie_path = getattr(app_settings, "session_cookie_path", "/")
         json_body, status = _ok({"ok": True})
@@ -545,6 +592,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             auth.change_password(g.session, str(body.get("current", "")), str(body.get("new", "")))
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
+        ctx.bus.publish(EV_SESSION, {})  # the other sessions have ended
         # Return the rotated session too: the client must drop its stale
         # ``must_change`` flag or it stays stuck on the password screen.
         token = auth.issue_token(g.session.session_id)
@@ -613,7 +661,14 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     # --------------------------------------------------------------- status
     @get("/api/v1/status")
     def status():
-        return _ok(ctx.status())
+        payload = ctx.status()
+        return _ok(payload if g.mode == "pro" else _filter_for_mode(_plain_json(home_status(payload)), g.mode))
+
+    @get("/api/v1/services")
+    def services():
+        """What each part of SentryPi is doing: its state, and in Professional mode its record counters and last error."""
+        rows = engine_services(ctx)
+        return _ok({"now": ctx.clock.now(), "services": rows if g.mode == "pro" else for_home(rows)})
 
     @get("/api/v1/capture")
     def capture():
@@ -639,12 +694,19 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @get("/api/v1/rules")
     def rules():
-        return _ok(_filter_for_mode(ctx.rules.describe(), g.mode))
+        described = ctx.rules.describe()
+        if g.mode != "pro":
+            described = [{k: v for k, v in rule.items() if k not in ("id", "report_rule")} for rule in described]
+        return _ok(_filter_for_mode(described, g.mode))
 
     @get("/api/v1/mitre")
     def mitre():
+        """ATT&CK techniques each rule declares (Professional mode)."""
+        refused = pro_only()
+        if refused:
+            return refused
         declared = {s.id: list(s.mitre) for s in ctx.rules.specs}
-        return _ok(_filter_for_mode(ctx.mitre.coverage_report(declared), g.mode))
+        return _ok(ctx.mitre.coverage_report(declared))
 
     # --------------------------------------------------------------- SOC view
     register_soc_routes(get, ctx)
@@ -801,7 +863,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def alert_history(alert_id: str):
         if ctx.alerts.get(alert_id) is None:
             return _error("not_found", "No such alert", 404)
-        return _ok(ctx.alerts.history(alert_id))
+        return _ok(_filter_for_mode(ctx.alerts.history(alert_id), g.mode))
 
     @get("/api/v1/alerts/mutes")
     def alert_mutes():
@@ -828,67 +890,105 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def remediation_actions():
         return _ok(ctx.remediation.describe_availability())
 
+    def _named(rows: list[dict[str, Any]]) -> Any:
+        """Remediation records with the device's name; Home mode has no other way to tell them apart."""
+        names = {d.device_id: d.display_name for d in ctx.devices.list(limit=5000)}
+        return _filter_for_mode([{**row, "device_name": names.get(row["device_id"])} for row in rows], g.mode)
+
+    def _target_of(action: str, device_id: Any) -> str:
+        """The address of a device named by its id, for a caller that was never shown it (Home mode)."""
+        device = ctx.devices.get(device_id) if isinstance(device_id, str) else None
+        if device is None:
+            return ""
+        return (device.mac if action == "block_mac" else device.ip if action in ("block_ip", "rate_limit") else "") or ""
+
     @get("/api/v1/remediation/pending")
     def remediation_pending():
-        return _ok([a.to_dict() for a in ctx.remediation.pending_actions()])
+        # Without the token: only the caller who made the request was given it.
+        return _ok(_named([
+            {k: v for k, v in action.to_dict().items() if k != "confirm_token"}
+            for action in ctx.remediation.pending_actions()
+        ]))
+
+    def _wording(message: str) -> str:
+        """Refusals name the address, which Home mode is never shown."""
+        return message if g.mode == "pro" else plain_text(message)
 
     @post("/api/v1/remediation/request")
     @limit(LIMIT_REMEDIATION)
     def remediation_request():
-        body = request.get_json(silent=True) or {}
+        try:
+            body = _json_object()
+        except ValueError as exc:
+            return _bad_request(str(exc))
         try:
             action = ctx.remediation.request(
                 action=str(body.get("action", "")),
-                target=str(body.get("target", "")),
+                target=str(body["target"]) if "target" in body
+                else _target_of(str(body.get("action", "")), body.get("device_id")),
                 actor=g.session.username,
                 device_id=body.get("device_id"),
                 alert_id=body.get("alert_id"),
-                params=body.get("params") or {},
+                params=body.get("params"),
+                session=g.session.session_id,
             )
+        except ProtectedTarget as exc:
+            return _error("protected_target", _wording(str(exc)), 400)
         except (InvalidTarget, RemediationError) as exc:
-            return _error("invalid_target", str(exc), 400)
+            return _error("invalid_target", _wording(str(exc)), 400)
         # The token is returned once, to this authenticated caller only.
         return _ok(
-            {
+            _filter_for_mode({
                 "action_id": action.action_id,
                 "confirm_token": action.confirm_token,
                 "expires_in_s": ctx.remediation.pending_ttl_s,
                 "action": action.action,
                 "target": action.target,
                 "warning": "The action is not applied until it is confirmed.",
-            },
+            }, g.mode),
             201,
         )
 
     @post("/api/v1/remediation/confirm")
     @limit(LIMIT_REMEDIATION)
     def remediation_confirm():
-        body = request.get_json(silent=True) or {}
+        try:
+            body = _json_object()
+        except ValueError as exc:
+            return _bad_request(str(exc))
         try:
             result = ctx.remediation.confirm(
                 str(body.get("action_id", "")),
                 str(body.get("confirm_token", "")),
                 actor=g.session.username,
+                session=g.session.session_id,
             )
         except ConfirmationRequired as exc:
-            return _error("confirmation_required", str(exc), 409)
+            return _error("confirmation_required", _wording(str(exc)), 409)
+        except ProtectedTarget as exc:
+            return _error("protected_target", _wording(str(exc)), 400)
         except RemediationError as exc:
-            return _error("remediation_failed", str(exc), 400)
+            return _error("remediation_failed", _wording(str(exc)), 400)
         if not result.get("ok"):
-            return _error("remediation_failed", str(result.get("error", "action failed")), 409)
-        return _ok(result)
+            return _error("remediation_failed", _wording(str(result.get("error", "action failed"))), 409)
+        return _ok(result if g.mode == "pro" else _filter_for_mode(_plain_json(result), g.mode))
 
     @post("/api/v1/remediation/rollback")
     @limit(LIMIT_REMEDIATION)
     def remediation_rollback():
-        body = request.get_json(silent=True) or {}
+        try:
+            body = _json_object()
+        except ValueError as exc:
+            return _bad_request(str(exc))
         try:
             result = ctx.remediation.rollback(str(body.get("action_id", "")), actor=g.session.username)
         except ConfirmationRequired as exc:
-            return _error("confirmation_required", str(exc), 409)
+            return _error("confirmation_required", _wording(str(exc)), 409)
         except RemediationError as exc:
-            return _error("remediation_failed", str(exc), 400)
-        return _ok(result)
+            return _error("remediation_failed", _wording(str(exc)), 400)
+        if not result.get("ok"):
+            return _error("remediation_failed", _wording(str(result.get("error", "rollback failed"))), 409)
+        return _ok(result if g.mode == "pro" else _filter_for_mode(_plain_json(result), g.mode))
 
     @get("/api/v1/remediation/history")
     def remediation_history():
@@ -896,7 +996,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             limit = _int_arg("limit", 100, hi=1000)
         except (TypeError, ValueError) as exc:
             return _bad_request(str(exc))
-        return _ok(ctx.remediation.history(limit=limit))
+        return _ok(_named(ctx.remediation.history(limit=limit)))
 
     @get("/api/v1/remediation/audit-verify")
     def remediation_audit():
@@ -905,30 +1005,20 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     # --------------------------------------------------------------- onboarding
     @get("/api/v1/onboarding/state")
     def onboarding_state():
-        state = ctx.settings_repo.get("onboarding", {"consent": False, "completed": False})
+        state = ctx.settings_repo.get("onboarding", {"completed": False})
+        consent = ctx.consent.describe()
+        wording = {"requires_consent": True, "consent_text": CONSENT_TEXT}
         if g.session is None:
             # Pre-login callers get only what the wizard needs to render. Topology
             # warnings and step lists stay behind authentication.
-            return _ok(
-                {
-                    "consent": bool(state.get("consent")),
-                    "completed": bool(state.get("completed")),
-                    "requires_consent": True,
-                    "consent_text": (
-                        "I confirm that I own or administer this network, and that I have the "
-                        "authority to monitor the devices connected to it."
-                    ),
-                }
-            )
+            return _ok({"consent": consent["consent"], "completed": bool(state.get("completed")), **wording})
         return _ok(
             {
                 **state,
-                "requires_consent": True,
-                "consent_text": (
-                    "I confirm that I own or administer this network, and that I have the "
-                    "authority to monitor the devices connected to it. I understand SentryPi "
-                    "records network metadata from devices on this network."
-                ),
+                **consent,
+                **wording,
+                "consent_details": list(CONSENT_DETAILS),
+                "monitoring_allowed": ctx.monitoring_allowed(),
                 "steps": ["consent", "account", "network", "review"],
                 "topology": ctx.settings.topology,
                 "warnings": _onboarding_warnings(ctx),
@@ -937,23 +1027,29 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/onboarding/consent")
     def onboarding_consent():
-        body = request.get_json(silent=True) or {}
-        if not body.get("accepted"):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get("accepted") is not True:
             # FR-29 / T-OB-01: monitoring never starts without this.
             return _error("consent_required", "Ownership consent is required to monitor a network", 403)
-        state = ctx.settings_repo.get("onboarding", {})
-        state.update({"consent": True, "consent_at": ctx.clock.now(), "consent_by": g.session.username})
-        ctx.settings_repo.set("onboarding", state)
-        return _ok({"ok": True, "state": state})
+        ctx.give_consent(actor=g.session.username)
+        return _ok({"ok": True, "state": ctx.consent.describe()})
+
+    @post("/api/v1/onboarding/consent/withdraw")
+    def onboarding_consent_withdraw():
+        """Stop monitoring and scanning. What was recorded stays."""
+        if not ctx.withdraw_consent(actor=g.session.username):
+            return _error("not_given", "There is no consent to withdraw: SentryPi is not monitoring", 409)
+        return _ok({"ok": True, "state": ctx.consent.describe()})
 
     @post("/api/v1/onboarding/complete")
     def onboarding_complete():
         state = ctx.settings_repo.get("onboarding", {})
-        if not state.get("consent"):
+        if not ctx.consent.given():
             return _error("consent_required", "Consent must be recorded first", 403)
         body = request.get_json(silent=True) or {}
         mode = str(body.get("mode", "layman"))
         auth.set_mode(g.session, mode)
+        ctx.bus.publish(EV_SESSION, {})
         state.update({"completed": True, "completed_at": ctx.clock.now(), "default_mode": mode})
         ctx.settings_repo.set("onboarding", state)
         return _ok({"ok": True, "state": state, "mode": mode})
@@ -961,7 +1057,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     # --------------------------------------------------------------- misc ops
     @get("/api/v1/bridge")
     def bridge_status():
-        return _ok(ctx.bridge.status())
+        status = ctx.bridge.status()
+        return _ok(status if g.mode == "pro" else _filter_for_mode(_plain_json(home_status(status)), g.mode))
 
     @post("/api/v1/bridge/activate")
     def bridge_activate():
@@ -978,7 +1075,9 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def bridge_deactivate():
         if ctx.settings.topology == "passive":
             return _error("unavailable", "SentryPi is placed passively and has no bridge", 409)
-        ctx.bridge.deactivate()
+        error = ctx.bridge.deactivate()
+        if error is not None:
+            return _error("bridge_failed", f"The bridge could not be removed: {error}", 409)
         return _ok({"ok": True, "state": ctx.bridge.state.value})
 
     @get("/api/v1/feeds")
@@ -994,26 +1093,38 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/scan/run")
     @limit(LIMIT_REMEDIATION)
     def scan_run():
-        body = request.get_json(silent=True) or {}
-        targets = [ctx.devices.get(body["device_id"])] if body.get("device_id") else ctx.devices.list()
+        try:
+            body = _json_object({"device_id"})
+            if "device_id" in body and not (isinstance(body["device_id"], str) and body["device_id"]):
+                raise ValueError("device_id must be a device's id; leave it out to scan every device")
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        blocked = ctx.scan_blocked_reason()
+        if blocked:
+            return _error("consent_required", blocked, 403)
+        targets = ctx.devices.list(limit=5000)
+        if "device_id" in body:
+            targets = [d for d in targets if d.device_id == body["device_id"]]
+            if not targets:
+                return _error("not_found", "No such device", 404)
         reports = []
         for device in targets:
-            if device is None:
-                continue
             report = ctx.scanner.scan_device(device, now=ctx.clock.now())
             for detection in ctx.scanner.detections_for(report, device, now=ctx.clock.now()):
                 ctx.pipeline.submit(detection, now=ctx.clock.now())
             reports.append(
                 {
                     "device_id": report.device_id,
+                    "status": report.status,
                     "scanned": report.scanned,
                     "skipped_reason": report.skipped_reason,
                     "ports": report.ports,
                     "findings": [f.to_dict() for f in report.findings],
+                    "cve_error": report.cve_error,
                     "duration_s": report.duration_s,
                 }
             )
-        return _ok({"reports": reports, "cve": ctx.scanner.cve.stats()})
+        return _ok(_filter_for_mode({"reports": reports, "cve": ctx.scanner.cve.stats()}, g.mode, _SCAN_KEYS))
 
     # --------------------------------------------------------------- port scans (M06)
     @post("/api/v1/devices/<device_id>/portscan")
@@ -1029,7 +1140,9 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         except ValueError as exc:
             return _bad_request(str(exc))
         try:
-            run = ctx.port_scans.request(device, ports, actor=g.session.username)
+            run = ctx.port_scans.request(
+                device, ports, actor=g.session.username, session=g.session.session_id
+            )
         except PortScanRefused as exc:
             return _error("scan_refused", str(exc), 409)
         return _ok(_filter_for_mode(run, g.mode, _SCAN_KEYS), 201)
@@ -1041,7 +1154,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         body = request.get_json(silent=True) or {}
         try:
             run = ctx.port_scans.confirm(
-                scan_id, str(body.get("confirm_token", "")), actor=g.session.username
+                scan_id, str(body.get("confirm_token", "")), actor=g.session.username,
+                session=g.session.session_id,
             )
         except PortScanRefused as exc:
             return _error("scan_refused", str(exc), 409)
@@ -1187,6 +1301,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             applied = auth.set_mode(g.session, mode)
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
+        ctx.bus.publish(EV_SESSION, {})
         return _ok({"mode": applied, "applies_to": "this session"})
 
     @post("/api/v1/settings/llm")
@@ -1197,7 +1312,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @get("/api/v1/diagnostics")
     def diagnostics():
-        return _ok(_diagnostics(ctx))
+        payload = _diagnostics(ctx)
+        return _ok(payload if g.mode == "pro" else _filter_for_mode(_plain_json(home_status(payload)), g.mode))
 
     flask_app.register_blueprint(bp)
 

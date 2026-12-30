@@ -59,6 +59,11 @@ rules, to make a run pass.** Find out why the engine's behaviour changed.
     Any console error, failed request or CSP violation fails it. Run it locally with
     `pip install playwright` and a Chrome or Chromium binary.
 
+  * the **browser tests**, `tests/browser/` (`pytest -m browser`, same CI job, no skips allowed):
+    both dashboards against a real server on the loopback interface, with server faults, broken
+    connections, expired sessions, several tabs, and desktop and phone screens. Playwright and
+    Chrome (`CHROME_PATH`) are needed; without them the tests are deselected by default.
+
   The API tests authenticate with bearer tokens, which are exempt from CSRF. That is why
   they could not catch the dashboard's cookie/CSRF breakage that the browser test found.
 

@@ -70,3 +70,4 @@ EV_METRICS_TICK = "metrics.tick"
 EV_DEVICE_UPDATED = "device.updated"
 EV_SYSTEM = "system.status"
 EV_REMEDIATION = "remediation.updated"
+EV_SESSION = "session.changed"  # internal: a mode was chosen or a session ended

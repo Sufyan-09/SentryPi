@@ -273,8 +273,10 @@ class DiscoveryService:
         self.seen_macs: set[str] = set()
         self.events: list[DiscoveryEvent] = []
         self.roles = RoleTracker()
-        #: MAC -> (time of its last frame, address learned since the last write).
-        self._activity: dict[str, tuple[float, str | None]] = {}
+        #: MAC -> time of its last frame, since the last write.
+        self._activity: dict[str, float] = {}
+        #: MAC -> (address it named in ARP, when), since the last write.
+        self._addresses: dict[str, tuple[str, float]] = {}
         self._activity_written = 0.0
         #: Nobody was watching before this, so silence before it means nothing.
         self.watching_since: float | None = None
@@ -304,7 +306,7 @@ class DiscoveryService:
         existing = self.devices.get_by_mac(mac)
         ip = self._first_address(existing, mac, ip, now, from_arp=from_arp)
         vendor = self.oui.lookup(mac)
-        device = self.devices.ensure(mac, ip=ip, ts=now, vendor=vendor)
+        device = self.devices.ensure(mac, ip=ip, ts=now, ip_ts=now if from_arp else None, vendor=vendor)
         if mac in self.seen_macs:
             # Already seen this MAC on the wire; just refresh its last-seen/IP.
             return None
@@ -359,14 +361,13 @@ class DiscoveryService:
         mac = meta.src_mac
         if not mac:
             return
-        previous = self._activity.get(mac)
+        self.observe_sent(mac, meta.ts)
         # Only ARP says which address a device uses. An IP packet's source may belong to a
         # device behind the sender, when that is a router.
-        ip = meta.src_ip if meta.proto == "arp" and _usable_ip(meta.src_ip) else None
-        if previous is None:
-            self._activity[mac] = (meta.ts, ip)
-        else:
-            self._activity[mac] = (max(previous[0], meta.ts), ip or previous[1])
+        if meta.proto == "arp" and meta.src_ip and _usable_ip(meta.src_ip):
+            named = self._addresses.get(mac)
+            if named is None or meta.ts >= named[1]:  # frames can arrive out of order
+                self._addresses[mac] = (meta.src_ip, meta.ts)
         for role_mac, verdict in self.roles.observe(meta):
             self.apply_class(role_mac, verdict)
 
@@ -375,24 +376,28 @@ class DiscoveryService:
 
         It moves ``last_seen`` of a known device. It says too little to register a new one.
         """
-        previous = self._activity.get(mac)
-        self._activity[mac] = (ts, None) if previous is None else (max(previous[0], ts), previous[1])
+        self._activity[mac] = max(self._activity.get(mac, ts), ts)
 
     def flush_activity(self, now: float, *, force: bool = False) -> int:
-        """Write pending ``last_seen`` values, at most every ``LAST_SEEN_INTERVAL_S``."""
+        """Write pending ``last_seen`` and addresses, at most every ``LAST_SEEN_INTERVAL_S``."""
         if not self._activity or (not force and 0 <= now - self._activity_written < LAST_SEEN_INTERVAL_S):
             return 0
         self._activity_written = now
         pending, self._activity = self._activity, {}
-        rows: list[tuple[str, float, str | None]] = []
-        for mac, (ts, ip) in pending.items():
-            if ip is not None:
-                holder = self.devices.holder_of_ip(ip, ts - IP_HELD_S)
-                if holder is not None and holder != mac:
-                    ip = None  # an address conflict, which SR-20 reports
-            rows.append((mac, ts, ip))
-        self.devices.record_activity(rows)
-        return len(rows)
+        addresses, self._addresses = self._addresses, {}
+        # In the order they were claimed: a device that moved away frees its address for the
+        # next one, also when both happened since the last write.
+        for mac, (ip, ts) in sorted(addresses.items(), key=lambda item: item[1][1]):
+            holder = self.devices.holder_of_ip(ip, ts - IP_HELD_S)
+            if holder is None or holder == mac:  # else a conflict, which SR-20 reports
+                self.devices.record_activity([(mac, ts, ip)])
+        self.devices.record_activity([(mac, ts, None) for mac, ts in pending.items()])
+        return len(pending)
+
+    def clock_went_back(self, now: float) -> None:
+        """Times later than ``now`` came from a wrong clock and prove nothing about order."""
+        self._addresses = {mac: (ip, min(ts, now)) for mac, (ip, ts) in self._addresses.items()}
+        self.devices.forget_future_addresses(now)
 
     def apply_class(self, mac: str, verdict: Verdict | None) -> bool:
         """Give a device its class when the evidence is better than what it has."""
@@ -458,6 +463,7 @@ class DiscoveryService:
             mac,
             ip=ann.ip,
             ts=now,
+            ip_ts=now,
             vendor=vendor,
             hostname=ann.hostname or (existing.hostname if existing else None),
             model=ann.model,

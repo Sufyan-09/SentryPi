@@ -25,6 +25,7 @@ from typing import Any
 from sentrypi.core.ids import new_token
 from sentrypi.hal.errors import HalUnavailable
 from sentrypi.hal.interfaces import AccessPointController
+from sentrypi.services.onboarding.consent import CONSENT_TEXT
 
 log = logging.getLogger(__name__)
 
@@ -38,14 +39,6 @@ class Step(str, Enum):
 
 
 ORDER = [Step.CONSENT, Step.ACCOUNT, Step.NETWORK, Step.REVIEW, Step.COMPLETE]
-
-CONSENT_TEXT = (
-    "I confirm that I own or administer this network, and that I have authority to "
-    "monitor the devices connected to it. I understand that SentryPi records network "
-    "metadata (addresses, hostnames, traffic volumes and service announcements) from "
-    "devices on this network, and that this data stays on the appliance. If I rent this "
-    "property or share this connection, I confirm I have the right to monitor it."
-)
 
 
 class ConsentRequired(RuntimeError):

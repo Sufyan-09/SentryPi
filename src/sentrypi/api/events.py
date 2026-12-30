@@ -30,7 +30,7 @@ from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from sentrypi.api.auth import DEFAULT_USERNAME, AuthError, AuthService, Session, bearer_token
 from sentrypi.api.routes import SESSION_COOKIE_NAME, SSE_TICKET_PARAM
-from sentrypi.core.events import EV_ALERT_SUMMARY
+from sentrypi.core.events import EV_ALERT_SUMMARY, EV_SESSION
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
                 username=user.get("username", DEFAULT_USERNAME),
                 must_change=bool(user.get("must_change")),
                 totp_enabled=bool(user.get("totp_enabled")),
-                mode=auth._mode_for(row["user_id"]),
+                mode=auth.mode_of(row["session_id"], row["user_id"]),
             )
             if session.must_change:
                 raise AuthError(
@@ -142,11 +142,12 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
         inbox: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=MAX_QUEUE)
         unsubscribe = [
             ctx.bus.subscribe(event, _make_sink(inbox, event))
-            for event in STREAM_EVENTS
+            for event in (*STREAM_EVENTS, EV_SESSION)
         ]
 
         @stream_with_context
         def generate():
+            mode = session.mode
             try:
                 yield _sse("hello", {"ts": time.time(), "hal": ctx.hal.mode,
                                      "mode": session.mode,
@@ -157,9 +158,19 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
                 while True:
                     try:
                         event, payload = inbox.get(timeout=HEARTBEAT_S)
-                        yield _sse(event, filtered(payload, session.mode))
                     except queue.Empty:
-                        pass
+                        event, payload = EV_SESSION, {}
+                    # The connection outlives the request that was authenticated: the session may
+                    # have ended since, or its mode been changed from another tab.
+                    now_mode = auth.current_mode(session) if auth else None
+                    if now_mode is None:
+                        yield _sse("session.ended", {})
+                        return
+                    if now_mode != mode:
+                        mode = now_mode
+                        yield _sse("session.mode", {"mode": mode})
+                    if event != EV_SESSION:
+                        yield _sse(event, filtered(payload, mode))
                     if time.time() - last > HEARTBEAT_S:
                         last = time.time()
                         yield ": keep-alive\n\n"
@@ -175,7 +186,6 @@ def register_events(flask_app: Any, ctx: Any, auth: AuthService | None = None) -
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
                 "X-Accel-Buffering": "no",
-                "Connection": "keep-alive",
             },
         )
 

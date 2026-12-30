@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from sentrypi.core.models import Device, DeviceClass
@@ -23,7 +23,7 @@ C = DeviceClass
 
 #: Weakest first. A class without a source was declared, and outranks them all.
 RANK = {source: rank for rank, source in enumerate(
-    ("vendor", "mqtt", "dhcp", "port", "hostname", "service", "gateway", "appliance"), start=1)}
+    ("hint", "vendor", "mqtt", "dhcp", "port", "hostname", "service", "gateway", "appliance"), start=1)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +39,7 @@ _SERVICES: dict[str, DeviceClass] = {
     "_ipp._tcp": C.PRINTER, "_ipps._tcp": C.PRINTER, "_printer._tcp": C.PRINTER,
     "_pdl-datastream._tcp": C.PRINTER, "_scanner._tcp": C.PRINTER, "_uscan._tcp": C.PRINTER,
     "_rtsp._tcp": C.CAMERA, "_onvif._tcp": C.CAMERA, "_axis-video._tcp": C.CAMERA,
-    "_raop._tcp": C.SPEAKER, "_sonos._tcp": C.SPEAKER, "_spotify-connect._tcp": C.SPEAKER,
+    "_sonos._tcp": C.SPEAKER, "_spotify-connect._tcp": C.SPEAKER,
     "_androidtvremote2._tcp": C.TV, "_roku-rcp._tcp": C.TV,
     "_hap._tcp": C.IOT, "_hap._udp": C.IOT, "_matter._tcp": C.IOT, "_hue._tcp": C.IOT,
     "_esphomelib._tcp": C.IOT, "_shelly._tcp": C.IOT, "_miio._udp": C.IOT,
@@ -47,6 +47,10 @@ _SERVICES: dict[str, DeviceClass] = {
     "upnp:internetgatewaydevice": C.ROUTER, "upnp:printer": C.PRINTER,
     "upnp:digitalsecuritycamera": C.CAMERA, "upnp:mediarenderer": C.TV,
 }
+
+# AirPlay audio is offered by speakers, but by Apple TVs and receivers too: it only counts when
+# neither a name nor a model says better.
+_WEAK_SERVICES: dict[str, DeviceClass] = {"_raop._tcp": C.SPEAKER}
 
 # Whole words of a host name or model: "front-door-camera", "HueBulb7".
 _WORDS: dict[DeviceClass, frozenset[str]] = {
@@ -56,7 +60,7 @@ _WORDS: dict[DeviceClass, frozenset[str]] = {
         "tasmota", "shelly", "sonoff", "esphome", "esp", "esp32", "esp8266", "tuya", "zigbee",
     }),
     C.PRINTER: frozenset({"printer", "laserjet", "officejet", "deskjet", "ecotank"}),
-    C.TV: frozenset({"tv", "chromecast", "roku", "firetv", "bravia"}),
+    C.TV: frozenset({"tv", "appletv", "chromecast", "roku", "firetv", "bravia"}),
     C.SPEAKER: frozenset({"speaker", "sonos", "homepod", "echo", "soundbar"}),
     C.NAS: frozenset({"nas", "diskstation", "synology", "qnap", "truenas"}),
     C.ROUTER: frozenset({"router", "gateway", "openwrt", "mikrotik", "routeros", "opnsense", "pfsense"}),
@@ -78,8 +82,9 @@ MIN_PACKETS = 10
 
 
 def _words(text: str) -> set[str]:
+    # "HueBulb7" is two words, "MacBook" and "OpenWrt" are one: look for both readings.
     spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
-    return {word for part in re.split(r"[^A-Za-z0-9]+", spaced)
+    return {word for part in re.split(r"[^A-Za-z0-9]+", f"{text} {spaced}")
             for word in (part.lower(), part.lower().rstrip("0123456789")) if word}
 
 
@@ -94,7 +99,7 @@ def _from_text(text: str | None) -> tuple[DeviceClass, str] | None:
 
 def from_identity(
     *, vendor: str | None = None, hostname: str | None = None, model: str | None = None,
-    services: Iterable[str] = (), vendor_class: str | None = None,
+    services: Collection[str] = (), vendor_class: str | None = None,
 ) -> Verdict | None:
     """The best class for what a device says about itself."""
     for service in services:
@@ -113,6 +118,10 @@ def from_identity(
     for name, device_class in _VENDORS:
         if vendor and name in vendor.lower():
             return Verdict(device_class, "vendor", f"its network card is made by {vendor}")
+    for service in services:
+        device_class = _WEAK_SERVICES.get(service.lower())
+        if device_class is not None:
+            return Verdict(device_class, "hint", f"announces the service {service}")
     return None
 
 

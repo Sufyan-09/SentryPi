@@ -191,6 +191,10 @@ class BridgeController(Protocol):
 
     def list_rules(self) -> list[dict[str, Any]]: ...
 
+    def active_blocks(self) -> set[tuple[str, str]]:
+        """(action, target) of everything in force now, read back. Raises when it cannot tell."""
+        ...
+
 
 @runtime_checkable
 class SystemHealth(Protocol):
@@ -235,6 +239,14 @@ class DeviceIdentity(Protocol):
 
     def own_macs(self) -> set[str]:
         """MAC addresses of this machine's network interfaces, upper case."""
+        ...
+
+    def own_ips(self) -> set[str]:
+        """IPv4 addresses of this machine."""
+        ...
+
+    def gateway_ips(self) -> set[str]:
+        """IPv4 default gateways of this machine; empty when it has none."""
         ...
 
 

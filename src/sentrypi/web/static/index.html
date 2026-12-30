@@ -68,6 +68,8 @@
   </header>
 
   <div id="consent-banner" class="banner warning" hidden></div>
+  <div id="data-note" class="banner warning" role="status" hidden></div>
+  <div id="service-note" class="banner warning" hidden></div>
   <div id="visibility-note" class="banner warning" hidden></div>
   <div id="warnings"></div>
 
@@ -81,7 +83,7 @@
             <div id="dial-center" class="dial-center" aria-live="polite"></div>
           </div>
           <div id="severity-counts" class="counts" aria-label="Alerts in the last 24 hours, by severity"></div>
-          <p class="caption">A 24-hour clock. Each mark is an alert at the hour it happened, and the brass hand is now.</p>
+          <p class="caption">A 24-hour clock. Each mark is an alert at the hour it happened, and the brass hand is now. The numbers count every alert of the last 24 hours, also those already closed.</p>
         </div>
 
         <section class="block">
@@ -246,7 +248,7 @@
       <div data-soc-panel="rules" hidden>
         <div class="section-head">
           <h2>Detection rules</h2>
-          <div class="row">
+          <div class="row wrap">
             <select id="soc-rule-engine" class="compact" aria-label="Rule engine">
                 <option value="">Both kinds</option>
                 <option value="signature">Signatures (Suricata)</option>
@@ -301,7 +303,7 @@
       <section class="block spaced">
         <div class="soc-table-wrap">
           <table class="table">
-            <thead><tr><th>When</th><th>Action</th><th>Target</th><th>By</th><th>Result</th></tr></thead>
+            <thead><tr><th>When</th><th>Action</th><th>Target</th><th>By</th><th>Result</th><th><span class="visually-hidden">Undo</span></th></tr></thead>
             <tbody id="audit-rows"></tbody>
           </table>
         </div>
@@ -317,8 +319,16 @@
           <dl id="system-dl" class="kv"></dl>
         </section>
         <section>
+          <div><h2>What is working</h2><p class="muted small">Each part of SentryPi and whether it can do its job right now.</p></div>
+          <ul id="services-list" class="feed compact"></ul>
+        </section>
+        <section>
           <div><h2>Packet capture</h2><p class="muted small">What SentryPi hears on the network since it started.</p></div>
           <dl id="capture-dl" class="kv"></dl>
+        </section>
+        <section>
+          <div><h2>Consent to monitoring</h2><p class="muted small">Whether this network may be monitored. It applies to everybody who uses this SentryPi.</p><button id="consent-withdraw" class="ghost" hidden>Withdraw…</button></div>
+          <dl id="consent-dl" class="kv"></dl>
         </section>
         <section>
           <div><h2>Privacy</h2><p class="muted small">What leaves this appliance, and what never does.</p></div>

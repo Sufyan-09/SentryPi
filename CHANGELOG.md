@@ -12,6 +12,15 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- `SENTRYPI_ANOMALY_DETECTION_ENABLED`, off by default: without it the Isolation Forest neither trains, loads
+  nor scores a model. Rules, engines and recorded metrics do not depend on it.
+- `GET /api/v1/status` says under `bridge.enforcement` whether a block would do anything here. Where it
+  would not, the console shows the reason instead of the buttons, and the API refuses the block.
+- **What is working.** The System page and `GET /api/v1/services` say for each part of SentryPi
+  whether it works, is limited, cannot be confirmed, or is off. Professional mode shows the counters
+  of refused and unreadable records.
+- An action in the activity log can be undone there.
+- The event stream says when the display mode has changed or the session has ended.
 - **Capture visibility.** SentryPi tells a healthy capture socket apart from actually hearing the
   network. `GET /api/v1/capture` counts broadcast, multicast, its own and other devices' unicast
   frames, and the console warns when it seems to hear only part of the network. Judged from what
@@ -155,6 +164,15 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Changed
+- **Monitoring needs consent, and existing installations are asked again.** After this update SentryPi does not
+  listen, read engine logs or scan until somebody signs in and confirms the wording of the report, which names
+  co-owners and co-users. Consent can be withdrawn under System. Example data plays without it.
+- **SR-20 is low when an address changes hands once**, as with DHCP. It is high when both machines are heard with the
+  address, and for the gateway and protected addresses.
+- **The display mode belongs to a login session**, not to the user. Tabs of one browser stay together.
+- An action or a port scan is confirmed in the session that asked for it.
+- The root helper refuses protected targets by itself. `sentrypi.service` no longer has `CAP_NET_ADMIN`.
+- `rate_limit` on real hardware takes only 512 kbytes/s, the rate that is applied, for each device.
 - **`SENTRYPI_HAL=lab` captures real traffic.** It used to replay a scripted scenario; set
   `SENTRYPI_LAB_REPLAY=1` for that. A simulated console now says so in a banner.
 - SR-08 counts connections, not packets. Its limit (50 an hour) is unchanged.
@@ -168,6 +186,48 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **Blocking and slowing down an address now works on a real bridge.** The rules were in a table that
+  bridged traffic does not pass. The helper's socket is reachable for the application, and the ruleset
+  can be loaded again.
+- An action counts as applied only when it is in the active rules. Interrupted and timed-out actions are
+  settled at the next start. A website block without a running dnsmasq is an error.
+- Port scans work without root, with ordinary connections (`nmap -sT`).
+- A power cut during a database migration no longer prevents the next start. A stop signal shuts
+  SentryPi down in order.
+- The console could hang for up to 20 seconds after the live connection had ended.
+- "MacBook", "OpenWrt" and Apple TVs are recognised.
+- **A mode change that failed is no longer shown as done.** The console keeps the mode that the server
+  has and says so. Other tabs follow a change.
+- **A part missing from the page no longer stops the live updates** of the others.
+- **Home mode gets no technical detail from the server**, in any answer or on the event stream. The
+  page used to hide some of it.
+- Failed requests are shown as unknown, not as zeros, empty lists or "All quiet".
+- An expired session leads to the sign-in page, also in a tab that stayed open, and signing out takes
+  everything off the page.
+- "Block this device" works in Home mode.
+- Explanations separate what SentryPi saw from what it can mean.
+- SR-20 no longer takes address checks (ARP probes from 0.0.0.0) for a conflict.
+- **A restart shortened long cooldowns** to 15 minutes, because the rules engine forgot its last
+  alerts. It now looks them up, ignoring alerts that lie in the future after a clock correction.
+- **Unreadable lines in Zeek, Pi-hole and AdGuard logs** no longer stop the tick and lose the lines
+  read with them, and one Zeek record that cannot be stored no longer takes its batch along.
+- **SR-09 and SR-28** counted malformed destinations as different addresses. They are left out;
+  multicast and broadcast destinations still count.
+- **Suricata alerts of two generators with the same signature id** suppressed and could overwrite
+  each other.
+- **SR-20 blamed the former holder of an address** when one of its ARP frames was read late. The
+  time of the frames decides now, not the order in which they are read.
+- **Repeated alerts were raised but not stored.** Storage waited 15 minutes, the last instant
+  included, whatever the rule's own cooldown said. SR-05 and SR-21 (10 minutes) and seven
+  15-minute rules lost repeats that way. A rule's `cooldown_s` now decides; no value changed.
+- **SR-26 without an address.** Events with a missing, malformed or impossible destination were
+  counted as connections to one address and could raise a critical alert. They are left out.
+- **A late ARP frame could put a device's old address back.** The time of the claim is stored with
+  the address (migration 006, one added column) and an older claim no longer replaces a newer one.
+  An address handed from one device to another within one write is followed too.
+- **Incomplete Suricata alerts** (no signature id, or no valid addresses for an IP packet) are
+  refused and counted in `rejected` instead of stored as "Suricata signature". One unreadable line
+  in a Suricata or Snort log no longer stops the tick and loses the lines read with it.
 - **Counts went stale with several tabs open.** The severity counts are pushed instead of asked
   for, each page paces its reloads by what the API says is left of the 30 requests a minute, a
   refused reload is repeated, and hidden tabs close their event stream. The limit is unchanged.
@@ -261,6 +321,22 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that misreport the state of the project. They remain in git history.
 
 ### Security
+- **Active scans follow one policy.** `POST /api/v1/scan/run` scanned without the recorded ownership
+  consent and accepted any stored address, also a public one. Consent, the private LAN scope and
+  a current address are now checked right before every scan, asked for or nightly, and a manual
+  scan leaves out ignored and listen-only devices as documented. An empty or unreadable
+  `device_id` is an error instead of a scan of every device. `SENTRYPI_SCAN_NETWORKS` narrows the scope.
+- **A failed scan says so.** Any scanner error, timeout or unusable answer gives a report with
+  `status: failed` and stores no finding; Nmap now has a deadline. Before, unexpected errors
+  gave a 500 and a host that did not answer looked like one without open ports.
+- **Protected targets.** The appliance, its gateway, broadcast and loopback addresses, the console's
+  own name and `SENTRYPI_PROTECTED_TARGETS` can no longer be blocked or rate-limited.
+- A confirmation or rollback can be applied only once, also when sent several times at the same
+  moment. `GET /api/v1/remediation/pending` no longer contains the confirmation tokens.
+- An `Authorization` header other than the session's own token no longer switches off the CSRF check
+  of a request that is authenticated by the session cookie.
+- Enforcement failures of any kind are answered with an error and audited; a failed rollback or
+  bridge removal used to answer 200. Wrong remediation parameters give 400 instead of 500.
 - **GeoIP no longer goes online.** Without a GeoLite2 file, `GET /api/v1/geoip/<ip>`
   sent public addresses to ip-api.com over plain HTTP, revealing which hosts the household
   talks to. All location lookups are now local only; without GeoLite2 they return

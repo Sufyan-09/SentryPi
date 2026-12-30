@@ -75,6 +75,7 @@ class BridgeManager:
         lan_if: str = "eth1",
         watchdog_s: int = 90,
         on_event: Any = None,
+        simulated: bool = False,
     ) -> None:
         self.bridge = bridge
         self.watchdog = watchdog
@@ -82,6 +83,8 @@ class BridgeManager:
         self.lan_if = lan_if
         self.watchdog_s = watchdog_s
         self.on_event = on_event
+        #: Mock hardware: blocks are recorded and shown, and nothing on a network changes.
+        self.simulated = simulated
         self.state = BridgeState.INIT
         self.last_report: BridgeReport | None = None
         self._rollback_reason: str | None = None
@@ -167,8 +170,11 @@ class BridgeManager:
         self._emit("bridge.rolled_back", {"reason": reason, **report.to_dict()})
 
     # ------------------------------------------------------------------
-    def deactivate(self) -> None:
-        """Deliberate teardown. Keeps the management interface up (FR-30)."""
+    def deactivate(self) -> str | None:
+        """Deliberate teardown. Keeps the management interface up (FR-30).
+
+        Returns why the bridge is still there, or None once it is gone.
+        """
         self.watchdog.disarm()
         try:
             self.bridge.remove()
@@ -176,6 +182,36 @@ class BridgeManager:
             self._emit("bridge.removed", {"reason": "operator shutdown"})
         except HalError as exc:
             log.error("could not remove the bridge: %s", exc)
+            return str(exc)
+        return None
+
+    def enforcement(self) -> dict[str, str | None]:
+        """Whether a block would do anything here, asked of the kernel and not remembered.
+
+        ``simulated``: mock hardware. ``bridge``: this machine carries the traffic and can stop
+        it. ``none``: it can only watch, and ``reason`` says why.
+        """
+        if self.simulated:
+            return {"state": "simulated", "reason": "Example hardware: a block is recorded, nothing is cut off."}
+        try:
+            state = self.bridge.state()
+        except HalError as exc:
+            log.debug("bridge state unavailable: %s", exc)
+            return {"state": "none", "reason": "The part of SentryPi that can block does not answer."}
+        if not state.exists or not {self.wan_if, self.lan_if} <= set(state.member_interfaces):
+            return {"state": "none", "reason": (
+                "No traffic passes through this SentryPi: its bridge is not active, so a block would "
+                "have no effect. Block the device on your router instead."
+            )}
+        return {"state": "bridge", "reason": None}
+
+    def in_force(self, action: str, target: str) -> bool | None:
+        """Whether this block is in the active rules now. None when that cannot be read."""
+        try:
+            return (action, target) in self.bridge.active_blocks()
+        except Exception as exc:  # noqa: BLE001 - "not known" is the answer, whatever the reason
+            log.warning("cannot read the active rules: %s", exc)
+            return None
 
     def apply_remediation(self, action: str, target: str, **params: Any) -> None:
         """Route a confirmed remediation to the bridge (called by M13 only)."""
@@ -211,6 +247,7 @@ class BridgeManager:
             "watchdog_armed": self.watchdog.armed,
             "watchdog_s": self.watchdog_s,
             "last_report": self.last_report.to_dict() if self.last_report else None,
+            "enforcement": self.enforcement(),
             "rules": self._safe_rules(),
         }
 

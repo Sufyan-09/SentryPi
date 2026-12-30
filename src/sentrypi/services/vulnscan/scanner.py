@@ -17,12 +17,18 @@ Two deliberate deviations, both flagged rather than hidden:
   implemented behind a flag so the trade-off is a decision, not an accident.
 * **Fragile devices are never scanned.** This is a hard assertion in ``scan_device``,
   not a filter in the scheduler, so a future caller cannot bypass it (T-VS-01).
+
+The same place refuses an address outside the scan scope, and asks ``guard`` (the
+application's consent, staleness and grace-period policy) before the scanner is called. A
+scan that fails for any reason yields a report with ``status="failed"`` and stores nothing:
+"could not scan" must never read as "nothing found".
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import tzinfo
 from typing import Any
@@ -30,9 +36,10 @@ from typing import Any
 import requests
 
 from sentrypi.core.ids import new_id
-from sentrypi.core.models import Alert, Detection, Device, Severity
+from sentrypi.core.models import Alert, Detection, Device, Severity, TrustState
 from sentrypi.hal.errors import HalError
 from sentrypi.hal.interfaces import NetworkScanner
+from sentrypi.services.nmap import Networks, scope_refusal
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +85,9 @@ class ScanReport:
     credentials: list[dict[str, Any]] = field(default_factory=list)
     skipped_reason: str = ""
     duration_s: float = 0.0
+    status: str = "completed"    # completed | refused | failed
+    # Why the CVE lookup is incomplete. Empty findings then do not mean "no known issues".
+    cve_error: str = ""
 
 
 class CveCacheStub:
@@ -296,53 +306,74 @@ class VulnerabilityScanner:
         credentials: CredentialTester | None = None,
         cve_repo: Any = None,
         ports: tuple[int, ...] = (21, 22, 23, 25, 53, 80, 443, 554, 8080, 8443, 8883),
+        networks: Networks = (),
+        guard: Callable[[Device, float], str | None] = lambda device, now: None,
     ) -> None:
         self.scanner = scanner
         self.cve = cve_client or CveClient()
         self.credentials = credentials or CredentialTester()
         self.cve_repo = cve_repo
         self.ports = ports
+        self.networks = networks
+        self.guard = guard
         self.skipped: list[str] = []
 
     # ------------------------------------------------------------------
-    def scan_device(self, device: Device, *, now: float | None = None) -> ScanReport:
-        """Hard guard: a fragile device is never scanned (T-VS-01)."""
-        now = now if now is not None else time.time()
-        if device.fragile:
-            self.skipped.append(device.device_id)
-            log.info(
-                "skipping active scan of %s: flagged fragile (%s)",
-                device.display_name, device.fragile_reason or "no reason recorded",
-            )
-            return ScanReport(
-                device_id=device.device_id,
-                scanned=False,
-                skipped_reason=device.fragile_reason or "device is flagged fragile",
-            )
+    def refusal(self, device: Device, now: float) -> str | None:
+        """Why this device must not be scanned, or None. Nothing is sent to find out."""
+        if device.fragile or device.trust is TrustState.FRAGILE:
+            return device.fragile_reason or "device is flagged fragile"
         if not device.ip:
-            return ScanReport(device_id=device.device_id, scanned=False, skipped_reason="no IP address")
+            return "no IP address"
+        return scope_refusal(device.ip, self.networks) or self.guard(device, now)
+
+    def scan_device(self, device: Device, *, now: float | None = None) -> ScanReport:
+        """Scan one device. Never raises: a refusal or a failure is in the report.
+
+        Hard guard: a fragile device is never scanned (T-VS-01).
+        """
+        now = now if now is not None else time.time()
+        refusal = self.refusal(device, now)
+        if refusal is not None:
+            self.skipped.append(device.device_id)
+            log.info("not scanning %s: %s", device.display_name, refusal)
+            return ScanReport(
+                device_id=device.device_id, scanned=False, skipped_reason=refusal, status="refused"
+            )
 
         started = time.monotonic()
         try:
-            result = self.scanner.syn_scan(device.ip, list(self.ports))
-        except HalError as exc:
-            return ScanReport(device_id=device.device_id, scanned=False, skipped_reason=str(exc))
+            services = self._scan_services(device.ip or "")
+        except Exception as exc:  # noqa: BLE001 - any failure is this device's result, not a crash
+            log.warning("scan of %s failed: %s", device.display_name, exc, exc_info=not isinstance(exc, HalError))
+            return ScanReport(
+                device_id=device.device_id, scanned=False, status="failed",
+                skipped_reason=str(exc) if isinstance(exc, HalError)
+                else f"the scan failed ({type(exc).__name__})",
+                duration_s=round(time.monotonic() - started, 3),
+            )
 
-        services = list(result.get("services", []))
+        # A scan takes minutes. What was allowed when it began may have been withdrawn since.
+        refusal = self.refusal(device, now)
+        if refusal is not None:
+            return ScanReport(
+                device_id=device.device_id, scanned=False, status="refused", skipped_reason=refusal,
+                duration_s=round(time.monotonic() - started, 3),
+            )
+
         findings: list[CveFinding] = []
+        cve_error = ""
         for service in services:
-            product = str(service.get("product", "")).strip()
-            version = str(service.get("version", "")).strip()
-            if not product or not version:
-                continue
-            for finding in self.cve.lookup(product, version):
-                findings.append(finding)
-                if self.cve_repo is not None:
+            found, error = self._lookup(service["product"], service["version"])
+            cve_error = cve_error or error
+            findings.extend(found)
+            if self.cve_repo is not None:
+                for finding in found:
                     self.cve_repo.add_finding(
                         device.device_id,
-                        port=int(service.get("port", 0)) or None,
-                        product=product,
-                        version=version,
+                        port=service["port"],
+                        product=service["product"],
+                        version=service["version"],
                         cve_id=finding.cve_id,
                         severity=finding.severity,
                         summary=finding.summary,
@@ -355,7 +386,7 @@ class VulnerabilityScanner:
             credential_attempts.append(attempt)
             if self.cve_repo is not None:
                 service_name = next(
-                    (str(s.get("service", "")) for s in services if int(s.get("port", 0)) == port), "unknown"
+                    (str(s.get("service", "")) for s in services if s["port"] == port), "unknown"
                 )
                 # This list is a *candidate* set: no login is attempted here, so the
                 # record must not claim a working default credential. It previously
@@ -372,7 +403,43 @@ class VulnerabilityScanner:
             findings=findings,
             credentials=credential_attempts,
             duration_s=round(time.monotonic() - started, 3),
+            cve_error=cve_error,
         )
+
+    def _scan_services(self, ip: str) -> list[dict[str, Any]]:
+        """The open services of a host that answered; raises when the scan says nothing.
+
+        The whole answer is checked before anything is stored, so half of an unreadable
+        result cannot become findings.
+        """
+        result = self.scanner.syn_scan(ip, list(self.ports))
+        state = str(result.get("state", "up"))
+        if state != "up":
+            raise HalError(f"the device did not answer the scan (state: {state})")
+        services = []
+        for service in result.get("services") or []:
+            port = int(service["port"])
+            if not 1 <= port <= 65535:
+                raise ValueError(f"port out of range: {port}")
+            services.append({
+                **service,
+                "port": port,
+                "product": str(service.get("product") or "").strip(),
+                "version": str(service.get("version") or "").strip(),
+            })
+        return services
+
+    def _lookup(self, product: str, version: str) -> tuple[list[CveFinding], str]:
+        """Known issues, and why the answer is incomplete (empty when it is complete)."""
+        if not product or not version:
+            return [], ""
+        asked = self.cve.requests_made
+        try:
+            found = self.cve.lookup(product, version)
+        except Exception as exc:  # noqa: BLE001 - an unreadable answer must not lose the scan
+            log.warning("CVE lookup for %s %s failed", product, version, exc_info=True)
+            return [], f"the CVE lookup failed ({type(exc).__name__})"
+        return found, self.cve.last_error if self.cve.requests_made > asked else ""
 
     def detections_for(self, report: ScanReport, device: Device, *, now: float) -> list[Detection]:
         out: list[Detection] = []

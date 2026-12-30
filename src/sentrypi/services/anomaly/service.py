@@ -13,6 +13,10 @@ training window must never become training data*. Three mechanisms make that tru
 
 A model is only replaced by a better model: while a retrain is queued the previous
 model keeps scoring, so a device never has a blind window.
+
+Everything here that touches a model checks ``enabled`` itself, whoever calls it: when it is off
+(the default, ``SENTRYPI_ANOMALY_DETECTION_ENABLED``) nothing is trained, loaded, scored or written.
+The contamination guard goes on, because its marks belong to the recorded data.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ class AnomalyService:
         device_repo: DeviceRepo,
         *,
         model_dir: Path,
+        enabled: bool = False,
         settings_repo: SettingsRepo | None = None,
         min_clean_snapshots: int = 500,
         min_days: int = 7,
@@ -67,7 +72,9 @@ class AnomalyService:
         self.metrics = metric_repo
         self.devices = device_repo
         self.model_dir = Path(model_dir)
-        self.model_dir.mkdir(parents=True, exist_ok=True)
+        self.enabled = enabled
+        if enabled:
+            self.model_dir.mkdir(parents=True, exist_ok=True)
         self.settings = settings_repo
         self.min_clean = min_clean_snapshots
         self.min_days = min_days
@@ -122,6 +129,8 @@ class AnomalyService:
     # ------------------------------------------------------------------
     def maybe_train(self, device_id: str, now: float) -> dict[str, Any]:
         """Train when the gates allow it. Returns a report of what happened."""
+        if not self.enabled:
+            return {"device_id": device_id, "trained": False, "reason": "anomaly detection is disabled"}
         state = self.states.setdefault(device_id, DeviceModelState(device_id))
         report: dict[str, Any] = {"device_id": device_id, "trained": False, "reason": ""}
 
@@ -216,6 +225,8 @@ class AnomalyService:
 
     def load_existing(self, device_id: str) -> bool:
         """Restore a persisted model, verifying its checksum (T-AI-06)."""
+        if not self.enabled:
+            return False
         path = self.model_path(device_id)
         if not path.exists():
             return False
@@ -251,6 +262,8 @@ class AnomalyService:
     # ------------------------------------------------------------------
     def score(self, snapshot: MetricSnapshot, now: float) -> Detection | None:
         """Score one snapshot. Returns a Detection when the device looks unusual."""
+        if not self.enabled:
+            return None
         state = self.states.get(snapshot.device_id)
         if state is None or not state.ready:
             return None
