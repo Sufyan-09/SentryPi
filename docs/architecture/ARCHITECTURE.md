@@ -104,7 +104,7 @@ and service from `Settings`, so a test can build an isolated appliance in one ca
    `Settings.timezone`. Detections go to the `AlertPipeline`.
 4. **Optional adapters.** Poll Snort, Suricata, Zeek, DNS security and monitoring; their
    detections go through the same pipeline.
-5. **Anomaly.** Train or score the per-device models.
+5. **Anomaly.** Train or score the per-device models, only with `SENTRYPI_ANOMALY_DETECTION_ENABLED=true`.
 6. **Housekeeping.** Run health checks (their detections go through the pipeline) and
    retention.
 

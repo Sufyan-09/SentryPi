@@ -21,7 +21,7 @@ DAY = 86400.0
 
 
 def make_service(repos, tmp_path, **kwargs):
-    defaults = dict(model_dir=tmp_path / "models", backend="pure", min_clean_snapshots=50, min_days=1)
+    defaults = dict(enabled=True, model_dir=tmp_path / "models", backend="pure", min_clean_snapshots=50, min_days=1)
     defaults.update(kwargs)
     return AnomalyService(repos.metrics, repos.devices, **defaults)
 

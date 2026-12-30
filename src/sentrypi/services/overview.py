@@ -76,11 +76,11 @@ def services(ctx: Any, sensors: Iterable[dict[str, Any]], now: float) -> list[di
                "last_error": None, "last_record_ts": sensor.get("last_alert_ts")}
         if row["id"] == "rules":
             _analysis(row, ctx, now)
-        elif row["id"] == "anomaly":
+        elif row["id"] == "anomaly" and ctx.anomaly.enabled:
             ready = sum(1 for model in ctx.anomaly.summary() if model["ready"])
             row["state"] = OPERATIONAL if ready else LEARNING
             row["detail"] = f"{ready} of {len(ctx.anomaly.summary())} device models ready"
-        else:
+        elif row["id"] != "anomaly":
             status = adapters[row["id"]].status()
             row["counters"] = [
                 {"id": key, "label": label, "value": int(getattr(status, key))}

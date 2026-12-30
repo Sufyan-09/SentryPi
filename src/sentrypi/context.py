@@ -238,6 +238,7 @@ class Application:
             self.metrics,
             self.devices,
             model_dir=settings.data_dir / "models",
+            enabled=settings.anomaly_detection_enabled,
             settings_repo=self.settings_repo,
             min_clean_snapshots=settings.anomaly_min_clean_snapshots,
             min_days=settings.anomaly_min_days,
@@ -816,7 +817,7 @@ class Application:
             self.destinations.prune(now)
             self.retention.run(now, disk_used_pct=self.health.reading_disk())
 
-        if not paused and now - self._last_train > 900:
+        if self.anomaly.enabled and not paused and now - self._last_train > 900:
             self._last_train = now
             for device in self.devices.list():
                 if self.anomaly.maybe_train(device.device_id, now).get("trained"):
@@ -1261,6 +1262,7 @@ class Application:
             "devices": self.devices.count(),
             "alerts": self.alerts.count(),
             "anomaly": self.anomaly.summary(),
+            "anomaly_detection_enabled": self.anomaly.enabled,
             "health": self.health.summary(),
             "feeds": self.feeds.summary(),
             "cve": self.scanner.cve.stats(),

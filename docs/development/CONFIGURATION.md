@@ -54,6 +54,7 @@ server.
 | `SENTRYPI_DISK_WARN_PCT` | `int` | `80` |
 | `SENTRYPI_DISK_PRUNE_PCT` | `int` | `90` |
 | `SENTRYPI_LOG_LEVEL` | `str` | `'INFO'` |
+| `SENTRYPI_ANOMALY_DETECTION_ENABLED` | `bool` | `False` |
 | `SENTRYPI_ANOMALY_MIN_CLEAN_SNAPSHOTS` | `int` | `500` |
 | `SENTRYPI_ANOMALY_MIN_DAYS` | `int` | `7` |
 | `SENTRYPI_ANOMALY_CONTAMINATION_ABORT_PCT` | `float` | `30.0` |
@@ -116,4 +117,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-103 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+104 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

@@ -12,6 +12,8 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- `SENTRYPI_ANOMALY_DETECTION_ENABLED`, off by default: without it the Isolation Forest neither trains, loads
+  nor scores a model. Rules, engines and recorded metrics do not depend on it.
 - `GET /api/v1/status` says under `bridge.enforcement` whether a block would do anything here. Where it
   would not, the console shows the reason instead of the buttons, and the API refuses the block.
 - **What is working.** The System page and `GET /api/v1/services` say for each part of SentryPi

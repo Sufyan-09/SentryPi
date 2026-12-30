@@ -12,7 +12,7 @@ Last checked: **2026-12-30**, branch of pull request 43, version `0.2.0` (untagg
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **2005 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
+* **2029 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
   more run the real engines and are deselected by default: 27 `suricata`
   [`pytest -m suricata`], 26 `zeek` [`pytest -m zeek`] and 27 `snort` [`pytest -m snort`,
   after `deploy/snort/build-snort3.sh`].

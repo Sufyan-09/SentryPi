@@ -14,7 +14,8 @@ verification**. None is closed, merged or deployed.
 | 16B.1 | `295b5e3` | Follow-up corrections |
 | 16C | `892b926`, `d09df6f` | Dashboard corrections, and DEV-16B-08 |
 | 16D | `3b11c1c`, `bbaf71d`, `9078f7c`, `ec5c446` | Mode per session, architecture and capability review, bounded corrections |
-| 16D.1 | `d530187`, and the commits after it on the same branch | Consent to monitoring, SR-20 on address reassignment, router and update design |
+| 16D.1 | `d530187` to `2b05302` | Consent to monitoring, SR-20 on address reassignment, router and update design |
+| 16D.1 amendment | The commits after `2b05302` | A switch for the Isolation Forest, off by default |
 
 ## Findings of the independent register
 
@@ -39,8 +40,8 @@ nothing there:
 | FW-12B3C-01 address classification in synthetic observations | Corrected in the framework |
 | FW-12B3C-02 separate SQLite verification connection raised `OperationalError` | Verified in a focused run; the original cause is unresolved |
 
-Together with the weaknesses below, 70 findings and observations are tracked: 12 of the register, 12 of 16A, 8 of
-16B, 13 of 16C and 25 of 16D. Stage 16D.1 found no new one.
+Together with the weaknesses below, 71 findings and observations are tracked: 12 of the register, 12 of 16A, 8 of
+16B, 13 of 16C and 26 of 16D. The last one, OBS-16D-10, was limitation 41 before.
 
 ## Weaknesses found during development
 
@@ -104,6 +105,7 @@ Together with the weaknesses below, 70 findings and observations are tracked: 12
 | OBS-16D-07 | Pruning at 90 % deletes rows, but SQLite keeps the space, and the logs of the engines are not pruned. Expired login sessions are never deleted | Observation, not changed. Proposal in the 16D handover |
 | OBS-16D-08 | A running scan cannot be stopped, and a manual scan of all devices holds its request until it is done | Cancelling a scan deferred by Lupin on 2026-12-30. Outstanding requirement |
 | OBS-16D-09 | A database made by a newer version is opened without a warning, and the last commits before a power cut can be lost (WAL, `synchronous=NORMAL`) | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-10 | An Isolation Forest from before Stage 16 trained and scored by itself, with no way to switch it off (limitation 41) | Lupin approved a switch on 2026-12-30. Corrected in the amendment of 16D.1, awaiting independent verification. Cases: `integration/test_anomaly_switch.py` |
 
 ## Stage 16B: what changed
 
@@ -239,6 +241,29 @@ form no longer counts. Two tests on live capture give consent first. The case of
 says that both machines were heard; without that the alert is low, which is the approved change. The smoke test
 ticks the box before it accepts.
 
+## Amendment of Stage 16D.1: what changed
+
+**`SENTRYPI_ANOMALY_DETECTION_ENABLED`**, `false` when it is missing. `true`, `1`, `on`, `yes` switch it on and
+`false`, `0`, `off`, `no` off, in any case; anything else, also an empty value, stops the start with a message.
+
+| Way to a model | When it is off |
+|---|---|
+| Every 15 minutes: first training and training again (`Application._tick`) | Not entered, and `AnomalyService.maybe_train` refuses |
+| At the start: loading saved models (`Application.start`) | `load_existing` returns before it looks at the file |
+| With every snapshot: scoring, and IF-01 (`_train_and_score`) | `score` returns before it looks at a model |
+| Notices "training postponed" and "integrity check failed" | Raised only behind those checks |
+| Writing a model file, and making the folder | Only behind `maybe_train`, and not at the start |
+| Worker thread, API route, command | None exists, and none was added |
+
+The checks are in the service itself, so a new caller cannot get around them, and a service that is made without
+the switch is off. Saved models, earlier IF-01 alerts and recorded snapshots stay as they are. The snapshots
+and the marks of flagged periods go on, because rules, charts and SR-03 use them. The state is `disabled` in
+`GET /api/v1/services`, `off` among the SOC sensors, and `anomaly_detection_enabled` in `GET /api/v1/status`.
+No migration, no dependency, no route.
+
+**Tests that were changed.** `unit/test_anomaly.py` switches the service on, and the stub in
+`unit/test_overview.py` has the new attribute. No assertion was changed.
+
 ## Decisions
 
 | Date (UTC) | Decision by Lupin |
@@ -256,6 +281,7 @@ ticks the box before it accepts.
 | 2026-12-30 | Suricata 8: deferred |
 | 2026-12-30 | Production web server (Waitress): deferred |
 | 2026-12-30 | Updates: manual and controlled only |
+| 2026-12-30 | Isolation Forest: a setting that disables training and scoring, off by default. No other change to it |
 
 ## Limitations carried forward
 
@@ -342,9 +368,17 @@ From Stage 16D.1:
 
 Noted while writing the final handover:
 
-41. The Isolation Forest is deferred, but an earlier version of it is part of `afd496b` and runs: it trains by itself
-    after 7 days with 500 clean snapshots of a device. Nothing in Stage 16 changed it. Whether it should be
-    switched off until it is validated is Lupin's decision.
+41. ~~The Isolation Forest is deferred, but an earlier version of it is part of `afd496b` and runs: it trains by
+    itself after 7 days with 500 clean snapshots of a device, and nothing switches it off.~~ Off by default since
+    the amendment of 16D.1 (OBS-16D-10), awaiting independent verification. `afd496b` itself has no such switch.
+
+From the amendment of 16D.1:
+
+42. The switch is read at the start. Changing it needs a restart.
+43. While it is off, the marks that keep flagged periods out of the clean data are still set, because SR-03 compares
+    with those data. After switching it on, a model may be trained at once from data recorded while it was off.
+44. The entry page of the console still says that each device "gets its own learned pattern". What remains of that
+    without the Isolation Forest is SR-03, which compares a device with its own median. The text was not changed.
 
 ## Open decisions
 
@@ -362,7 +396,7 @@ For the final Stage 16 handover. Keep it complete with every stage.
 |---|---|
 | Database migrations | `006_device_address_time.sql` (16B): adds `devices.ip_ts`. Runs by itself at start. 16D: none, but each migration is now one transaction |
 | Dependencies | None added, removed or updated |
-| Configuration | `SENTRYPI_SCAN_NETWORKS`, `SENTRYPI_PROTECTED_TARGETS` (16A), both optional and empty by default |
+| Configuration | `SENTRYPI_SCAN_NETWORKS`, `SENTRYPI_PROTECTED_TARGETS` (16A), both optional and empty by default. `SENTRYPI_ANOMALY_DETECTION_ENABLED` (16D.1 amendment), `false` by default |
 | Rule file | 16D.1: `config/static_rules.yaml`, SR-20 only (`strong_fields`, `weak_severity`, `weak_name`) |
 | Dashboards | `src/sentrypi/web/static`: `app.js`, `soc.js`, `index.html`, `css/components.css` (16C); `app.js` (16D); `app.js`, `index.html`, `css/components.css` (16D.1) |
 | API | New `GET /api/v1/services`; new stream events `session.mode` and `session.ended`; `alerts/summary` also has `unread`; `remediation/request` accepts a `device_id` without `target` (16C). `bridge.enforcement` in `status`; action states `uncertain` and `not_in_force` (16D). New `POST /api/v1/onboarding/consent/withdraw`; `onboarding/state` has the history; `accepted` must be `true`; `consent` in `status`; capture state `consent_required` (16D.1) |
@@ -394,6 +428,8 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `services/capture/aggregator.py`, `services/rules/engine.py`, `services/llm/templates.py`, `services/overview.py` | 16D.1 |
 | `services/vulnscan/scanner.py`, `services/nmap/__init__.py`, `web/static/app.js`, `web/static/index.html` | 16D.1 |
 
+| Also changed in the amendment: `settings.py`, `context.py`, `api/soc.py`, `services/overview.py`, `services/anomaly/service.py` | 16D.1 |
+
 | Other files | Stages |
 |---|---|
 | `.env.example`, `SECURITY.md`, `scripts/gen_reference_docs.py`, `docs/development/CONFIGURATION.md` | 16A |
@@ -404,6 +440,7 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `docs/architecture/ARCHITECTURE.md`, `docs/architecture/CAPTURE_AND_TIME.md` | 16B, 16B.1 |
 | `docs/architecture/HYBRID_ENFORCEMENT.md`, `docs/development/CAPABILITY_MATRIX.md` (new), `docs/README.md`, `docs/ui/AUDIT.md`, `deploy/README.md`, `CHANGELOG.md`, `docs/STATUS.md` | 16D |
 | `docs/architecture/UPDATE_DESIGN.md` (new), `config/static_rules.yaml`, `SECURITY.md`, `docs/architecture/ARCHITECTURE.md`, `docs/development/API_REFERENCE.md`, `scripts/gen_reference_docs.py`, `scripts/e2e_dashboard_smoke.py` | 16D.1 |
+| `deploy/passive.env.example`, `.env.example`, `README.md`, `docs/development/CONFIGURATION.md` | 16D.1 amendment |
 | this file | 16B, 16B.1, 16C, 16D, 16D.1 |
 
 | New tests | Cases | Stage |
@@ -420,10 +457,21 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `integration/test_consent.py`, `unit/test_address_handover.py`, one case in `unit/test_overview.py` | 63 | 16D.1 |
 | `browser/test_consent_banner.py` | 8 | 16D.1 |
 | One case in `integration/test_live_network.py` (`pytest -m lab`) | 1 | 16D.1 |
+| `integration/test_anomaly_switch.py`, one case in `unit/test_overview.py` | 24 | 16D.1 amendment |
+| Two cases in `browser/test_professional.py` | 2 | 16D.1 amendment |
 
 Tests that existed at `afd496b` and were changed: `unit/test_lab_runner.py` (16D), and for consent or SR-20
 `unit/test_rules.py`, `unit/test_restart_and_clock.py`, `unit/test_visibility.py`, `unit/test_scheduled_jobs.py`,
 `integration/test_api.py`, `integration/test_live_network.py` (16D.1). Reasons are given under each stage.
+
+## Independent acceptance criteria for the amendment of Stage 16D.1
+
+1. Without the setting, with `false` and after a restart: a device with more than 500 clean snapshots over more
+   than 7 days gets no model, and no IF-01 alert appears. With `true` the same data do train one.
+2. A saved model keeps its hash and its time over a start, a day of traffic and a stop.
+3. SR rules, engine records, snapshots, discovery, consent and both dashboards work as before.
+4. Both dashboards show "Learning what is normal" or "Behaviour learning" as off.
+5. An unclear value stops the start.
 
 ## Independent acceptance criteria for Stage 16D.1
 

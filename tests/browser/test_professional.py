@@ -193,6 +193,16 @@ def test_an_enabled_engine_without_its_log_is_not_working(tab, box):
     assert "no query log" in t.text("[data-service=dns]"), "switched on without its log is not the same as off"
 
 
+@pytest.mark.parametrize("mode", ["layman", "pro"])
+def test_learning_that_is_switched_off_is_shown_as_off(tab, mode):
+    t = tab(mode)
+    t.page.click(".tab[data-tab=system]")
+    t.page.wait_for_selector("[data-service=anomaly]")
+    assert t.page.get_attribute("[data-service=anomaly]", "data-state") == "disabled"
+    assert "still learning" not in t.text("[data-service=anomaly]").lower()
+    assert t.page.get_attribute("[data-service=rules]", "data-state") != "disabled"
+
+
 def test_remediation_status_and_audit_history(tab, box):
     _seed(box)
     t = tab("pro")

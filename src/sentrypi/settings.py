@@ -102,6 +102,9 @@ class Settings(BaseSettings):
     disk_prune_pct: int = 90
     log_level: str = "INFO"
 
+    # Isolation Forest anomaly detection: training, loading saved models and scoring. Off unless
+    # switched on; read at start. The other anomaly_* values matter only when it is on.
+    anomaly_detection_enabled: bool = False
     # Anomaly detection (OQ-09 defaults, tunable)
     anomaly_min_clean_snapshots: int = 500
     anomaly_min_days: int = 7

@@ -379,7 +379,7 @@ def _sensors(ctx: Any) -> list[dict[str, Any]]:
         {
             "id": "anomaly",
             "name": "Behaviour learning",
-            "state": "ok",
-            "detail": f"{len(ctx.anomaly.summary())} device models",
+            "state": "ok" if ctx.anomaly.enabled else "off",
+            "detail": f"{len(ctx.anomaly.summary())} device models" if ctx.anomaly.enabled else "switched off",
         },
     ]

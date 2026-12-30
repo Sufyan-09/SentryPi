@@ -14,7 +14,7 @@ OK = {"enabled": True, "running": True, "received": 5, "submitted": 1, "deduplic
       "malformed_lines": 0, "errors": 0, "last_error": None}
 
 
-def _ctx(tmp_path, *, capture=None, tick=NOW, models=(), zeek=None, dns=None, suricata=None, snort=None, dns_on=False, zeek_on=False,
+def _ctx(tmp_path, *, capture=None, tick=NOW, models=(), learning=True, zeek=None, dns=None, suricata=None, snort=None, dns_on=False, zeek_on=False,
          consent=True):
     log = tmp_path / "pihole.log"
     log.touch()
@@ -25,7 +25,7 @@ def _ctx(tmp_path, *, capture=None, tick=NOW, models=(), zeek=None, dns=None, su
     return NS(
         monitoring_allowed=lambda: consent,
         capture_status=lambda: {"simulated": False, "state": "capturing", "visibility": {}, **(capture or {})},
-        last_tick=tick, problems=ProblemWatch(), anomaly=NS(summary=lambda: [{"ready": r} for r in models]),
+        last_tick=tick, problems=ProblemWatch(), anomaly=NS(enabled=learning, summary=lambda: [{"ready": r} for r in models]),
         suricata=adapter({"rejected": 0, "eve_present": True, **(suricata or {})}),
         snort=adapter({"alert_log_present": True, **(snort or {})}),
         zeek=adapter({"network_events": 0, **(zeek or {})}, zeek_enabled=zeek_on, zeek_log_dir="/logs/zeek"),
@@ -102,6 +102,13 @@ def test_learning_is_not_working(tmp_path):
     assert _row(_ctx(tmp_path), _sensor("anomaly"))["state"] == "learning"
     assert _row(_ctx(tmp_path, models=[False]), _sensor("anomaly"))["state"] == "learning"
     assert _row(_ctx(tmp_path, models=[False, True]), _sensor("anomaly"))["state"] == "operational"
+
+
+def test_switched_off_learning_is_said_in_both_modes(tmp_path):
+    ctx = _ctx(tmp_path, learning=False)
+    rows = services(ctx, [_sensor("anomaly", "off"), _sensor("rules")], NOW)
+    assert {r["id"]: r["state"] for r in rows if r["id"] in ("anomaly", "rules")} == {"anomaly": "disabled", "rules": "operational"}
+    assert next(r for r in for_home(rows) if r["id"] == "anomaly")["state"] == "disabled"
 
 
 @pytest.mark.parametrize("counter", ["rejected", "malformed_lines", "errors"])
