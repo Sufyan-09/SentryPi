@@ -144,7 +144,7 @@ def test_blocking_and_undoing_a_device(tab, box):
     t.until("!document.querySelector('#audit-rows button')")
 
 
-def test_the_undo_is_not_offered_twice_and_cancelling_changes_nothing(tab, box):
+def test_cancelling_changes_nothing(tab, box):
     _fill(box)
     t = tab("layman")
     t.page.click(".tab[data-tab=devices]")
@@ -154,3 +154,16 @@ def test_the_undo_is_not_offered_twice_and_cancelling_changes_nothing(tab, box):
     t.page.click("#modal-cancel")
     assert t.page.is_hidden("#modal")
     assert box.ctx.bridge.status()["rules"] == []
+
+
+def test_a_confirmation_does_not_open_after_signing_out(tab, box):
+    _fill(box)
+    t = tab("layman")
+    t.page.click(".tab[data-tab=devices]")
+    t.page.click("[data-device-id=dev-1]")
+    box.fail("/api/v1/remediation/request", None, method="POST", delay=1)
+    t.page.click("#drawer-body >> text=Block this device")
+    t.page.evaluate("signOut({ revoke: true })")
+    t.page.wait_for_timeout(1800)
+    assert t.page.is_hidden("#modal")
+    assert t.page.is_visible("#login-view")

@@ -262,7 +262,7 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `unit/test_alert_cooldown.py`, `unit/test_repeated_address_rule.py`, `unit/test_device_address_order.py`, `unit/test_eve_contract.py`, `integration/test_core_corrections.py` | 317 | 16B |
 | `unit/test_log_recovery.py`, `unit/test_cooldown_restart.py`, `unit/test_distinct_address_rules.py`, `unit/test_signature_identity.py`, `unit/test_arp_conflict_order.py` | 295 | 16B.1 |
 | `unit/test_arp_probes.py`, `unit/test_overview.py`, `unit/test_plain.py`, `integration/test_home_contract.py` | 75 | 16C |
-| `browser/` (real Chromium, `pytest -m browser`) | 98 | 16C |
+| `browser/` (real Chromium, `pytest -m browser`) | 100 | 16C |
 
 No test that existed at `afd496b` was changed.
 

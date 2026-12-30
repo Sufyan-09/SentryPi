@@ -1382,6 +1382,7 @@ function blockingUnavailable() {
 
 /** `target` is undefined in Home mode, which is never shown an address: the server finds it by the device. */
 async function requestRemediation(action, target, deviceId, label, alertId, deviceName) {
+  const epoch = state.epoch;
   let request;
   try {
     request = await api('/api/v1/remediation/request', {
@@ -1392,6 +1393,8 @@ async function requestRemediation(action, target, deviceId, label, alertId, devi
     toast(error.message, 'error');
     return;
   }
+
+  if (epoch !== state.epoch) return; // signed out or changed the mode since: do not ask any more
 
   const summary = {
     block_mac: 'This device will be disconnected from the network immediately.',
@@ -2079,6 +2082,7 @@ function reloadForMode() {
 
 let modeWanted = null; // the last mode asked for that has not been sent yet
 let modeBusy = false;
+let modeHeard = false; // the stream told of a change while one of ours was under way
 
 /** The server decides. The page changes once it has, and stays as it is when it has not. */
 async function setMode(mode) {
@@ -2096,6 +2100,12 @@ async function setMode(mode) {
     modeWanted = null;
     $$('.mode-toggle button').forEach((b) => b.removeAttribute('aria-busy'));
   }
+  if (!modeHeard) return;
+  // Mostly our own change, but another window may have been the last to choose.
+  modeHeard = false;
+  try {
+    followMode((await api('/api/v1/auth/session')).mode);
+  } catch { /* the next event or reconnection tells */ }
 }
 
 async function changeMode(next) {
@@ -2128,7 +2138,9 @@ async function changeMode(next) {
 
 /** The mode belongs to the account: another tab or browser may have changed it. */
 function followMode(mode) {
-  if (!MODE_NAMES[mode] || mode === state.mode || modeBusy) return;
+  if (!MODE_NAMES[mode]) return;
+  if (modeBusy) { modeHeard = true; return; }
+  if (mode === state.mode) return;
   applyMode(mode);
   reloadForMode();
   toast(`The display mode was changed to ${MODE_NAMES[mode]} in another window.`);

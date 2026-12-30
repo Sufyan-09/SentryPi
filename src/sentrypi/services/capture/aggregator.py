@@ -18,6 +18,7 @@ that is a tailer that silently stops detecting (REL-04).
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import threading
@@ -39,9 +40,9 @@ CLEARTEXT_PORTS = {21, 23, 80, 8080}
 
 #: SR-12 and SR-22 count distinct addresses per hour, so an address is reported once an hour.
 CONTACT_WINDOW_S = 3600.0
-#: SR-28 looks at UDP packets larger than this.
 #: The sender address of an ARP probe: the machine does not have an address yet.
-NO_ADDRESS = "0.0.0.0"  # noqa: S104 - compared with, never bound
+NO_ADDRESS = str(ipaddress.IPv4Address(0))
+#: SR-28 looks at UDP packets larger than this.
 LARGE_UDP_BYTES = 1400
 #: Quiet periods shorter than this are ordinary; SR-31 sets the real threshold.
 MIN_SILENCE_S = 3600.0

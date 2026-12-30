@@ -115,6 +115,21 @@ def test_two_tabs_changing_at_once_agree_in_the_end(tab, box):
     assert a.shown_mode() == b.shown_mode() == box.mode()
 
 
+def test_another_window_chooses_while_a_change_is_under_way(tab, box):
+    """The answer to this window's change is older than the other window's choice."""
+    t = tab("layman")
+    t.page.evaluate("""() => { const real = window.fetch; window.fetch = async (path, options) => {
+        const answer = await real(path, options);
+        if (path === '/api/v1/settings/mode') await new Promise((done) => setTimeout(done, 1500));
+        return answer; }; }""")
+    t.choose("pro")
+    t.page.wait_for_timeout(600)
+    box.ctx.settings_repo.set(f"mode:{box.user_id}", "layman")
+    box.ctx.bus.publish("session.changed", {})
+    t.page.wait_for_timeout(2500)
+    _still(t, box, "layman")
+
+
 def test_a_reload_after_a_failed_change_shows_the_same_mode(tab, box):
     t = tab("pro")
     box.fail(MODE, 503, method="POST")
