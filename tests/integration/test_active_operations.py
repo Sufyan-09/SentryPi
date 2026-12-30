@@ -337,6 +337,15 @@ class TestWhatIsWrittenDown:
         assert box.post("backups").status_code == 201 and box.post("feeds/refresh").status_code == 200
         assert log_of(box, "backup")[-1] == log_of(box, "feeds_refresh")[-1] == ("completed", "admin")
 
+    def test_the_newest_entry_is_first_also_after_the_clock_was_set_back(self, box):  # noqa: F811
+        """A small appliance without a clock of its own corrects the time after it has started."""
+        now = box.ctx.clock.now()
+        for status, ts in (("requested", now + 3600), ("executed", now)):
+            box.ctx.audit.append(action_id="ra-clock", action="block_mac", target=CAMERA, actor="admin",
+                                 status=status, ts=ts)
+        shown = [e["status"] for e in box.ctx.audit.list(limit=2)]
+        assert shown == ["executed", "requested"]
+
     def test_the_chain_holds(self, box):  # noqa: F811
         assert box.ctx.remediation.verify_audit()["ok"]
 

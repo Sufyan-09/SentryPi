@@ -729,7 +729,8 @@ class RemediationRepo:
         return digest
 
     def list(self, limit: int = 200) -> builtins.list[dict[str, Any]]:
-        rows = self.db.query("SELECT * FROM remediation_log ORDER BY ts DESC, id DESC LIMIT ?", (limit,))
+        # Newest first by number, not by time: nothing is ever inserted in between, and the clock can be set back.
+        rows = self.db.query("SELECT * FROM remediation_log ORDER BY id DESC LIMIT ?", (limit,))
         out = []
         for row in rows:
             item = dict(row)

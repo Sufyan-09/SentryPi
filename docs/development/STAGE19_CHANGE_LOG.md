@@ -58,7 +58,7 @@ most of them variants of DEV-19C-06.
 | DEV-19C-08 | Vulnerability scans, requested or refused port scans, backups and list refreshes were not in the activity log | Recorded; a scan that cannot be recorded does not begin | `TestWhatIsWrittenDown` |
 | DEV-19C-09 | Refreshing the block lists changed the rules while a processing round could be reading them | Under the lock of the rounds | `test_a_backup_and_a_refresh_of_the_lists` |
 | DEV-19C-10 | `"enabled": "false"` switched the language model on, and an unknown mode in `onboarding/complete` gave a 500 | Corrected | `TestWhatIsSent` |
-| DEV-19C-11 | Entries of the activity log with the same time were listed in any order, so an action could seem to be in an earlier state | Ordered by time and number | `TestWhatIsWrittenDown` |
+| DEV-19C-11 | Entries of the activity log were ordered by time. With the same time, or after the clock was set back, an action could seem to be in an earlier state | Ordered as they were written | `TestWhatIsWrittenDown` |
 | OBS-14C-01 | A test about an invalid confirmation token failed in Stage 14C; the original assertion is not known | **Unresolved.** Every way a token can be wrong now has a case of its own, and none reaches the bridge | `TestTheConfirmationToken` |
 | OBS-16D-05 | Flask's development server serves the console | Not changed, deferred | |
 | OBS-19C-01 | There are no accounts for co-owners and co-users, so consent and actions cannot be told apart by person | Not changed: missing functionality, decision for the project owner | |
