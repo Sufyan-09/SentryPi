@@ -9,11 +9,13 @@
 | | [`architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md`](architecture/OPEN_SOURCE_TOOL_ASSESSMENT.md): why each external tool was chosen |
 | | [`architecture/TOOL_INTEGRATION_AUDIT.md`](architecture/TOOL_INTEGRATION_AUDIT.md): what each tool integration does with real tool output, and the primary IDS recommendation |
 | | [`architecture/SOC.md`](architecture/SOC.md): the SOC view and the detection rule set (Snort 3 signatures and behaviour rules), and how to add a rule |
+| | [`architecture/HYBRID_ENFORCEMENT.md`](architecture/HYBRID_ENFORCEMENT.md): what SentryPi can hear and what it can stop, and the proposal for blocking through a router |
 | Development | [`development/TESTING.md`](development/TESTING.md): running and writing tests, scenario regression |
 | | [`development/CI_CD.md`](development/CI_CD.md): every CI gate, running them locally, manual deployment |
 | | [`development/API_REFERENCE.md`](development/API_REFERENCE.md): all REST endpoints (generated) |
 | | [`development/CONFIGURATION.md`](development/CONFIGURATION.md): all `SENTRYPI_*` settings (generated) |
 | | [`development/STAGE16_CHANGE_LOG.md`](development/STAGE16_CHANGE_LOG.md): Stage 16 corrections, finding by finding, with what is still open |
+| | [`development/CAPABILITY_MATRIX.md`](development/CAPABILITY_MATRIX.md): every requirement of the report with what exists, what is tested and what is missing |
 | Deployment | [`../deploy/README.md`](../deploy/README.md): installer, systemd units, privilege model |
 | | [`deployment/CADDY.md`](deployment/CADDY.md): TLS reverse proxy |
 | | [`deployment/BACKUP_AND_RESTORE.md`](deployment/BACKUP_AND_RESTORE.md) and [`deployment/DISASTER_RECOVERY.md`](deployment/DISASTER_RECOVERY.md) |

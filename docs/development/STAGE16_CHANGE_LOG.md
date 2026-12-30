@@ -12,7 +12,8 @@ verification**. None is closed, merged or deployed.
 | 16A | `74e5dca`, `3bfe4a4` | Scanner and remediation security |
 | 16B | `4f71621` | Core application corrections |
 | 16B.1 | `295b5e3` | Follow-up corrections |
-| 16C | the commits after `295b5e3` on the same branch | Dashboard corrections, and DEV-16B-08 |
+| 16C | `892b926`, `d09df6f` | Dashboard corrections, and DEV-16B-08 |
+| 16D | the commits after `d09df6f` on the same branch | Mode per session, architecture and capability review, bounded corrections |
 
 ## Findings of the independent register
 
@@ -64,8 +65,33 @@ verification**. None is closed, merged or deployed.
 | DEV-16C-09 | "You can undo this from the activity log" was shown, but the log had no such control | Corrected in 16C, awaiting independent verification |
 | DEV-16C-10 | Home explanations ran facts and assumptions together, and some stated as fact what no rule had measured | Corrected in 16C, awaiting independent verification |
 | DEV-16C-11 | On a phone the detection rules page was wider than the screen | Corrected in 16C, awaiting independent verification |
-| OBS-16C-01 | SR-20 reports an address that DHCP passes from one device to another (limitation 14) | Observation. A change of detection policy, deferred to 16D |
-| OBS-16C-02 | The display mode is stored for the user, while the API says "applies to this session". Changing it changes every session of that user | Observation. Not changed: which of the two is intended is Lupin's decision |
+| OBS-16C-01 | SR-20 reports an address that DHCP passes from one device to another (limitation 14) | Observation. Options and a recommendation are in [the proposal](../architecture/HYBRID_ENFORCEMENT.md#address-conflicts-sr-20-obs-16c-01). Not changed: it needs Lupin's decision |
+| OBS-16C-02 | The display mode was stored for the user, while the API says "applies to this session" | Lupin decided on 2026-12-30: it belongs to the session. Corrected in 16D, awaiting independent verification |
+| DEV-16D-01 | The event stream announced a connection that stays open, and the server closed it. Chrome sent the next request over it, which hung for up to 20 seconds | Corrected in 16D, awaiting independent verification |
+| DEV-16D-02 | Blocking or slowing down an address had no effect on a transparent bridge: the rules were in a table that bridged frames do not pass unless `br_netfilter` is on. The action was reported as applied | Corrected in 16D, awaiting independent verification |
+| DEV-16D-03 | The helper created its socket for the group `root`, so the application could not reach it: with the shipped units no bridge or block command could work | Corrected in 16D, awaiting independent verification |
+| DEV-16D-04 | Loading the ruleset again, for example by activating the bridge twice, doubled every rule | Corrected in 16D, awaiting independent verification |
+| DEV-16D-05 | A block was accepted and reported as applied without an active bridge (limitation 7) | Corrected in 16D, awaiting independent verification |
+| DEV-16D-06 | An interrupted action stayed `executing`, a timed-out one was `failed` even if it took effect, and after a reboot blocks that were gone still counted as applied (limitations 5 and 6). Success was never read back | Corrected in 16D, awaiting independent verification |
+| DEV-16D-07 | A website block was reported as applied while no resolver was running | Corrected in 16D, awaiting independent verification |
+| DEV-16D-08 | Confirmations of actions and port scans were bound to the user name, or to nobody, not to the login session (limitation 10) | Corrected in 16D, awaiting independent verification |
+| DEV-16D-09 | A chosen rate limit was recorded, and one fixed limit applied, shared by all slowed-down devices and for sending only (limitation 8) | Corrected in 16D, awaiting independent verification. The rate is still fixed, now per device and in both directions; any other is refused |
+| DEV-16D-10 | The root helper did not check protected targets (limitation 9) | Corrected in 16D, awaiting independent verification |
+| DEV-16D-11 | The scanner asked for a SYN scan, which Nmap refuses without root (limitation 12) | Corrected in 16D, awaiting independent verification. Deviates from report 6.6, which names a SYN scan |
+| DEV-16D-12 | A migration and the note that it was done were stored separately. A power cut between them left a database that no later start could open | Corrected in 16D, awaiting independent verification |
+| DEV-16D-13 | Nothing handled the stop signal of systemd, and the live loop went on after the database was closed | Corrected in 16D, awaiting independent verification |
+| DEV-16D-14 | After "unblock", or after undoing one of two equal actions, the other action still counted as applied | Corrected in 16D, awaiting independent verification |
+| DEV-16D-15 | The web process of the inline unit had `CAP_NET_ADMIN`, with which it could change interfaces and firewall past the helper | Corrected in 16D, awaiting independent verification |
+| DEV-16D-16 | Names in mixed case such as "MacBook" or "OpenWrt" were not recognised, and an Apple TV was taken for a speaker | Corrected in 16D, awaiting independent verification |
+| OBS-16D-01 | Monitoring starts before consent is recorded, the text does not name co-owners and co-users, consent cannot be withdrawn, and a new consent overwrites the earlier one (report 6.17, REQ-15) | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-02 | The update library has no caller. It accepts an unsigned release when no key is set, checks the signature over a list that it builds itself, and would take an older version as an update. Releases are not signed | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-03 | A block has no expiry | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-04 | Suricata 7.0, which Debian 13 and CI use, is no longer supported by its makers since July 2026. 8.0 has not been tested here | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-05 | The appliance is served by the development server of Flask. `--production` refuses to start it, and no other server is included | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-06 | The shipped unit does not bring the inline bridge up at boot: after a reboot of an inline appliance the network stays interrupted until somebody activates it | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-07 | Pruning at 90 % deletes rows, but SQLite keeps the space, and the logs of the engines are not pruned. Expired login sessions are never deleted | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-08 | A running scan cannot be stopped, and a manual scan of all devices holds its request until it is done | Observation, not changed. Proposal in the 16D handover |
+| OBS-16D-09 | A database made by a newer version is opened without a warning, and the last commits before a power cut can be lost (WAL, `synchronous=NORMAL`) | Observation, not changed. Proposal in the 16D handover |
 
 ## Stage 16B: what changed
 
@@ -147,6 +173,34 @@ stay. Professional gets details, counters and the last error, Home a sentence.
 The wording of SR-01, SR-09, SR-11, SR-13, SR-26, SR-28 and IF-01 was corrected where it claimed more
 than was measured. Rules, thresholds and severities are unchanged. Stored alerts keep their text.
 
+## Stage 16D: what changed
+
+**Mode of a session (OBS-16C-02).** Each login session has its own mode under a key of its own in
+`app_settings`; no migration. A new session starts in the mode chosen at setup, or Home. Signing in
+again in the same browser keeps its mode and ends its earlier session. Sessions from before the update
+keep the mode of the user until they choose. The old key is only read, so an earlier version still runs.
+
+**Firewall.** All sets are in the `bridge` table. The ruleset is loaded in one transaction that empties
+the rules and keeps the blocked addresses. Undoing a block that is already gone succeeds.
+
+**What "applied" means.** After every change the active rules are read. Only a block that is in them is
+`executed`. If they cannot be read it is `uncertain`, which can be undone. After a timeout the rules
+decide. At the start, open actions are compared with the rules and corrected, each with an entry of the
+actor `system` in the activity log. Nothing is applied again. New states: `uncertain`, `not_in_force`.
+
+**Refused where it would do nothing.** `bridge.enforcement` in `GET /api/v1/status` says `simulated`,
+`bridge` or `none`. With `none` the console shows the reason instead of the buttons. Undoing stays possible.
+
+**Confirmation.** The database keeps a digest of the token and the session, not the token. Requests that
+wait for confirmation during the update must be made again; they expire after five minutes anyway.
+
+**Scanner.** Without root: `-sT -PS<ports> -sV`. As root: `-sS -sV`, as before.
+
+**Tests that were changed.** `unit/test_lab_runner.py` expected the address sets in the `inet` table, where
+they had no effect; it now expects `bridge`. In `integration/test_scan_and_remediation_security.py` the test
+of the five-minute limit makes its request for the session of its browser. The browser helper reads the mode
+of a session. No assertion was removed.
+
 ## Decisions
 
 | Date (UTC) | Decision by Lupin |
@@ -155,28 +209,35 @@ than was measured. Rules, thresholds and severities are unchanged. Stored alerts
 | 2026-12-29 | Malformed Suricata alerts of IP packets are refused; valid alerts without IP are kept |
 | 2026-12-29 | Counters of refused records on the dashboards: Stage 16C |
 | 2026-12-29 | Consent of co-owners and co-users: Stage 16D |
+| 2026-12-30 | The display mode belongs to a login session, not to the user (OBS-16C-02) |
 | 2026-12-30 | SR-20 ignores ARP probes from 0.0.0.0. Ordinary DHCP reassignment stays as it is until Stage 16D |
 
 ## Limitations carried forward
 
 From Stage 16A, all still valid:
 
-1. Mock hardware only. No real Nmap scan, nftables change or helper call was made.
+1. No Raspberry Pi and no live network. Since 16D the ruleset, the helper and Nmap were also run in
+   throwaway network namespaces of the development container; everything else is mock hardware.
 2. The gateway is recognised by the default route or observed traffic. With the default route on a
    separate management network and no internet traffic seen, it is unknown: name it in
    `SENTRYPI_PROTECTED_TARGETS`.
-3. Consent is recorded once and cannot be withdrawn.
+3. Consent is recorded once and cannot be withdrawn (OBS-16D-01).
 4. Stale addresses are detected only when SentryPi has seen the new holder. (DEF-12B4-01, which could
    store an old address, is now corrected.)
-5. An action interrupted by power loss stays `executing`; its outcome is not in the audit log.
-6. A timed-out enforcement may have taken effect.
-7. A block without an active bridge is not refused by the application in an inline placement.
-8. The rate limit value is recorded, but the shipped rules apply one fixed ceiling.
-9. The root helper checks the form of an address, not whether it is protected.
-10. A confirmation is bound to the user name, not to one browser session.
+5. ~~An action interrupted by power loss stays `executing`.~~ Corrected in 16D (DEV-16D-06), awaiting independent verification.
+6. ~~A timed-out enforcement may have taken effect.~~ Settled by the rules in 16D (DEV-16D-06), awaiting independent verification.
+   If they cannot be read either, it is `uncertain`.
+7. ~~A block without an active bridge is not refused.~~ Corrected in 16D (DEV-16D-05), awaiting independent verification.
+8. ~~The rate limit value is recorded, but not applied.~~ Other rates are refused since 16D (DEV-16D-09), awaiting independent verification.
+   There is still only one rate.
+9. ~~The root helper does not check whether an address is protected.~~ Corrected in 16D (DEV-16D-10), awaiting independent verification.
+   It knows the gateway of its own default route only; limitation 2 applies to it as well.
+10. ~~A confirmation is bound to the user name.~~ Corrected in 16D (DEV-16D-08), awaiting independent verification. The activity log names
+    the user, not the session: that needs a column.
 11. ~~Home mode receives technical details from `scan/run`.~~ Corrected in 16C (DEV-16C-01), awaiting
     independent verification.
-12. Nmap's SYN scan is expected to fail with the passive unit's privileges. Not tested.
+12. ~~Nmap's SYN scan is expected to fail with the passive unit's privileges.~~ Confirmed and corrected in 16D
+    (DEV-16D-11), awaiting independent verification.
 
 From Stage 16B:
 
@@ -208,11 +269,24 @@ From Stage 16C:
 25. The counters of an engine count from the start of SentryPi, and "degraded" is forgotten at a restart.
 26. A process that SentryPi cannot see is "not confirmed", even if it works.
 
+From Stage 16D:
+
+27. Only traffic that crosses the bridge can be blocked, only by hardware address or IPv4 address, and
+    without an expiry. A blocked address does not follow a device to its next address.
+28. Until the bridge is active and SentryPi is set up inline, no real block is possible. Router-assisted
+    blocking is a proposal.
+29. ARP and DHCP of a blocked device still pass, by design.
+30. A database that an earlier version left half migrated is not repaired. It is no longer created.
+31. The stop signal waits for a running tick and for running jobs, up to about a minute.
+32. How often a home device takes a connect scan amiss is not known.
+33. The examples behind the recognition figures are written, not recorded, and served to improve it as well.
+
 ## Open decisions
 
-* OBS-16C-02: whether the display mode belongs to the user or to one session.
-* Consent wording (REQ-15): the report names co-owners and co-users, the application says "own or
-  administer this network". Assigned to Stage 16D.
+Asked in the 16D handover, each with a recommendation: router-assisted enforcement, consent, SR-20 and
+DHCP, Suricata 8, the web server, updates, and isolation of the scanner. See also
+[`HYBRID_ENFORCEMENT.md`](../architecture/HYBRID_ENFORCEMENT.md) and
+[`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md).
 
 ## Cumulative inventory since `afd496b`
 
@@ -220,14 +294,14 @@ For the final Stage 16 handover. Keep it complete with every stage.
 
 | Kind | Content |
 |---|---|
-| Database migrations | `006_device_address_time.sql` (16B): adds `devices.ip_ts`. Runs by itself at start |
+| Database migrations | `006_device_address_time.sql` (16B): adds `devices.ip_ts`. Runs by itself at start. 16D: none, but each migration is now one transaction |
 | Dependencies | None added, removed or updated |
 | Configuration | `SENTRYPI_SCAN_NETWORKS`, `SENTRYPI_PROTECTED_TARGETS` (16A), both optional and empty by default |
 | Rule file | Unchanged: `config/static_rules.yaml` |
-| Dashboards | `src/sentrypi/web/static`: `app.js`, `soc.js`, `index.html`, `css/components.css` (16C) |
-| API | New `GET /api/v1/services`; new stream events `session.mode` and `session.ended`; `alerts/summary` also has `unread`; `remediation/request` accepts a `device_id` without `target` (16C) |
+| Dashboards | `src/sentrypi/web/static`: `app.js`, `soc.js`, `index.html`, `css/components.css` (16C); `app.js` (16D) |
+| API | New `GET /api/v1/services`; new stream events `session.mode` and `session.ended`; `alerts/summary` also has `unread`; `remediation/request` accepts a `device_id` without `target` (16C). `bridge.enforcement` in `status`; action states `uncertain` and `not_in_force` (16D) |
 | CI | Job `e2e` also runs `pytest -m browser`, no skips allowed (16C). Playwright was already used there and is not a dependency of the application |
-| Service units, installer, helper | Unchanged: `deploy/` |
+| Service units, installer, helper | 16D: `sentrypi_helper.py`, `nftables/sentrypi.nft`, `sentrypi-helper.service` (group `sentrypi`, reads `/etc/sentrypi.env`), `sentrypi.service` (no `CAP_NET_ADMIN`). Installer unchanged |
 
 | Files under `src/sentrypi/` | Stages |
 |---|---|
@@ -246,6 +320,10 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `api/plain.py` (new), `services/overview.py` (new) | 16C |
 | `web/static/app.js`, `web/static/soc.js`, `web/static/index.html`, `web/static/css/components.css` | 16C |
 
+| Also changed in 16D: `app.py`, `api/auth.py`, `api/events.py`, `api/routes.py`, `context.py`, `hal/interfaces.py`, `hal/passive.py` | 16D |
+| `hal/lab/__init__.py`, `hal/mock/drivers.py`, `hal/real/drivers.py`, `services/bridge/manager.py`, `services/discovery/classify.py` | 16D |
+| `services/nmap/__init__.py`, `services/remediation/service.py`, `storage/db.py`, `storage/repos.py`, `web/static/app.js` | 16D |
+
 | Other files | Stages |
 |---|---|
 | `.env.example`, `SECURITY.md`, `scripts/gen_reference_docs.py`, `docs/development/CONFIGURATION.md` | 16A |
@@ -254,7 +332,8 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `pyproject.toml` (test marker only), `.github/workflows/ci.yml`, `docs/development/TESTING.md`, `docs/development/CI_CD.md`, `docs/architecture/SOC.md` | 16C |
 | `docs/README.md` | 16B |
 | `docs/architecture/ARCHITECTURE.md`, `docs/architecture/CAPTURE_AND_TIME.md` | 16B, 16B.1 |
-| this file | 16B, 16B.1, 16C |
+| `docs/architecture/HYBRID_ENFORCEMENT.md`, `docs/development/CAPABILITY_MATRIX.md` (new), `docs/README.md`, `docs/ui/AUDIT.md`, `deploy/README.md`, `CHANGELOG.md`, `docs/STATUS.md` | 16D |
+| this file | 16B, 16B.1, 16C, 16D |
 
 | New tests | Cases | Stage |
 |---|---|---|
@@ -263,8 +342,27 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `unit/test_log_recovery.py`, `unit/test_cooldown_restart.py`, `unit/test_distinct_address_rules.py`, `unit/test_signature_identity.py`, `unit/test_arp_conflict_order.py` | 295 | 16B.1 |
 | `unit/test_arp_probes.py`, `unit/test_overview.py`, `unit/test_plain.py`, `integration/test_home_contract.py` | 75 | 16C |
 | `browser/` (real Chromium, `pytest -m browser`) | 100 | 16C |
+| `integration/test_session_mode.py`, `unit/test_enforcement_truth.py`, `unit/test_interruptions.py`, and new cases in `unit/test_helper.py`, `unit/test_passive_identity.py` | 97 | 16D |
+| `browser/test_two_sessions.py`, `browser/test_blocking_state.py` | 12 | 16D |
+| `integration/test_live_enforcement.py` (kernel bridge, `pytest -m lab`) | 5 | 16D |
 
-No test that existed at `afd496b` was changed.
+Of the tests that existed at `afd496b`, only `unit/test_lab_runner.py` was changed (16D, see above).
+
+## Independent acceptance criteria for Stage 16D
+
+1. Two browsers with separate sessions: a change of mode in one does not change the other, over HTTP and
+   on the stream. Two tabs of one session follow each other.
+2. On a throwaway kernel bridge without `br_netfilter`, with the shipped ruleset and helper: a blocked IPv4
+   or hardware address no longer passes, passes again after undoing, and loading the ruleset twice leaves
+   the number of rules and the blocked addresses as they were.
+3. Without an active bridge a block is refused with the reason, over the API and in both consoles.
+4. Let the helper accept a block and not apply it: the action is not `executed`. Break the reading of the
+   rules: it is `uncertain`. Kill the application in between: after the start the state agrees with the rules.
+5. A second session of the same user cannot confirm an action or a port scan of the first.
+6. Ask the helper directly to block its own address, its gateway or a listed target: refused.
+7. As a user without root, a scan of a disposable host with a known open port finds it.
+8. Interrupt a migration: the next start finishes it.
+9. `systemctl stop` ends the application with exit code 0 and an empty write-ahead log.
 
 ## Independent acceptance criteria for Stage 16C
 

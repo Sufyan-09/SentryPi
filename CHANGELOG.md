@@ -12,6 +12,8 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- `GET /api/v1/status` says under `bridge.enforcement` whether a block would do anything here. Where it
+  would not, the console shows the reason instead of the buttons, and the API refuses the block.
 - **What is working.** The System page and `GET /api/v1/services` say for each part of SentryPi
   whether it works, is limited, cannot be confirmed, or is off. Professional mode shows the counters
   of refused and unreadable records.
@@ -160,6 +162,10 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Changed
+- **The display mode belongs to a login session**, not to the user. Tabs of one browser stay together.
+- An action or a port scan is confirmed in the session that asked for it.
+- The root helper refuses protected targets by itself. `sentrypi.service` no longer has `CAP_NET_ADMIN`.
+- `rate_limit` on real hardware takes only 512 kbytes/s, the rate that is applied, for each device.
 - **`SENTRYPI_HAL=lab` captures real traffic.** It used to replay a scripted scenario; set
   `SENTRYPI_LAB_REPLAY=1` for that. A simulated console now says so in a banner.
 - SR-08 counts connections, not packets. Its limit (50 an hour) is unchanged.
@@ -173,6 +179,16 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **Blocking and slowing down an address now works on a real bridge.** The rules were in a table that
+  bridged traffic does not pass. The helper's socket is reachable for the application, and the ruleset
+  can be loaded again.
+- An action counts as applied only when it is in the active rules. Interrupted and timed-out actions are
+  settled at the next start. A website block without a running dnsmasq is an error.
+- Port scans work without root, with ordinary connections (`nmap -sT`).
+- A power cut during a database migration no longer prevents the next start. A stop signal shuts
+  SentryPi down in order.
+- The console could hang for up to 20 seconds after the live connection had ended.
+- "MacBook", "OpenWrt" and Apple TVs are recognised.
 - **A mode change that failed is no longer shown as done.** The console keeps the mode that the server
   has and says so. Other tabs follow a change.
 - **A part missing from the page no longer stops the live updates** of the others.

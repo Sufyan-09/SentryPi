@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import random
 
+import pytest
 from scapy.layers.dhcp import BOOTP, DHCP
 from scapy.layers.dns import DNS, DNSQR, DNSRR
 from scapy.layers.inet import IP, UDP
 from scapy.layers.l2 import Dot1Q, Ether
 from scapy.packet import Raw
 
+from sentrypi.core.models import DeviceClass
 from sentrypi.hal.real.capture import MAX_IDENTITIES, PacketMerger
+from sentrypi.services.discovery.classify import from_identity
 
 MAC, IP_ = "08:00:27:AA:AA:11", "10.10.10.11"
 GROUP = "ff:ff:ff:ff:ff:ff"
@@ -121,3 +124,28 @@ def test_a_flood_of_announcements_is_bounded():
     for _ in range(MAX_IDENTITIES + 500):
         merger.add_frame(frame, 0.0)
     assert len(merger.drain_identities()) == MAX_IDENTITIES
+
+
+class TestNamesAndWeakServices:
+    """DEV-16D: what the evaluation with 31 common products showed."""
+
+    @pytest.mark.parametrize(("name", "expected"), [
+        ("Annas-MacBook-Air", DeviceClass.COMPUTER), ("OpenWrt", DeviceClass.ROUTER),
+        ("HueBulb7", DeviceClass.IOT), ("front-door-camera", DeviceClass.CAMERA), ("AppleTV", DeviceClass.TV),
+    ])
+    def test_a_name_in_mixed_case_is_read_both_ways(self, name, expected):
+        assert from_identity(hostname=name).device_class is expected
+
+    def test_airplay_audio_is_only_a_hint(self):
+        """Apple TVs and receivers offer it as well as speakers do."""
+        services = ["_airplay._tcp", "_raop._tcp"]
+        assert from_identity(services=services, model="AppleTV11,1").device_class is DeviceClass.TV
+        alone = from_identity(services=services)
+        assert (alone.device_class, alone.source) == (DeviceClass.SPEAKER, "hint")
+
+    @pytest.mark.parametrize("known", [
+        {}, {"hostname": "living-room"}, {"vendor": "Google, Inc.", "services": ["_googlecast._tcp", "_http._tcp"]},
+        {"vendor": "TP-Link Systems Inc", "hostname": "C200"},
+    ])
+    def test_without_evidence_nothing_is_claimed(self, known):
+        assert from_identity(**known) is None
