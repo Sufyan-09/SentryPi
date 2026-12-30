@@ -729,7 +729,7 @@ class RemediationRepo:
         return digest
 
     def list(self, limit: int = 200) -> builtins.list[dict[str, Any]]:
-        rows = self.db.query("SELECT * FROM remediation_log ORDER BY ts DESC LIMIT ?", (limit,))
+        rows = self.db.query("SELECT * FROM remediation_log ORDER BY ts DESC, id DESC LIMIT ?", (limit,))
         out = []
         for row in rows:
             item = dict(row)

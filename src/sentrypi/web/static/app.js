@@ -1454,13 +1454,16 @@ async function requestRemediation(action, target, deviceId, label, alertId, devi
 
 const ACTION_WORDS = {
   block_mac: 'Block device', block_ip: 'Block address', rate_limit: 'Slow down', dns_block: 'Block website',
-  monitoring_consent: 'Consent to monitoring',
+  monitoring_consent: 'Consent to monitoring', vulnerability_scan: 'Check devices for known problems',
+  port_scan: 'Check open ports', backup: 'Backup', feeds_refresh: 'Update the lists of bad addresses',
+  bridge_activate: 'Put SentryPi into the connection', bridge_deactivate: 'Take SentryPi out of the connection',
   unblock: 'Unblock', unblock_mac: 'Unblock device', unblock_ip: 'Unblock address',
   unrate_limit: 'Full speed again', unblock_dns: 'Unblock website',
 };
 const actionWord = (action) => (state.mode === 'pro' ? action : ACTION_WORDS[action] || action);
+const WHOLE_HOME = ['monitoring_consent', 'vulnerability_scan', 'backup', 'feeds_refresh', 'bridge_activate', 'bridge_deactivate'];
 /** Home mode is given the device's name and no address. */
-const actionTarget = (entry) => (entry.action === 'monitoring_consent' ? 'this network' : null) || [entry.target, entry.device_name].filter(Boolean).join(' · ') || 'a device that is no longer listed';
+const actionTarget = (entry) => (WHOLE_HOME.includes(entry.action) && !entry.device_name ? 'this network' : null) || [entry.target, entry.device_name].filter(Boolean).join(' · ') || 'a device that is no longer listed';
 
 async function refreshAudit() {
   const epoch = state.epoch;

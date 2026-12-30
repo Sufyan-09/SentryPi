@@ -174,6 +174,16 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   an alert, the device drawer, a block request that is cancelled (nothing executed) and one
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
+### Changed in Stage 19C (requests that worked before and are refused now)
+- `POST /bridge/activate` and `/bridge/deactivate` need `{"confirm": true}`.
+- `POST /scan/run` and confirming a port scan answer 409 while another scan runs.
+- A block that names a `device_id` is refused when the target is not that device's address, and a block is refused when
+  the address has passed to another device before the confirmation.
+- A JSON body that is not an object is answered with 400 (it was a 500), also an unknown field of a port scan.
+- New passwords are limited to 72 bytes, which is what bcrypt reads (longer ones were a 500).
+- Scans, port scan requests, bridge changes, backups and list refreshes are in the activity log.
+  See `docs/architecture/AUTHORIZATION.md`.
+
 ### Changed
 - `deploy/install.sh` no longer overwrites the installed version. It installs beside it, restarts the service, and
   the code belongs to root. An installation made by an earlier `install.sh` is left in place and can be gone back to.

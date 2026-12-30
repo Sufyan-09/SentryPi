@@ -363,9 +363,20 @@ class VulnerabilityScanner:
 
         findings: list[CveFinding] = []
         cve_error = ""
+        known: list[tuple[dict[str, Any], list[CveFinding]]] = []
         for service in services:
+            # Each lookup can take long and tells a service outside what runs here. What was
+            # found is kept only if the scan is still allowed after the last one.
             found, error = self._lookup(service["product"], service["version"])
             cve_error = cve_error or error
+            known.append((service, found))
+            refusal = self.refusal(device, now)
+            if refusal is not None:
+                return ScanReport(
+                    device_id=device.device_id, scanned=False, status="refused", skipped_reason=refusal,
+                    duration_s=round(time.monotonic() - started, 3),
+                )
+        for service, found in known:
             findings.extend(found)
             if self.cve_repo is not None:
                 for finding in found:

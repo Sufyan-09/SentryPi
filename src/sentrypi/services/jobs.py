@@ -17,6 +17,28 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
+class OneAtATime:
+    """The one place for active scans: manual, nightly and port scans never overlap.
+
+    Two scans at once would send a device twice what either was allowed to, and a small
+    appliance cannot spare the memory for two Nmap processes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.holder: str | None = None
+
+    def take(self, name: str, *, wait_s: float = 0) -> bool:
+        taken = self._lock.acquire(timeout=wait_s) if wait_s > 0 else self._lock.acquire(blocking=False)
+        if taken:
+            self.holder = name
+        return taken
+
+    def give_back(self) -> None:
+        self.holder = None
+        self._lock.release()  # not bound to the thread that took it: a port scan ends in its own
+
+
 class BackgroundJob:
     def __init__(self, name: str) -> None:
         self.name = name

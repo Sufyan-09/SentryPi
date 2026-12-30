@@ -87,6 +87,10 @@ class Session:
 def hash_password(password: str) -> str:
     if len(password) < 8:
         raise AuthError("password must be at least 8 characters", status=400, code="weak_password")
+    if len(password.encode("utf-8")) > 72 or "\0" in password:
+        # bcrypt reads 72 bytes. Taking the rest silently would protect less than it seems to.
+        raise AuthError("password must be at most 72 bytes long (72 plain letters)", status=400,
+                        code="weak_password")
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
 
 

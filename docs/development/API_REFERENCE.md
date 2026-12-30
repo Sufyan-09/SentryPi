@@ -48,8 +48,8 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/backups/<backup_id>/restore` | session | 10 per minute | Check a backup, or with confirm and the password, restore it |
 | `POST` | `/backups/<backup_id>/verify` | session | default | Check a backup's checksum, schema and audit chain |
 | `GET` | `/bridge` | session | default | Transparent-bridge state |
-| `POST` | `/bridge/activate` | session | default | Activate the bridge and nftables ruleset (watchdog rolls back if unverified). **Changes host networking on the real HAL** |
-| `POST` | `/bridge/deactivate` | session | default | Deactivate the bridge; 409 when it could not be removed |
+| `POST` | `/bridge/activate` | session | 10 per minute | Activate the bridge and nftables ruleset (watchdog rolls back if unverified). Needs `{"confirm": true}`. **Changes host networking on the real HAL** |
+| `POST` | `/bridge/deactivate` | session | 10 per minute | Deactivate the bridge. Needs `{"confirm": true}`; 409 when it could not be removed |
 | `GET` | `/capture` | session | default | Live capture: packets received, analysed and dropped, interface state, and each device's traffic since start |
 | `GET` | `/devices` | session | default | Device inventory with grace-period state, recent events and hourly traffic |
 | `GET` | `/devices/<device_id>` | session | default | One device |
@@ -61,7 +61,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/events/recent` | session | default | Recent live events (`limit`) |
 | `GET` | `/events/stream` | session | exempt | Server-Sent Events. The browser reconnects automatically on drop |
 | `GET` | `/feeds` | session | default | Threat-feed (blocklist) status |
-| `POST` | `/feeds/refresh` | session | default | Refresh due blocklists now (ignores the hourly retry back-off) and load them into the rules engine. With `SENTRYPI_FEEDS_AUTO_REFRESH` (default on in prod) this also happens daily on its own |
+| `POST` | `/feeds/refresh` | session | 10 per minute | Refresh due blocklists now (ignores the hourly retry back-off) and load them into the rules engine. With `SENTRYPI_FEEDS_AUTO_REFRESH` (default on in prod) this also happens daily on its own |
 | `GET` | `/geoip/<ip>` | session | default | Country of one address from the local GeoLite2 file only (never looked up online) |
 | `GET` | `/health` | public | default | Liveness and whether the seeded password still must be changed |
 | `GET` | `/map` | session | default | Outbound destinations by country, from local GeoIP data only (12.1/12.2) |

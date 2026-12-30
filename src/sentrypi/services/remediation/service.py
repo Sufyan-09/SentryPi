@@ -56,6 +56,8 @@ VALIDATION = {
 INVERSE = {
     "block_mac": "unblock_mac", "block_ip": "unblock_ip", "rate_limit": "unrate_limit", "dns_block": "unblock_dns",
 }
+# Blocks of one device, named by its address. The others name a website or undo something.
+DEVICE_BLOCKS = ("block_mac", "block_ip", "rate_limit")
 # An action in one of these may be in force, so it can be undone.
 UNDOABLE = ("executed", "uncertain")
 
@@ -91,6 +93,8 @@ class RemediationService:
         unavailable: str | None = None,
         guard: Callable[[str, str], str | None] = lambda action, target: None,
         ready: Callable[[str, dict[str, Any]], str | None] = lambda action, params: None,
+        owner: Callable[[str, str], str | None] = lambda action, target: None,
+        moved: Callable[[str, str, str], str | None] = lambda action, target, device_id: None,
     ) -> None:
         self.bridge = bridge
         self.pending = pending
@@ -106,6 +110,10 @@ class RemediationService:
         #: ``(action, params)`` -> why this block would have no effect right now, or None.
         #: Not asked for undoing: a rule that is left over can always be removed.
         self.ready = ready
+        #: ``(action, target)`` -> the id of the device that has this address now, or None.
+        self.owner = owner
+        #: ``(action, target, device_id)`` -> why the target is not (or no longer) that device, or None.
+        self.moved = moved
 
     # ------------------------------------------------------------------
     # step 1: request
@@ -138,12 +146,20 @@ class RemediationService:
                 raise InvalidTarget(f"{name} must be text")
         action_id = new_id("ra-")
         refusal = self._refusal(action, target)
-        if refusal is not None:
+        elsewhere = None
+        if refusal is None and action in DEVICE_BLOCKS:
+            # Bound to the device from here on: an address can pass to another one before the
+            # confirmation, and the block would hit that one.
+            device_id = device_id or self.owner(action, target)
+            elsewhere = self.moved(action, target, device_id) if device_id else None
+        if refusal is not None or elsewhere is not None:
             self.audit.append(
                 action_id=action_id, action=action, target=target, actor=actor, status="refused",
-                device_id=device_id, alert_id=alert_id, params=params, error=refusal, ts=now,
+                device_id=device_id, alert_id=alert_id, params=params, error=refusal or elsewhere, ts=now,
             )
-            raise ProtectedTarget(refusal)
+            if refusal is not None:
+                raise ProtectedTarget(refusal)
+            raise InvalidTarget(str(elsewhere))
         self._check_ready(action, params)
 
         token = new_token(16)
@@ -218,14 +234,19 @@ class RemediationService:
         """Internal. Callers must arrive via ``confirm`` (T-RM-05)."""
         self._deadline_check(record, now)
         refusal = self._refusal(record.action, record.target)
-        if refusal is not None:  # it became protected after the request
+        elsewhere = None
+        if refusal is None and record.action in DEVICE_BLOCKS and record.device_id:
+            elsewhere = self.moved(record.action, record.target, record.device_id)
+        if refusal is not None or elsewhere is not None:  # since the request
             if self.pending.transition(record.action_id, "pending", "refused"):
                 self.audit.append(
                     action_id=record.action_id, action=record.action, target=record.target, actor=actor,
                     status="refused", device_id=record.device_id, alert_id=record.alert_id,
-                    params=record.params, error=refusal, ts=now,
+                    params=record.params, error=refusal or elsewhere, ts=now,
                 )
-            raise ProtectedTarget(refusal)
+            if refusal is not None:
+                raise ProtectedTarget(refusal)
+            raise InvalidTarget(str(elsewhere))
         self._check_ready(record.action, record.params)
         if not self.pending.transition(record.action_id, "pending", "executing"):
             raise ConfirmationRequired(f"action {record.action_id} was already confirmed")

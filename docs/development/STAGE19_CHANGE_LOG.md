@@ -40,3 +40,29 @@ Test classes are in `tests/integration/test_engine_isolation.py` unless another 
 | DEV-19B-08 | "Not running" was all that was said about an engine: failed, missing, wrong version, unreadable and stalled looked alike | Twelve states from observations | `test_engine_state.py` |
 | OBS-19B-01 | A withdrawal that was never stored is forgotten by a restart | Remains: there is nowhere to keep it. The request fails with `not_stored` | |
 | OBS-19B-02 | The consent wording says that monitoring stops on withdrawal, which is not true for an engine outside SentryPi | Not changed: new wording asks everybody again. Decision for the project owner | |
+
+## 19C: authorization of active operations
+
+Test classes are in `tests/integration/test_active_operations.py`. On the 19B commit 94 of its 118 cases failed,
+most of them variants of DEV-19C-06.
+
+| ID | Defect on `25d6f44` | Correction | Tests |
+|---|---|---|---|
+| DEV-19C-01 | A port scan raised its alert although consent was withdrawn, or the address had moved, while it ran | The alert comes after both checks | `TestConsentEndsDuringAScan` |
+| DEV-19C-02 | Findings and alerts of a vulnerability scan were stored, and more lookups sent out, after consent ended during the lookups | Checked after each lookup; nothing is stored before the last | `TestConsentEndsDuringAScan` |
+| DEV-19C-03 | Manual, nightly and port scans could run at the same time against one device | One place for all scans | `TestOneScanAtATime` |
+| DEV-19C-04 | A block by address was applied to whichever device had the address when it was confirmed. A request could name one device and hit another | Bound to the device, checked at the request and at the confirmation | `TestBlocksAreBoundToTheirDevice` |
+| DEV-19C-05 | The bridge could be switched by one request without confirmation, record or limit, also twice at once | Explicit confirmation, record, limit, one at a time | `TestTheBridge` |
+| DEV-19C-06 | JSON that is not an object gave a 500 in 15 routes (13 have a case). An unreadable port list became the usual ports | 400 | `TestWhatIsSent` |
+| DEV-19C-07 | A new password of more than 72 bytes gave a 500 | 400 with the reason | `TestWhatIsSent` |
+| DEV-19C-08 | Vulnerability scans, requested or refused port scans, backups and list refreshes were not in the activity log | Recorded; a scan that cannot be recorded does not begin | `TestWhatIsWrittenDown` |
+| DEV-19C-09 | Refreshing the block lists changed the rules while a processing round could be reading them | Under the lock of the rounds | `test_a_backup_and_a_refresh_of_the_lists` |
+| DEV-19C-10 | `"enabled": "false"` switched the language model on, and an unknown mode in `onboarding/complete` gave a 500 | Corrected | `TestWhatIsSent` |
+| DEV-19C-11 | Entries of the activity log with the same time were listed in any order, so an action could seem to be in an earlier state | Ordered by time and number | `TestWhatIsWrittenDown` |
+| OBS-14C-01 | A test about an invalid confirmation token failed in Stage 14C; the original assertion is not known | **Unresolved.** Every way a token can be wrong now has a case of its own, and none reaches the bridge | `TestTheConfirmationToken` |
+| OBS-16D-05 | Flask's development server serves the console | Not changed, deferred | |
+| OBS-19C-01 | There are no accounts for co-owners and co-users, so consent and actions cannot be told apart by person | Not changed: missing functionality, decision for the project owner | |
+| OBS-19C-02 | Monitoring consent also permits vulnerability scans, by hand and at 02:00 | Not changed: a separate permission is a change of policy, decision for the project owner | |
+
+Two existing tests were adapted because the behaviour they describe was changed on purpose: `test_port_scans.py` expects
+the request in the log as well, and `test_a_bridge_that_could_not_be_removed_is_an_error` sends the confirmation.

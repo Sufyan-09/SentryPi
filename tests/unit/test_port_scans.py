@@ -82,8 +82,8 @@ class TestFlow:
         assert done["status"] == "done" and calls == [("192.168.1.40", [80, 443])]
         assert done["open_ports"] == [{"port": 80, "proto": "tcp", "service": "http", "product": "nginx", "version": "1.2"}]
         assert "confirm_token" not in done
-        assert audit.rows[0]["action"] == "port_scan" and audit.rows[0]["status"] == "completed"
-        assert audit.rows[0]["device_id"] == "dev-nas" and audit.rows[0]["target"] == "192.168.1.40"
+        assert [r["status"] for r in audit.rows] == ["requested", "completed"]
+        assert all((r["action"], r["device_id"], r["target"]) == ("port_scan", "dev-nas", "192.168.1.40") for r in audit.rows)
 
     def test_a_token_works_once(self):
         runs, _audit, _clock = _runs()
@@ -98,6 +98,7 @@ class TestFlow:
         request = runs.request(_device(), None, actor="admin")
         with pytest.raises(PortScanRefused):
             runs.confirm(request["scan_id"], "guess", actor="admin")
+        assert _audit.rows[-1]["status"] == "rejected"
         assert runs.get(request["scan_id"])["status"] == "awaiting_confirmation"
 
     def test_an_unconfirmed_request_expires(self):
@@ -117,7 +118,7 @@ class TestFlow:
         runs.confirm(request["scan_id"], request["confirm_token"], actor="admin")
         _finish(runs)
         assert runs.get(request["scan_id"])["status"] == "failed"
-        assert audit.rows[0]["status"] == "failed"
+        assert [r["status"] for r in audit.rows] == ["requested", "failed"]
 
 
 class TestRefusals:

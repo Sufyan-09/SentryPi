@@ -494,7 +494,7 @@ class TestEnforcementFailure:
 
     def test_a_bridge_that_could_not_be_removed_is_an_error(self, box, monkeypatch):
         monkeypatch.setattr(box.ctx.hal.bridge, "remove", lambda: (_ for _ in ()).throw(HalError("busy")))
-        answer = box.post("bridge/deactivate")
+        answer = box.post("bridge/deactivate", confirm=True)
         assert answer.status_code == 409 and answer.get_json()["error"]["code"] == "bridge_failed"
 
     @pytest.mark.parametrize("step", ["confirm", "rollback"])

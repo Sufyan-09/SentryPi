@@ -37,7 +37,7 @@ from sentrypi.core.events import (
     EV_SYSTEM,
     EventBus,
 )
-from sentrypi.core.ids import stable_id
+from sentrypi.core.ids import new_id, stable_id
 from sentrypi.core.models import (
     OPEN_ALERT_STATUSES,
     Device,
@@ -60,7 +60,12 @@ from sentrypi.services.backup import (
     upgrade,
     without_the_past,
 )
-from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
+from sentrypi.services.bridge.manager import (
+    BRIDGE_RULESET_PATH,
+    BridgeManager,
+    BridgeReport,
+    BridgeState,
+)
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.capture.destinations import DestinationTracker
 from sentrypi.services.capture.traffic import DeviceTraffic
@@ -74,10 +79,10 @@ from sentrypi.services.discovery.registry import (
 )
 from sentrypi.services.dns_security.adapter import DnsSecurityAdapter
 from sentrypi.services.engines import Engine
-from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
+from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver, RefreshReport
 from sentrypi.services.geomap import simulated_country
 from sentrypi.services.health.monitor import HealthMonitor
-from sentrypi.services.jobs import BackgroundJob
+from sentrypi.services.jobs import BackgroundJob, OneAtATime
 from sentrypi.services.llm.templates import APPLIANCE_ROLE
 from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
@@ -93,7 +98,12 @@ from sentrypi.services.soc.catalog import DetectionCatalog
 from sentrypi.services.soc.engine_state import KINDS, EngineWatch
 from sentrypi.services.suricata.adapter import SuricataAdapter
 from sentrypi.services.threatintel import ThreatIntelEnricher, ThreatIntelManager
-from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
+from sentrypi.services.vulnscan.scanner import (
+    CveClient,
+    ScanReport,
+    ScanScheduler,
+    VulnerabilityScanner,
+)
 from sentrypi.services.zeek.adapter import ZeekAdapter
 from sentrypi.settings import Settings
 from sentrypi.sim.ids_replay import SimulatedIdsFeed
@@ -117,6 +127,15 @@ from sentrypi.storage.retention import RetentionJob
 
 log = logging.getLogger(__name__)
 
+
+class OperationBusy(RuntimeError):
+    """The same kind of operation is running already."""
+
+
+class OperationRefused(RuntimeError):
+    """The operation is not allowed now; the message says why."""
+
+
 # Capture is intentionally batched: a tick that tries to process an unbounded
 # backlog stops being a tick. Overflow stays queued in the driver (and is counted
 # there) rather than being dropped silently by the application.
@@ -130,6 +149,8 @@ PASSIVE_NO_BLOCKING = (
     "SentryPi is only listening here (passive placement), so it cannot block traffic. "
     "Block the device on your router instead."
 )
+# How long the 02:00 scan waits for one that somebody started.
+NIGHTLY_SCAN_WAITS_S = 3600
 # How often the tick asks whether a blocklist is due. The refresh itself is daily.
 FEED_CHECK_S = 300
 # A clock that goes back further than this was set, not trimmed: rule windows start again.
@@ -398,6 +419,9 @@ class Application:
             guard=self._vulnerability_scan_refusal,
         )
         self.scan_scheduler = ScanScheduler(self.scanner, tz=self.tz)
+        #: Held by whichever scan is running now, of any kind.
+        self.scan_slot = OneAtATime()
+        self._bridge_switch = threading.Lock()
         # On-demand port scans of one device, confirmed by the owner (M06).
         self.port_scans = PortScanRuns(
             NmapAdapter(
@@ -408,6 +432,7 @@ class Application:
             ready=self.scan_blocked_reason,
             authorize=self._stale_target,
             clock=self.clock.now,
+            slot=self.scan_slot,
         )
         self.consent = ConsentLog(self.settings_repo, self.audit)
         self.consent_notice = ConsentNotice(settings.consent_file or settings.data_dir / "consent.json")
@@ -432,6 +457,8 @@ class Application:
             unavailable=PASSIVE_NO_BLOCKING if settings.topology == "passive" else None,
             guard=self.target_guard,
             ready=self._no_enforcement,
+            owner=self._holder_of,
+            moved=self._no_longer,
         )
 
         self.grace = GracePolicy(
@@ -1099,6 +1126,109 @@ class Application:
                 return f"{ip} is also recorded for {other.display_name}, which may be using it now"
         return None
 
+    def _holder_of(self, action: str, target: str) -> str | None:
+        """The device that this address belongs to now, or None (an address on the internet)."""
+        mac = target if action == "block_mac" else self.devices.holder_of_ip(target, 0)
+        device = self.devices.get_by_mac(mac) if mac else None
+        return device.device_id if device else None
+
+    def _no_longer(self, action: str, target: str, device_id: str) -> str | None:
+        """Why blocking ``target`` would not hit ``device_id``, or None."""
+        if action != "block_mac":
+            return self._stale_target(device_id, target)
+        device = self.devices.get(device_id)
+        if device is None:
+            return "this device is no longer registered"
+        return None if device.mac == target else f"{target} is not the address of {device.display_name}"
+
+    # ------------------------------------------------------------------
+    # operations that somebody asks for
+    # ------------------------------------------------------------------
+    def _record(self, action: str, status: str, *, actor: str, action_id: str, target: str = "",
+                **fields: Any) -> None:
+        self.audit.append(action_id=action_id, action=action, target=target, actor=actor, status=status,
+                          ts=self.clock.now(), **fields)
+
+    def record_operation(self, action: str, status: str, *, actor: str, **fields: Any) -> None:
+        """One line in the activity log for something that is over already."""
+        self._record(action, status, actor=actor, action_id=new_id("op-"), **fields)
+
+    def run_scan(self, devices: list[Device], *, actor: str, wait_s: float = 0) -> list[ScanReport]:
+        """The vulnerability scan, for whoever asks for it. One at a time, and written down.
+
+        The scanner judges every device again. The first line of the log comes before the first
+        packet: a scan that cannot be recorded does not begin.
+        """
+        if not self.scan_slot.take("vulnerability scan", wait_s=wait_s):
+            raise OperationBusy("Another scan is still running; try again when it finishes")
+        try:
+            blocked = self.scan_blocked_reason()  # it may have waited
+            one = devices[0] if len(devices) == 1 else None
+            about: dict[str, Any] = {
+                "action_id": new_id("sc-"), "target": (one.ip or "") if one else "",
+                "device_id": one.device_id if one else None, "params": {"devices": len(devices)},
+            }
+            if blocked:
+                self._record("vulnerability_scan", "refused", actor=actor, error=blocked, **about)
+                raise OperationRefused(blocked)
+            self._record("vulnerability_scan", "requested", actor=actor, **about)
+            reports = []
+            for device in devices:
+                now = self.clock.now()
+                try:
+                    report = self.scanner.scan_device(device, now=now)
+                    if not self.scan_blocked_reason():
+                        for detection in self.scanner.detections_for(report, device, now=now):
+                            self.pipeline.submit(detection, now=now)
+                except Exception as exc:  # noqa: BLE001 - one device must not stop the others
+                    log.exception("scan of %s failed", device.display_name)
+                    report = ScanReport(device_id=device.device_id, scanned=False, status="failed",
+                                        skipped_reason=f"{type(exc).__name__}: {exc}")
+                reports.append(report)
+            done = sum(r.scanned for r in reports)
+            none = bool(reports) and not done
+            status = "completed" if not none else "failed" if any(r.status == "failed" for r in reports) else "refused"
+            self._record(
+                "vulnerability_scan", status, actor=actor,
+                result=f"{done} of {len(reports)} device(s) scanned, {sum(len(r.findings) for r in reports)} finding(s)",
+                error=reports[0].skipped_reason if none else None, **about,
+            )
+            return reports
+        finally:
+            self.scan_slot.give_back()
+
+    def switch_bridge(self, on: bool, *, actor: str) -> tuple[BridgeReport | None, str | None]:
+        """Put the appliance into the traffic's path or take it out. Returns (report, error)."""
+        action = "bridge_activate" if on else "bridge_deactivate"
+        if not self._bridge_switch.acquire(blocking=False):
+            raise OperationBusy("The bridge is being switched already")
+        try:
+            action_id = new_id("br-")
+            self._record(action, "requested", actor=actor, action_id=action_id)
+            if on:
+                report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
+                error = None if report.state is BridgeState.ACTIVE else "; ".join(report.errors) or report.state.value
+            else:
+                report, error = None, self.bridge.deactivate()
+            self._record(action, "completed" if error is None else "failed", actor=actor, action_id=action_id,
+                         error=error)
+            if error is None and not on:
+                self.remediation.reconcile(self.clock.now())  # its rules went with it
+            return report, error
+        finally:
+            self._bridge_switch.release()
+
+    def refresh_feeds(self, *, actor: str) -> list[RefreshReport]:
+        """Fetch every block list now, because somebody asked."""
+        reports = self.feeds.refresh_due(self.clock.now(), force=True)
+        with self._round:  # the rules are read by the processing rounds
+            self.rules.load_blocklists(self.feeds.for_rules())
+        failed = [f"{r.name}: {r.error}" for r in reports if not r.ok]
+        self.record_operation(
+            "feeds_refresh", "failed" if reports and len(failed) == len(reports) else "completed", actor=actor,
+            result=f"{len(reports) - len(failed)} of {len(reports)} list(s) refreshed", error="; ".join(failed) or None)
+        return reports
+
     def _scan_ineligible(self, device: Device, now: float) -> str | None:
         """Why the vulnerability scan leaves this device out, or None (blueprint 9.1)."""
         if device.fragile:
@@ -1154,23 +1284,20 @@ class Application:
         eligible, skipped = self.scan_candidates(now)
         scanned = findings = 0
         errors: dict[str, str] = {}
-        for device in eligible:
-            try:
-                report = self.scanner.scan_device(device, now=now)
-            except Exception as exc:  # noqa: BLE001 - one device must not stop the run
-                errors[device.device_id] = f"{type(exc).__name__}: {exc}"
-                log.exception("nightly scan of %s failed", device.display_name)
-                continue
+        try:
+            reports = self.run_scan(eligible, actor="system", wait_s=NIGHTLY_SCAN_WAITS_S)
+        except (OperationBusy, OperationRefused) as exc:
+            log.info("nightly scan skipped: %s", exc)
+            self.last_scheduled_scan = {"ts": now, "skipped": str(exc)}
+            return
+        for report in reports:
             if report.status == "failed":
-                errors[device.device_id] = report.skipped_reason
-                continue
-            if not report.scanned:
-                skipped[device.device_id] = report.skipped_reason or "not scanned"
-                continue
-            scanned += 1
-            findings += len(report.findings)
-            for detection in self.scanner.detections_for(report, device, now=now):
-                self.pipeline.submit(detection, now=now)
+                errors[report.device_id] = report.skipped_reason
+            elif not report.scanned:
+                skipped[report.device_id] = report.skipped_reason or "not scanned"
+            else:
+                scanned += 1
+                findings += len(report.findings)
         self.last_scheduled_scan = {
             "ts": now, "scanned": scanned, "findings": findings,
             "skipped": skipped, "errors": errors,
