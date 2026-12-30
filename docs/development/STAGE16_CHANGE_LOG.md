@@ -340,6 +340,12 @@ From Stage 16D.1:
 40. SR-20: a silent victim at an address that is not protected gives only a low alert, without a push message.
     Repeaters that rewrite hardware addresses can look like a conflict.
 
+Noted while writing the final handover:
+
+41. The Isolation Forest is deferred, but an earlier version of it is part of `afd496b` and runs: it trains by itself
+    after 7 days with 500 clean snapshots of a device. Nothing in Stage 16 changed it. Whether it should be
+    switched off until it is validated is Lupin's decision.
+
 ## Open decisions
 
 The seven questions of the 16D handover are answered, see "Decisions". Open for later: when to build the
