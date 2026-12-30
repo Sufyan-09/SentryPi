@@ -24,8 +24,8 @@ const state = {
   countsAt: 0, // when they arrived, by this browser's clock
   capture: null, // packet capture state, pushed with system.status
   openDeviceId: null, // the device in the drawer
-  limits: {},
-  lastEventId: 0,
+  known: new Set(), // what has been loaded at least once; the rest is unknown, not empty
+  epoch: 0, // rises when the mode or the session changes: answers to older questions are dropped
 };
 
 /* Severity always carries an icon name AND a word (never colour alone).
@@ -40,6 +40,32 @@ const SEVERITY = {
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+/** The element, or one that is not on the page. A page kept open across an upgrade can lack a
+ * part that this script knows: writing to it goes nowhere, and the other parts still update. */
+const at = (sel, root = document) => $(sel, root) || document.createElement('div');
+
+/** Run one part of an update. If it fails, the parts after it still run. */
+function attempt(what, fn) {
+  try {
+    return fn();
+  } catch (error) {
+    console.error(`SentryPi console: ${what} failed`, error);
+    return undefined;
+  }
+}
+
+/** A banner above the page, made again if it is missing: a warning must not get lost with it. */
+function banner(id) {
+  const found = $(`#${id}`);
+  if (found) return found;
+  const box = el('div', { id, class: 'banner warning', hidden: true });
+  const below = $('#warnings') || $('main');
+  if (below) below.before(box);
+  else at('#app').prepend(box);
+  return box;
+}
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /* Build an inline sprite icon. Uses the SVG namespace explicitly because
@@ -105,7 +131,7 @@ function ago(ts) {
 
 function toast(message, kind = '') {
   const node = el('div', { class: `toast ${kind}` }, message);
-  $('#toasts').append(node);
+  at('#toasts').append(node);
   setTimeout(() => node.remove(), 6000);
   return node;
 }
@@ -130,6 +156,7 @@ function alertToast(alert) {
  * them can pace themselves without knowing about each other: the fewer are left, the
  * longer each waits, and the allowance lasts until it is renewed. */
 const RESERVED = 6; // left for what the person clicks
+const asked = new Map(); // path -> when it was last requested, by whatever part of the page
 const budgets = new Map(); // endpoint -> { left, renewed: when, by this browser's clock }
 
 function noteBudget(path, response) {
@@ -137,6 +164,12 @@ function noteBudget(path, response) {
   const seconds = Number(response.headers.get('Retry-After') ?? NaN);
   if (!Number.isFinite(left) || !Number.isFinite(seconds)) return;
   budgets.set(path.split('?')[0], { left: response.status === 429 ? 0 : left, renewed: Date.now() + seconds * 1000 });
+}
+
+/** The last few requests before the limit are for what cannot wait. */
+function nearLimit(path) {
+  const budget = budgets.get(path);
+  return Boolean(budget) && budget.renewed > Date.now() && budget.left <= RESERVED / 2;
 }
 
 /** How long to leave between two reloads of `path`: `ms`, or more when little is left. */
@@ -170,7 +203,8 @@ function throttle(fn, ms, path) {
   };
   function soon() {
     if (timer) return;
-    timer = setTimeout(run, Math.max(0, last + pace(path, ms) - Date.now()));
+    const latest = Math.max(last, asked.get(path) || 0);
+    timer = setTimeout(run, Math.max(0, latest + pace(path, ms) - Date.now()));
   }
   return soon;
 }
@@ -191,27 +225,113 @@ function cookie(name) {
   return null;
 }
 
-async function api(path, options = {}) {
+const TIMEOUT_MS = 20000;
+
+/** One request. `timeout` in ms. A rejected error has `status` when the server answered, and
+ * `unsure` when a change may or may not have been made because its answer never came. */
+async function api(path, { timeout = TIMEOUT_MS, ...options } = {}) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
   const method = (options.method || 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') {
+  const reads = method === 'GET' || method === 'HEAD';
+  if (!reads) {
     const csrf = cookie('sentrypi_csrf');
     if (csrf) headers['X-CSRF-Token'] = csrf;
   }
-  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+  if (method === 'GET') asked.set(path.split('?')[0], Date.now());
+  const epoch = state.epoch;
+  let response;
+  let text;
+  try {
+    response = await fetch(path, {
+      ...options, headers, credentials: 'same-origin', signal: AbortSignal.timeout(timeout),
+    });
+    text = await response.text();
+  } catch (cause) {
+    const error = new Error(cause.name === 'TimeoutError'
+      ? 'SentryPi did not answer in time.' : 'SentryPi could not be reached.');
+    error.unsure = !reads;
+    throw error;
+  }
   if (method === 'GET') noteBudget(path, response);
-  const text = await response.text();
   let body = null;
-  try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text }; }
-  if (!response.ok) {
-    const error = new Error((body && body.error && body.error.message) || `HTTP ${response.status}`);
+  let readable = true;
+  try { body = text ? JSON.parse(text) : null; } catch { readable = false; }
+  if (!response.ok || !readable) {
+    const error = new Error((body && body.error && body.error.message)
+      || (response.ok ? 'SentryPi sent an answer that could not be read.' : `SentryPi reported a problem (HTTP ${response.status}).`));
     error.status = response.status;
     error.retryMs = 1000 * (Number(response.headers.get('Retry-After')) || 10) + Math.random() * 1500;
     error.code = body && body.error && body.error.code;
     error.body = body;
+    if (error.status === 401 && state.authenticated && epoch === state.epoch) sessionEnded(error);
     throw error;
   }
   return body;
+}
+
+/* ── what is known, and how fresh it is ─────────────────────────── */
+
+const FAILING = new Map(); // part -> since when it could not be loaded
+const PART_NAMES = {
+  status: 'system state', alerts: 'alerts', counts: 'alert counts', devices: 'devices', map: 'map', setup: 'setup notes',
+};
+const STREAM_GRACE_MS = 15000; // a short interruption repairs itself without a word
+
+/** Load one part and show it. When that fails, what is on the page stays, marked as old. */
+async function load(part, path, use) {
+  const epoch = state.epoch;
+  let data;
+  try {
+    data = await api(path);
+  } catch (error) {
+    if (epoch === state.epoch) noteFailure(part, error);
+    throw error;
+  }
+  if (epoch !== state.epoch) return; // asked in the other mode, or before signing out
+  state.known.add(part);
+  FAILING.delete(part);
+  attempt(part, () => use(data));
+  renderFreshness();
+}
+
+function noteFailure(part, error) {
+  if (error.status === 401 || error.status === 429) return; // signed out; or only paced, and asked again
+  if (part === 'counts' && state.counts && Date.now() - state.countsAt < COUNTS_MAX_AGE_MS) return; // the stream has just sent them
+  if (!FAILING.has(part)) FAILING.set(part, Date.now());
+  renderFreshness();
+  if (part === 'alerts' && !state.known.has(part)) renderFeed(state.alerts);
+  if (part === 'devices' && !state.known.has(part)) { renderDevices(); renderQueue(); }
+  if (part === 'counts') renderCounts();
+  if (part === 'status' && !state.known.has(part)) renderVitals({});
+  renderDialCenter(null);
+}
+
+const clockTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** Since when this page may be behind the appliance, or null while it is up to date. */
+function staleSince() {
+  const times = ['alerts', 'devices'].filter((part) => FAILING.has(part)).map((part) => FAILING.get(part));
+  if (streamDownAt && Date.now() - streamDownAt > STREAM_GRACE_MS) times.push(streamDownAt);
+  return times.length ? Math.min(...times) : null;
+}
+
+function renderFreshness() {
+  const box = banner('data-note');
+  const cut = Boolean(streamDownAt) && Date.now() - streamDownAt > STREAM_GRACE_MS;
+  box.hidden = !state.authenticated || (!cut && !FAILING.size);
+  if (box.hidden) return;
+  const since = Math.min(...FAILING.values(), cut ? streamDownAt : Infinity);
+  const parts = [...FAILING.keys()].map((part) => PART_NAMES[part] || part);
+  box.replaceChildren(
+    el('strong', {}, cut ? 'The connection to SentryPi is interrupted' : 'Some information could not be refreshed'),
+    el('p', { class: 'small' }, (cut ? 'New alerts do not reach this page. ' : '')
+      + (parts.length ? `Not up to date: ${parts.join(', ')}. ` : '')
+      + `What you see may be older than ${clockTime(since)}. SentryPi is asked again until it answers.`));
+}
+
+/** What a list says while its content is unknown. */
+function notLoaded(part) {
+  return FAILING.has(part) ? `The ${PART_NAMES[part]} could not be loaded. This is not the same as none.` : 'Loading…';
 }
 
 /* ── authentication ─────────────────────────────────────────────── */
@@ -219,6 +339,12 @@ async function api(path, options = {}) {
 function show(view) {
   for (const id of ['login-view', 'password-view', 'app']) $(`#${id}`).hidden = true;
   if (view) $(`#${view}`).hidden = false;
+}
+
+function beginSession(session) {
+  state.epoch += 1;
+  state.authenticated = true;
+  state.session = session;
 }
 
 async function doLogin(form) {
@@ -230,18 +356,19 @@ async function doLogin(form) {
   };
   try {
     const result = await api('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) });
-    state.authenticated = true;
-    state.session = result.session;
+    at('#login-error').hidden = true;
+    form.reset();
+    beginSession(result.session);
     applyMode(result.session.mode || 'layman'); // syncs the toggle, not just the data
     await afterLogin();
   } catch (error) {
     if (error.code === 'totp_required') {
-      $('#totp-row').hidden = false;
-      $('#login-error').textContent = 'Enter the code from your authenticator app.';
+      at('#totp-row').hidden = false;
+      at('#login-error').textContent = 'Enter the code from your authenticator app.';
     } else {
-      $('#login-error').textContent = error.message;
+      at('#login-error').textContent = error.message;
     }
-    $('#login-error').hidden = false;
+    at('#login-error').hidden = false;
   }
 }
 
@@ -266,24 +393,24 @@ async function changePassword(form) {
     toast('Password updated.', 'ok');
     await afterLogin();
   } catch (error) {
-    $('#password-error').textContent = error.message;
-    $('#password-error').hidden = false;
+    at('#password-error').textContent = error.message;
+    at('#password-error').hidden = false;
   }
 }
 
 async function useRecoveryKey() {
-  const key = $('#login-form').elements.recovery.value;
+  const key = at('#login-form').elements.recovery.value;
   if (!key) return;
   try {
     const result = await api('/api/v1/auth/recovery', {
       method: 'POST', body: JSON.stringify({ key }),
     });
-    $('#login-error').hidden = true;
+    at('#login-error').hidden = true;
     toast(`Temporary password: ${result.temporary_password}. Sign in and change it.`, 'ok');
-    $('#login-form').elements.password.value = result.temporary_password;
+    at('#login-form').elements.password.value = result.temporary_password;
   } catch (error) {
-    $('#login-error').textContent = error.message;
-    $('#login-error').hidden = false;
+    at('#login-error').textContent = error.message;
+    at('#login-error').hidden = false;
   }
 }
 
@@ -311,55 +438,102 @@ function followVisibility() {
     return;
   }
   if (!stream) connectStream(); // reloads the alerts when it opens
+  else renderFreshness();
   const waiting = [...whenShown];
   whenShown.clear();
   waiting.forEach((soon) => soon());
 }
 
+let streamDownAt = null; // since when there is no live connection, or null
+let streamRetry = null;
+let streamRetries = 0;
+
+/** Try again later, once the server says that this session is still good. The browser does this
+ * itself after a broken connection, but gives up when the server answers with an error. */
+function reconnectLater() {
+  clearTimeout(streamRetry);
+  stream = null;
+  streamRetry = setTimeout(async () => {
+    if (!state.authenticated || stream) return;
+    if (document.hidden) return; // followVisibility() connects when the tab is shown
+    try {
+      await api('/api/v1/auth/session'); // a 401 leads to the sign-in page
+      if (state.authenticated && !stream) connectStream();
+    } catch {
+      if (state.authenticated) reconnectLater();
+    }
+  }, Math.min(30000, 1000 * 2 ** streamRetries));
+  streamRetries += 1;
+}
+
+const announced = new Set(); // alerts already announced: the stream may repeat one
+
 function connectStream() {
+  clearTimeout(streamRetry);
   if (stream) stream.close();
   // Same-origin EventSource sends the session cookie, so no credential goes in the URL.
-  // The stream is authenticated and mode-filtered server-side.
-  stream = new EventSource('/api/v1/events/stream', { withCredentials: true });
-  stream.addEventListener('hello', () => setStreamState('live', 'ok'));
-  stream.addEventListener('alert.new', (event) => {
-    const alert = JSON.parse(event.data);
-    announce('alert', { type: 'new', alert });
+  // The stream is authenticated and mode-filtered server-side, and follows a change of mode.
+  const source = new EventSource('/api/v1/events/stream', { withCredentials: true });
+  stream = source;
+  const on = (name, handle) => source.addEventListener(name, (event) => {
+    if (source === stream) attempt(name, () => handle(JSON.parse(event.data)));
+  });
+  on('hello', (hello) => followMode(hello.mode));
+  on('session.mode', ({ mode }) => followMode(mode));
+  on('session.ended', () => {
+    source.close();
+    streamRetries = 0;
+    reconnectLater(); // the answer says why, and leads to the sign-in page
+  });
+  on('alert.new', (alert) => {
     // The severity counts follow in alert.summary. For the feed, ask the server rather than
     // inserting the event's copy: the event can arrive after the owner has already resolved
     // that alert, and its stale "new" status would put a closed alert back in the open list.
     refreshAlertsSoon();
+    if (announced.has(alert.alert_id)) return;
+    announced.add(alert.alert_id);
+    if (announced.size > 1000) announced.delete(announced.values().next().value);
+    announce('alert', { type: 'new', alert });
     const exists = state.alerts.some((a) => a.alert_id === alert.alert_id);
     const hidden = state.alertFilter === 'open' && !OPEN_STATUSES.includes(alertStatus(alert));
     if (exists || hidden) return;
     if (alert.severity === 'high' || alert.severity === 'critical') alertToast(alert);
   });
-  stream.addEventListener('alert.summary', (event) => applyCounts(JSON.parse(event.data)));
-  stream.addEventListener('alert.translated', () => refreshAlertsSoon());
-  stream.addEventListener('alert.updated', (event) => {
-    announce('alert', { type: 'updated', alert: JSON.parse(event.data) });
+  on('alert.summary', applyCounts);
+  on('alert.translated', () => refreshAlertsSoon());
+  on('alert.updated', (alert) => {
     refreshAlertsSoon();
+    announce('alert', { type: 'updated', alert });
   });
-  stream.addEventListener('device.updated', () => refreshDevicesSoon());
-  stream.addEventListener('system.status', (event) => {
-    const payload = JSON.parse(event.data);
+  on('device.updated', () => refreshDevicesSoon());
+  on('system.status', (payload) => {
     if (payload.capture) state.capture = payload.capture;
-    renderVisibility();
-    renderVitals(payload);
-    if (!$('#dial').classList.contains('hovering')) renderDialCenter(null);
+    attempt('visibility note', renderVisibility);
+    if ('health' in payload) attempt('vitals', () => renderVitals(payload));
+    attempt('dial', () => { if (!at('#dial').classList.contains('hovering')) renderDialCenter(null); });
+    refreshServicesSoon();
   });
-  stream.addEventListener('error', () => {
+  source.addEventListener('error', () => {
+    if (source !== stream) return;
     streamLive = false;
+    streamDownAt = streamDownAt || Date.now();
     setStreamState('reconnecting', 'warn');
     announce('stream', { live: false });
+    if (source.readyState === EventSource.CLOSED) reconnectLater();
   });
-  stream.addEventListener('open', () => {
+  source.addEventListener('open', () => {
+    if (source !== stream) return;
     streamLive = true;
+    streamDownAt = null;
+    streamRetries = 0;
     setStreamState('live', 'ok');
+    renderFreshness();
+    renderDialCenter(null);
     announce('stream', { live: true });
     // What happened while the stream was down was not pushed to this page.
     refreshAlertsSoon();
     refreshDevicesSoon();
+    refreshServicesSoon();
   });
 }
 
@@ -389,19 +563,25 @@ function setStreamState(text, kind) {
 /* ── rendering ──────────────────────────────────────────────────── */
 
 function renderVitals(payload) {
-  const health = (payload && payload.health) || {};
-  const box = $('#vitals');
-  box.innerHTML = '';
-  if (health.unavailable) return;
-  const temp = health.cpu_temp_c; // null where there is no sensor
-  const disk = Number(health.disk_used_pct ?? 0);
-  if (Number.isFinite(temp)) {
-    box.append(el('span', { class: `pill ${temp >= 80 ? 'bad' : temp >= 70 ? 'warn' : ''}` }, `temp ${temp.toFixed(0)}°C`));
+  const health = payload && payload.health;
+  const box = at('#vitals');
+  if (!health || health.unavailable) {
+    box.replaceChildren(el('span', { class: 'pill warn' }, 'health unknown'));
+    return;
   }
-  box.append(
-    el('span', { class: `pill ${disk >= 90 ? 'bad' : disk >= 80 ? 'warn' : ''}` }, `disk ${disk.toFixed(0)}%`),
-    el('span', { class: `pill ${health.throttled ? 'bad' : 'ok'}` }, health.throttled ? 'throttled' : 'healthy'),
-  );
+  const temp = health.cpu_temp_c; // null where there is no sensor
+  const disk = health.disk_used_pct;
+  const pills = [];
+  if (Number.isFinite(temp)) {
+    pills.push(el('span', { class: `pill ${temp >= 80 ? 'bad' : temp >= 70 ? 'warn' : ''}` }, `temp ${temp.toFixed(0)}°C`));
+  }
+  if (Number.isFinite(disk)) {
+    pills.push(el('span', { class: `pill ${disk >= 90 ? 'bad' : disk >= 80 ? 'warn' : ''}` }, `disk ${disk.toFixed(0)}%`));
+  }
+  pills.push(health.throttled ? el('span', { class: 'pill bad' }, 'throttled')
+    : health.throttled === false ? el('span', { class: 'pill ok' }, 'not throttled')
+      : el('span', { class: 'pill' }, 'throttling unknown'));
+  box.replaceChildren(...pills);
 }
 
 /* The overview shows one alert in full and the rest as single lines, so the page asks for
@@ -409,13 +589,17 @@ function renderVitals(payload) {
 const FEED_LINES = 6;
 
 function renderFeed(alerts) {
-  const list = $('#alert-feed');
-  const more = $('#feed-more');
+  const list = at('#alert-feed');
+  const more = at('#feed-more');
   const hadFocus = list.contains(document.activeElement)
     ? document.activeElement.closest('[data-alert-id]')?.dataset.alertId : null;
   list.innerHTML = '';
   more.hidden = true;
   renderOverviewDial();
+  if (!state.known.has('alerts')) {
+    list.append(el('li', { class: 'empty-state' }, notLoaded('alerts')));
+    return;
+  }
   if (!alerts.length) {
     list.append(el('li', { class: 'empty-state' }, icon('shield-check'),
       state.alertFilter === 'open' ? 'Nothing needs you right now.' : 'Nothing has happened yet.'));
@@ -484,6 +668,24 @@ function alertRow(alert, onOpen = () => openAlertInFeed(alert.alert_id)) {
       el('span', { class: 'when' }, ago(alert.ts))));
 }
 
+/* What was observed, what it may mean and what to do are different things. The headings keep
+ * an explanation from reading like a finding. */
+const EXPLAINED = {
+  'WHAT HAPPENED': 'What SentryPi saw', 'WHY IT MATTERS': 'What it can mean', 'WHAT TO DO': 'What you can do',
+};
+
+function explanation(text) {
+  const parts = [];
+  for (const line of text.split('\n')) {
+    if (line.startsWith('Technical detail:')) continue;
+    const [, heading, rest] = line.match(/^(WHAT HAPPENED|WHY IT MATTERS|WHAT TO DO):\s*(.*)$/) || [];
+    if (heading) parts.push(el('dt', {}, EXPLAINED[heading]), el('dd', {}, rest));
+    else if (parts.length) parts[parts.length - 1].append(` ${line}`);
+    else parts.push(el('dd', {}, line));
+  }
+  return el('dl', { class: 'translation' }, parts);
+}
+
 /** One alert in full: what happened in plain words, and what the owner can do. */
 function alertItem(alert) {
   const status = alertStatus(alert);
@@ -491,12 +693,7 @@ function alertItem(alert) {
     el('div', { class: 'title' }, severityMark(alert.severity), el('span', { class: 'muted small' }, ago(alert.ts))),
     el('h3', {}, alertTitle(alert)));
   if (alert.translation) {
-    const body = alert.translation
-      .split('\n')
-      .filter((line) => !line.startsWith('Technical detail:'))
-      .join('\n')
-      .replace(/^(WHAT HAPPENED|WHY IT MATTERS|WHAT TO DO):\s*/gm, '');
-    item.append(el('p', { class: 'translation' }, body));
+    item.append(explanation(alert.translation));
   } else if (alert.description) {
     item.append(el('p', { class: 'translation' }, alert.description));
   } else if (alert.translation_status === 'pending') {
@@ -527,7 +724,12 @@ function alertItem(alert) {
     buttons.push(el('button', {
       class: 'primary',
       onclick: async () => {
-        await api(`/api/v1/alerts/${alert.alert_id}/acknowledge`, { method: 'POST', body: '{}' });
+        try {
+          await api(`/api/v1/alerts/${alert.alert_id}/acknowledge`, { method: 'POST', body: '{}' });
+        } catch (error) {
+          toast(error.message, 'error');
+          return;
+        }
         alert.acknowledged = true;
         alert.status = 'acknowledged';
         renderFeed(state.alerts);
@@ -553,7 +755,7 @@ function alertItem(alert) {
 function renderOverviewDial(hovered = null) {
   const now = serverNow();
   if (!hovered) {
-    renderDial($('#dial'), {
+    renderDial(at('#dial'), {
       now,
       alerts: state.alerts.map((a) => ({ id: a.alert_id, ts: Number(a.ts), severity: a.severity, title: alertTitle(a) })),
       onPick: openAlertInFeed,
@@ -564,7 +766,7 @@ function renderOverviewDial(hovered = null) {
 }
 
 function renderDialCenter(alert) {
-  const box = $('#dial-center');
+  const box = at('#dial-center');
   if (alert) {
     const at = new Date(alert.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     box.replaceChildren(
@@ -572,18 +774,37 @@ function renderDialCenter(alert) {
       el('div', { class: 'dial-sub' }, `${(SEVERITY[alert.severity] || SEVERITY.info).label}, ${at}`));
     return;
   }
-  const waiting = state.alerts.filter((a) => alertStatus(a) === 'new').length;
+  if (!state.known.has('alerts')) {
+    const failed = FAILING.has('alerts');
+    box.replaceChildren(el('div', { class: 'dial-figure word' }, failed ? 'Not known' : 'Loading'),
+      el('div', { class: 'dial-sub' }, failed ? 'SentryPi did not send its alerts' : ''));
+    return;
+  }
+  const waiting = alertsWaiting();
   const devices = state.devices.length;
   const trouble = captureTrouble();
   const partial = !trouble && hearsOnlyPart();
-  const watching = trouble || (partial ? 'Traffic between your devices may not reach SentryPi'
-    : `Watching ${devices} device${devices === 1 ? '' : 's'}`);
+  const stale = staleSince();
+  const watching = stale ? `Not up to date since ${clockTime(stale)}`
+    : trouble || (partial ? 'Traffic between your devices may not reach SentryPi'
+      : !state.capture ? 'It is not known whether SentryPi hears your network'
+        : !state.known.has('devices') ? 'The devices are not known yet'
+          : `Watching ${devices} device${devices === 1 ? '' : 's'}`);
   box.replaceChildren(...(waiting
     ? [el('div', { class: 'dial-figure' }, waiting >= 100 ? '99+' : String(waiting)),
       el('div', { class: 'dial-title' }, waiting === 1 ? 'alert needs you' : 'alerts need you')]
-    // Silence only means "quiet" while packets can be heard.
-    : [el('div', { class: 'dial-figure word' }, trouble ? 'Not listening' : partial ? 'Partial view' : 'All quiet')]),
+    // Silence only means "quiet" while packets can be heard and this page is told about them.
+    : [el('div', { class: 'dial-figure word' }, stale || !state.capture ? 'Not known'
+      : trouble ? 'Not listening' : partial ? 'Partial view' : 'All quiet')]),
   el('div', { class: 'dial-sub' }, watching));
+}
+
+/** Alerts nobody has looked at. The list holds the newest 100 of what its filter lets through. */
+function alertsWaiting() {
+  const listed = state.alerts.filter((a) => alertStatus(a) === 'new').length;
+  const complete = state.alertFilter === 'open' && state.alerts.length < ALERTS_LISTED;
+  const unread = state.counts && state.counts.unread;
+  return complete || !unread ? listed : Object.values(unread).reduce((sum, n) => sum + n, 0);
 }
 
 /** What stops SentryPi from hearing the network, in plain words, or null. */
@@ -601,7 +822,7 @@ function hearsOnlyPart() {
 }
 
 function renderVisibility() {
-  const box = $('#visibility-note');
+  const box = banner('visibility-note');
   box.hidden = !hearsOnlyPart();
   if (box.hidden) return;
   const { title, detail } = state.capture.visibility;
@@ -622,8 +843,10 @@ function alertStatus(alert) {
   return alert.status || (alert.acknowledged ? 'acknowledged' : 'new');
 }
 
+const ALERTS_LISTED = 100;
+
 function alertsUrl() {
-  return `/api/v1/alerts?limit=100&status=${state.alertFilter}`;
+  return `/api/v1/alerts?limit=${ALERTS_LISTED}&status=${state.alertFilter}`;
 }
 
 async function setAlertStatus(alert, body, message) {
@@ -632,13 +855,14 @@ async function setAlertStatus(alert, body, message) {
       method: 'POST',
       body: JSON.stringify(body),
     });
-    toast(message, 'ok');
-    await Promise.all([refreshAlerts(), refreshMutes()]);
-    return true;
   } catch (error) {
     toast(error.message, 'error');
     return false;
   }
+  toast(message, 'ok');
+  // It is done, also when the lists cannot be loaded again right now.
+  await Promise.allSettled([refreshAlerts(), refreshMutes()]);
+  return true;
 }
 
 function dismissAlert(alert) {
@@ -649,9 +873,9 @@ function dismissAlert(alert) {
     el('option', { value: '168' }, 'Also mute this kind for 7 days'));
   const note = el('input', { name: 'note', maxlength: '200', placeholder: 'e.g. that was me testing' });
 
-  $('#modal-title').textContent = 'Dismiss this alert';
-  $('#modal-body').innerHTML = '';
-  $('#modal-body').append(
+  at('#modal-title').textContent = 'Dismiss this alert';
+  at('#modal-body').innerHTML = '';
+  at('#modal-body').append(
     el('p', {}, alert.title),
     el('p', { class: 'muted small' },
       'Dismissing closes the alert but keeps it on record. A mute applies to the same kind of '
@@ -659,13 +883,13 @@ function dismissAlert(alert) {
     alert.can_mute === false ? null : el('label', {}, 'Similar alerts', mute),
     el('label', {}, 'Note (optional)', note),
   );
-  const confirmButton = $('#modal-confirm');
+  const confirmButton = at('#modal-confirm');
   confirmButton.textContent = 'Dismiss';
   // Dismissing changes nothing on the network, so it is not styled as destructive.
   confirmButton.className = 'primary';
   confirmButton.disabled = false;
-  const close = () => { $('#modal').hidden = true; confirmButton.className = 'danger'; };
-  $('#modal-cancel').onclick = close;
+  const close = () => { at('#modal').hidden = true; confirmButton.className = 'danger'; };
+  at('#modal-cancel').onclick = close;
   confirmButton.onclick = async () => {
     confirmButton.disabled = true;
     const hours = Number(mute.value) || 0;
@@ -677,7 +901,7 @@ function dismissAlert(alert) {
     confirmButton.disabled = false;
     if (ok) close();
   };
-  $('#modal').hidden = false;
+  at('#modal').hidden = false;
 }
 
 async function refreshMutes() {
@@ -736,8 +960,18 @@ function sparkline(series) {
   return svg;
 }
 
+/* Home mode says what a state means for the owner; Professional mode names it as the API does. */
+const TRUST_WORDS = {
+  new: 'new', unknown: 'not reviewed', verified: 'confirmed', fragile: 'sensitive', ignored: 'ignored',
+};
+const trustWord = (trust) => (state.mode === 'pro' ? trust : TRUST_WORDS[trust] || trust);
+
 function renderDevices() {
-  const grid = $('#device-grid');
+  const grid = at('#device-grid');
+  if (!state.known.has('devices')) {
+    grid.replaceChildren(el('div', { class: 'empty-state' }, notLoaded('devices')));
+    return;
+  }
   if (!state.devices.length) {
     grid.replaceChildren(el('div', { class: 'empty-state' }, 'No devices seen yet.'));
     return;
@@ -755,7 +989,7 @@ function renderDevices() {
         el('div', { class: 'muted small' }, device.is_appliance ? `this SentryPi, ${seen}` : seen)),
       sparkline((device.traffic && device.traffic.series) || []),
       el('div', {},
-        el('span', { class: `trust ${device.trust}` }, device.trust),
+        el('span', { class: `trust ${device.trust}` }, trustWord(device.trust)),
         device.fragile ? el('div', { class: 'muted small', title: device.fragile_reason || 'flagged fragile' }, 'never scanned') : null)));
   }
   if (hadFocus) grid.querySelector(`[data-device-id="${CSS.escape(hadFocus)}"]`)?.focus({ preventScroll: true });
@@ -776,26 +1010,29 @@ function deviceIcon(device) {
 }
 
 function renderCounts() {
-  const counts = state.counts || {};
-  const box = $('#severity-counts');
+  const box = at('#severity-counts');
   box.innerHTML = '';
   for (const level of ['critical', 'high', 'medium', 'low', 'info']) {
-    const n = (counts.last_24h && counts.last_24h[level]) || 0;
+    const n = state.counts ? state.counts.last_24h[level] || 0 : null;
     box.append(el('span', { class: `count sev-${level}${n ? ' some' : ''}` },
-      icon(SEVERITY[level].icon), el('b', {}, String(n)), SEVERITY[level].label));
+      icon(SEVERITY[level].icon), el('b', { title: n === null ? 'not known' : null }, n === null ? '–' : String(n)), SEVERITY[level].label));
   }
-  const dev = $('#device-counts');
+  const dev = at('#device-counts');
   dev.innerHTML = '';
   const byTrust = {};
   for (const d of state.devices) byTrust[d.trust] = (byTrust[d.trust] || 0) + 1;
   for (const [key, value] of Object.entries(byTrust)) {
-    dev.append(el('span', { class: 'count' }, el('b', {}, String(value)), key));
+    dev.append(el('span', { class: 'count' }, el('b', {}, String(value)), trustWord(key)));
   }
 }
 
 function renderQueue() {
-  const list = $('#queue-feed');
+  const list = at('#queue-feed');
   list.innerHTML = '';
+  if (!state.known.has('devices')) {
+    list.append(el('li', { class: 'empty' }, notLoaded('devices')));
+    return;
+  }
   const pending = state.devices.filter((d) => d.trust === 'new' || d.trust === 'unknown');
   if (!pending.length) {
     list.append(el('li', { class: 'empty' }, 'No new devices. Everything here has been reviewed.'));
@@ -830,26 +1067,33 @@ async function verifyDevice(deviceId, trusted) {
 
 /* ── device drawer ──────────────────────────────────────────────── */
 
+let drawerGeneration = 0;
+
 async function openDevice(deviceId) {
-  const drawer = $('#device-drawer');
-  const body = $('#drawer-body');
+  const drawer = at('#device-drawer');
+  const body = at('#drawer-body');
   body.innerHTML = '';
   drawer.hidden = false;
   drawer.setAttribute('aria-hidden', 'false');
-  $('#drawer-backdrop').hidden = false;
-  $('#drawer-title').textContent = 'Loading…';
+  at('#drawer-backdrop').hidden = false;
+  at('#drawer-title').textContent = 'Loading…';
 
+  const epoch = state.epoch;
+  const asked = ++drawerGeneration;
   let device;
   try {
     device = await api(`/api/v1/devices/${deviceId}`);
   } catch (error) {
+    if (asked !== drawerGeneration || epoch !== state.epoch) return;
     toast(error.message, 'error');
     closeDrawer();
     return;
   }
+  // Closed, another device opened, or the mode changed while the answer was on its way.
+  if (asked !== drawerGeneration || epoch !== state.epoch) return;
 
   state.openDeviceId = deviceId;
-  $('#drawer-title').textContent = device.display_name;
+  at('#drawer-title').textContent = device.display_name;
   body.append(el('div', { id: 'drawer-live' }, deviceLive(device)));
 
   if (device.traffic && device.traffic.series && device.traffic.series.length) {
@@ -866,7 +1110,10 @@ async function openDevice(deviceId) {
         : `Still learning (${device.model.clean_snapshots} clean samples so far). Alerts will start once there is enough normal behaviour.`));
   }
 
-  if (state.mode === 'pro' && (device.findings || []).length) {
+  if (state.mode === 'pro' && !(device.findings || []).length) {
+    body.append(el('h3', {}, 'Known issues'), el('p', { class: 'muted small' },
+      'None stored. A device that was never checked for weaknesses has none stored either.'));
+  } else if (state.mode === 'pro') {
     body.append(el('h3', {}, 'Known issues'));
     const list = el('ul', { class: 'feed compact' });
     for (const finding of device.findings) {
@@ -900,7 +1147,7 @@ async function openDevice(deviceId) {
   }
   for (const [label, action, target] of targets) {
     actions.append(el('button', {
-      onclick: () => requestRemediation(action, target, device.device_id, label),
+      onclick: () => requestRemediation(action, target, device.device_id, label, null, device.display_name),
     }, label));
   }
   body.append(actions,
@@ -925,11 +1172,15 @@ async function openDevice(deviceId) {
 function deviceLive(device) {
   const pro = state.mode === 'pro';
   const facts = [
-    ['Status', device.trust],
+    ['Status', trustWord(device.trust)],
     ['First seen', ago(device.first_seen)],
     ['Last seen', ago(device.last_seen)],
   ];
   if (device.is_appliance) facts.push(['Role', 'This SentryPi itself']);
+  if (!pro) {
+    const kind = String(device.device_class || 'unknown').replace(/_/g, ' ');
+    facts.push(['Kind', kind === 'unknown' ? 'Not identified' : `Looks like: ${kind}`]);
+  }
   if (pro) {
     facts.push(['MAC', device.mac], ['Address', device.ip || '—'],
       ['Manufacturer', device.vendor || 'not identified'],
@@ -955,8 +1206,9 @@ function deviceLive(device) {
 async function refreshDrawer() {
   const deviceId = state.openDeviceId;
   if (!deviceId) return;
+  const epoch = state.epoch;
   const device = await api(`/api/v1/devices/${deviceId}`);
-  if (state.openDeviceId === deviceId) $('#drawer-live')?.replaceChildren(deviceLive(device));
+  if (state.openDeviceId === deviceId && epoch === state.epoch) $('#drawer-live')?.replaceChildren(deviceLive(device));
 }
 
 /* ── on-demand port scan: request, confirm, then follow it ───────── */
@@ -973,20 +1225,20 @@ async function requestPortScan(device, statusEl) {
     statusEl.append(el('p', { class: 'muted' }, error.message));
     return;
   }
-  $('#modal-title').textContent = 'Check open ports';
-  $('#modal-body').innerHTML = '';
-  $('#modal-body').append(
+  at('#modal-title').textContent = 'Check open ports';
+  at('#modal-body').innerHTML = '';
+  at('#modal-body').append(
     el('p', {}, `SentryPi will probe ${request.ports.length} common ports on ${device.display_name}.`),
     el('p', { class: 'muted small' },
       'This sends connection attempts to the device and takes up to a minute. It changes nothing '
       + 'on the device. The scan is written to the activity log.'),
   );
-  const confirmButton = $('#modal-confirm');
+  const confirmButton = at('#modal-confirm');
   confirmButton.textContent = 'Start scan';
   confirmButton.className = 'primary';
   confirmButton.disabled = false;
-  const close = () => { $('#modal').hidden = true; confirmButton.className = 'danger'; };
-  $('#modal-cancel').onclick = close;
+  const close = () => { at('#modal').hidden = true; confirmButton.className = 'danger'; };
+  at('#modal-cancel').onclick = close;
   confirmButton.onclick = async () => {
     confirmButton.disabled = true;
     try {
@@ -1002,7 +1254,7 @@ async function requestPortScan(device, statusEl) {
       confirmButton.disabled = false;
     }
   };
-  $('#modal').hidden = false;
+  at('#modal').hidden = false;
 }
 
 async function followPortScan(scanId, statusEl) {
@@ -1106,7 +1358,7 @@ async function showAlertFromDrawer(alert) {
   selectTab('overview');
   if (!OPEN_STATUSES.includes(alertStatus(alert)) && state.alertFilter === 'open') {
     state.alertFilter = 'all';
-    $('#alert-filter').value = 'all';
+    at('#alert-filter').value = 'all';
   }
   state.openAlert = alert.alert_id;
   await refreshAlerts().catch(() => {});
@@ -1115,9 +1367,9 @@ async function showAlertFromDrawer(alert) {
 
 function closeDrawer() {
   state.openDeviceId = null;
-  $('#device-drawer').hidden = true;
-  $('#device-drawer').setAttribute('aria-hidden', 'true');
-  $('#drawer-backdrop').hidden = true;
+  at('#device-drawer').hidden = true;
+  at('#device-drawer').setAttribute('aria-hidden', 'true');
+  at('#drawer-backdrop').hidden = true;
 }
 
 /* ── remediation (two-phase) ────────────────────────────────────── */
@@ -1128,7 +1380,8 @@ function blockingUnavailable() {
     ? 'SentryPi only listens on this network, so it cannot block. Use your router to cut a device off.' : null;
 }
 
-async function requestRemediation(action, target, deviceId, label, alertId) {
+/** `target` is undefined in Home mode, which is never shown an address: the server finds it by the device. */
+async function requestRemediation(action, target, deviceId, label, alertId, deviceName) {
   let request;
   try {
     request = await api('/api/v1/remediation/request', {
@@ -1146,22 +1399,22 @@ async function requestRemediation(action, target, deviceId, label, alertId) {
     rate_limit: 'This device will be slowed down but will stay connected.',
   }[action] || 'This changes how the device can use the network.';
 
-  $('#modal-title').textContent = label;
-  $('#modal-body').innerHTML = '';
-  $('#modal-body').append(
+  at('#modal-title').textContent = label;
+  at('#modal-body').innerHTML = '';
+  at('#modal-body').append(
     el('p', {}, summary),
     el('p', { class: 'muted small' },
-      `Target: ${target}. The change is recorded against your account.`),
+      `Target: ${state.mode === 'pro' && target ? target : deviceName || 'this device'}. The change is recorded against your account.`),
     el('p', { class: 'muted small' },
       'If you are not in the same room as the device, consider whether you can undo this easily.'),
   );
 
-  const confirmButton = $('#modal-confirm');
-  const cancelButton = $('#modal-cancel');
+  const confirmButton = at('#modal-confirm');
+  const cancelButton = at('#modal-cancel');
   confirmButton.textContent = 'Confirm and apply';
   confirmButton.disabled = false;
 
-  const close = () => { $('#modal').hidden = true; };
+  const close = () => { at('#modal').hidden = true; };
   cancelButton.onclick = close;
   confirmButton.onclick = async () => {
     confirmButton.disabled = true;
@@ -1171,64 +1424,161 @@ async function requestRemediation(action, target, deviceId, label, alertId) {
         body: JSON.stringify({ action_id: request.action_id, confirm_token: request.confirm_token }),
       });
       close();
-      if (result.ok) toast('Applied. You can undo this from the activity log.', 'ok');
+      if (result.ok) toast('Applied. You can undo this in the activity log.', 'ok');
       else toast(result.error || 'The action could not be applied.', 'error');
       await refreshAudit();
     } catch (error) {
-      toast(error.message, 'error');
+      toast(error.unsure ? `${error.message} Look in the activity log whether it was applied before you try again.` : error.message, 'error');
     } finally {
       confirmButton.disabled = false;
     }
   };
-  $('#modal').hidden = false;
+  at('#modal').hidden = false;
 }
 
 /* ── audit ──────────────────────────────────────────────────────── */
 
+const ACTION_WORDS = {
+  block_mac: 'Block device', block_ip: 'Block address', rate_limit: 'Slow down', dns_block: 'Block website',
+  unblock: 'Unblock', unblock_mac: 'Unblock device', unblock_ip: 'Unblock address',
+  unrate_limit: 'Full speed again', unblock_dns: 'Unblock website',
+};
+const actionWord = (action) => (state.mode === 'pro' ? action : ACTION_WORDS[action] || action);
+/** Home mode is given the device's name and no address. */
+const actionTarget = (entry) => [entry.target, entry.device_name].filter(Boolean).join(' · ') || 'a device that is no longer listed';
+
 async function refreshAudit() {
-  try {
-    const [history, verification, pending] = await Promise.all([
-      api('/api/v1/remediation/history?limit=100'),
-      api('/api/v1/remediation/audit-verify'),
-      api('/api/v1/remediation/pending'),
-    ]);
-    $('#audit-integrity').textContent = verification.ok
-      ? `chain verified (${verification.entries} entries)` : `chain broken at row ${verification.first_bad_row}`;
-    $('#audit-integrity').className = `pill ${verification.ok ? 'ok' : 'bad'}`;
+  const epoch = state.epoch;
+  const [history, verification, pending] = await Promise.allSettled([
+    api('/api/v1/remediation/history?limit=100'),
+    api('/api/v1/remediation/audit-verify'),
+    api('/api/v1/remediation/pending'),
+  ]);
+  if (epoch !== state.epoch) return;
 
-    const rows = $('#audit-rows');
-    rows.innerHTML = '';
-    if (!history.length) {
-      rows.append(el('tr', {}, el('td', { colspan: '5', class: 'empty' }, 'No actions taken yet.')));
-    }
-    for (const entry of history) {
-      rows.append(el('tr', {},
-        el('td', {}, ago(entry.ts)),
-        el('td', {}, entry.action),
-        el('td', {}, entry.target),
-        el('td', {}, entry.actor),
-        el('td', {}, entry.status)));
-    }
+  const integrity = at('#audit-integrity');
+  const checked = verification.value;
+  integrity.textContent = !checked ? 'chain not checked: SentryPi did not answer'
+    : checked.ok ? `chain verified (${checked.entries} entries)` : `chain broken at row ${checked.first_bad_row}`;
+  integrity.className = `pill ${!checked ? 'warn' : checked.ok ? 'ok' : 'bad'}`;
 
-    const list = $('#pending-feed');
-    list.innerHTML = '';
-    if (!pending.length) {
-      list.append(el('li', { class: 'empty' }, 'No actions are waiting for confirmation.'));
-    }
-    for (const item of pending) {
-      list.append(el('li', {},
-        el('div', { class: 'title' },
-          el('strong', {}, `${item.action} → ${item.target}`),
-          el('span', { class: 'muted small' }, ago(item.requested_ts))),
-        el('p', { class: 'muted small' }, `Requested by ${item.requested_by}. Expires if not confirmed.`)));
-    }
-  } catch { /* the audit tab is not critical */ }
+  const rows = at('#audit-rows');
+  const row = (text) => el('tr', {}, el('td', { colspan: '6', class: 'empty' }, text));
+  if (history.value) {
+    const undone = new Set(history.value.filter((e) => e.status === 'rolled_back').map((e) => e.action_id));
+    rows.replaceChildren(...history.value.map((entry) => el('tr', {},
+      el('td', {}, ago(entry.ts)),
+      el('td', {}, actionWord(entry.action)),
+      el('td', {}, actionTarget(entry)),
+      el('td', {}, entry.actor),
+      el('td', {}, entry.status.replace(/_/g, ' '), entry.error ? el('div', { class: 'muted small' }, entry.error) : null),
+      el('td', {}, entry.status === 'executed' && UNDOABLE.includes(entry.action) && !undone.has(entry.action_id) && !blockingUnavailable()
+        ? el('button', { class: 'ghost small', onclick: () => undoAction(entry) }, 'Undo…') : null))));
+    if (!history.value.length) rows.append(row('No actions taken yet.'));
+  } else {
+    // Nothing is known now, and an old list must not pass for the current one.
+    rows.replaceChildren(row('The activity log could not be loaded. Open this page again to retry.'));
+  }
+
+  const list = at('#pending-feed');
+  if (!pending.value) {
+    list.replaceChildren(el('li', { class: 'empty' }, 'It is not known whether actions are waiting: SentryPi did not answer.'));
+  } else if (!pending.value.length) {
+    list.replaceChildren(el('li', { class: 'empty' }, 'No actions are waiting for confirmation.'));
+  } else {
+    list.replaceChildren(...pending.value.map((item) => el('li', {},
+      el('div', { class: 'title' },
+        el('strong', {}, `${actionWord(item.action)}: ${actionTarget(item)}`),
+        el('span', { class: 'muted small' }, ago(item.requested_ts))),
+      el('p', { class: 'muted small' }, `Requested by ${item.requested_by}. Expires if not confirmed.`))));
+  }
 }
+
+const UNDOABLE = ['block_mac', 'block_ip', 'rate_limit', 'dns_block'];
+
+function undoAction(entry) {
+  at('#modal-title').textContent = 'Undo this action';
+  at('#modal-body').replaceChildren(
+    el('p', {}, `${actionWord(entry.action)}: ${actionTarget(entry)}.`),
+    el('p', { class: 'muted small' }, 'The device can use the network again as before. This is written to the activity log.'));
+  const confirmButton = at('#modal-confirm');
+  confirmButton.textContent = 'Undo it';
+  confirmButton.disabled = false;
+  const close = () => { at('#modal').hidden = true; };
+  at('#modal-cancel').onclick = close;
+  confirmButton.onclick = async () => {
+    confirmButton.disabled = true;
+    try {
+      await api('/api/v1/remediation/rollback', {
+        method: 'POST', body: JSON.stringify({ action_id: entry.action_id }), timeout: 60000,
+      });
+      close();
+      toast('Undone.', 'ok');
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      confirmButton.disabled = false;
+      refreshAudit();
+    }
+  };
+  at('#modal').hidden = false;
+}
+
+/* ── services: what each part of SentryPi is doing ──────────────── */
+
+const SERVICE_WORDS = {
+  operational: ['working', 'ok'], learning: ['learning', ''], degraded: ['limited', 'warn'],
+  unverified: ['not confirmed', 'warn'], unavailable: ['not working', 'bad'], disabled: ['off', ''],
+  simulated: ['example data', 'warn'],
+};
+
+function serviceState(name) {
+  const [word, kind] = SERVICE_WORDS[name] || [name, 'warn'];
+  return el('span', { class: `pill ${kind}` }, word);
+}
+
+/** What an engine did with the records it was given. Only what differs from zero, and the total. */
+function serviceCounters(counters) {
+  return (counters || []).filter((c) => c.value || c.id === 'received')
+    .map((c) => `${c.label}: ${Number(c.value).toLocaleString()}`).join(' · ');
+}
+
+async function refreshServices() {
+  const epoch = state.epoch;
+  const list = at('#services-list');
+  let services;
+  try {
+    ({ services } = await api('/api/v1/services'));
+  } catch (error) {
+    if (epoch === state.epoch && error.status !== 429) {
+      list.replaceChildren(el('li', { class: 'empty' }, 'It is not known which parts are working: SentryPi did not answer.'));
+    }
+    throw error;
+  }
+  if (epoch !== state.epoch) return;
+  list.replaceChildren(...services.map((s) => el('li', { 'data-service': s.id, 'data-state': s.state },
+    el('div', { class: 'title' }, el('strong', {}, s.name), serviceState(s.state)),
+    el('p', { class: 'muted small' }, state.mode === 'pro' ? s.detail : s.summary),
+    serviceCounters(s.counters) ? el('p', { class: 'muted small' }, serviceCounters(s.counters)) : null,
+    s.last_error ? el('p', { class: 'muted small' }, `Last problem: ${s.last_error}`) : null)));
+
+  // Capture has its own notes. Rules that wait for a list are normal on a new appliance.
+  const trouble = services.filter((s) => s.id !== 'capture'
+    && (s.state === 'unavailable' || (s.state === 'degraded' && s.id !== 'rules')));
+  const box = banner('service-note');
+  box.hidden = !trouble.length;
+  box.replaceChildren(el('strong', {}, trouble.length === 1 ? 'A part of SentryPi needs attention' : 'Parts of SentryPi need attention'),
+    ...trouble.map((s) => el('p', { class: 'small' }, `${s.name}: ${state.mode === 'pro' ? s.detail : s.summary}`)));
+}
+
+const refreshServicesSoon = throttle(refreshServices, 20000, '/api/v1/services');
 
 /* ── system ─────────────────────────────────────────────────────── */
 
 async function refreshCapture() {
+  const epoch = state.epoch;
   const { source: c, now } = await api('/api/v1/capture');
+  if (epoch !== state.epoch) return;
   noteServerNow(now);
   state.capture = c;
   renderVisibility();
@@ -1257,18 +1607,29 @@ async function refreshCapture() {
     facts.push(['Lost by the kernel', n(c.dropped_kernel)], ['Lost by SentryPi', n(c.dropped_queue)]);
   }
   if (c.malformed) facts.push(['Unreadable', n(c.malformed)]);
-  $('#capture-dl').replaceChildren(...facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))]));
+  at('#capture-dl').replaceChildren(...facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))]));
 }
 
 const refreshCaptureSoon = throttle(refreshCapture, 5000, '/api/v1/capture');
 
+/** Say that a section could not be loaded, instead of leaving it empty or out of date. */
+function sectionFailed(selector, tag = 'dd') {
+  at(selector).replaceChildren(el(tag, { class: 'empty' }, 'Could not be loaded. Open this page again to retry.'));
+}
+
 async function refreshSystem() {
-  refreshCapture().catch(() => {});
+  const epoch = state.epoch;
+  refreshCapture().catch(() => sectionFailed('#capture-dl'));
+  refreshServices().catch(() => {});
+  refreshBackups().catch(() => sectionFailed('#backups-list', 'li'));
+  refreshMutes().catch(() => sectionFailed('#mutes-list', 'li'));
+  refreshRules().catch(() => sectionFailed('#rules-list', 'li'));
   try {
     const diagnostics = await api('/api/v1/diagnostics');
-    $('#diagnostics').textContent = JSON.stringify(diagnostics, null, 2);
+    if (epoch !== state.epoch) return;
+    at('#diagnostics').textContent = JSON.stringify(diagnostics, null, 2);
 
-    const dl = $('#system-dl');
+    const dl = at('#system-dl');
     dl.innerHTML = '';
     const facts = [
       ['Environment', diagnostics.settings.env],
@@ -1281,7 +1642,7 @@ async function refreshSystem() {
     ];
     for (const [k, v] of facts) dl.append(el('dt', {}, k), el('dd', {}, String(v)));
 
-    const privacy = $('#privacy-dl');
+    const privacy = at('#privacy-dl');
     privacy.innerHTML = '';
     const p = diagnostics.privacy || {};
     privacy.append(
@@ -1291,20 +1652,24 @@ async function refreshSystem() {
       el('dt', {}, 'LLM'), el('dd', {}, (diagnostics.llm && diagnostics.llm.enabled) ? 'enabled' : 'disabled; templates in use'),
       el('dt', {}, 'Threat intelligence'), el('dd', {}, threatIntelText(diagnostics.threat_intel)),
     );
-    refreshBackups().catch(() => {});
+  } catch {
+    if (epoch !== state.epoch) return;
+    sectionFailed('#system-dl');
+    sectionFailed('#privacy-dl');
+    at('#diagnostics').textContent = '';
+  }
+}
 
-    const rules = await api('/api/v1/rules');
-    const list = $('#rules-list');
-    list.innerHTML = '';
-    for (const rule of rules) {
-      list.append(el('li', {},
-        el('div', { class: 'title' },
-          el('strong', {}, `${rule.name.replace(/_/g, ' ')}`, state.mode === 'pro' ? el('span', { class: 'mono muted small' }, ` ${rule.id}`) : null),
-          el('span', { class: `sev sev-${rule.severity}` }, rule.severity)),
-        state.mode === 'pro' ? el('p', { class: 'muted small' }, rule.description) : null,
-        rule.status === 'inert' ? el('p', { class: 'muted small' }, `Waiting for data: ${rule.status_detail}`) : null));
-    }
-  } catch { /* ignore */ }
+async function refreshRules() {
+  const epoch = state.epoch;
+  const rules = await api('/api/v1/rules');
+  if (epoch !== state.epoch) return;
+  at('#rules-list').replaceChildren(...rules.map((rule) => el('li', {},
+    el('div', { class: 'title' },
+      el('strong', {}, `${rule.name.replace(/_/g, ' ')}`, state.mode === 'pro' ? el('span', { class: 'mono muted small' }, ` ${rule.id}`) : null),
+      el('span', { class: `sev sev-${rule.severity}` }, rule.severity)),
+    state.mode === 'pro' ? el('p', { class: 'muted small' }, rule.description) : null,
+    rule.status === 'inert' ? el('p', { class: 'muted small' }, `Waiting for data: ${rule.status_detail}`) : null)));
 }
 
 function threatIntelText(intel) {
@@ -1321,10 +1686,10 @@ async function refreshBackups() {
   const list = $('#backups-list');
   if (!list) return;
   const data = await api('/api/v1/backups');
-  const note = $('#backup-note');
+  const note = at('#backup-note');
   if (!data.available) {
     note.textContent = 'Backups are not available: the database is not stored on disk.';
-    $('#backup-now').disabled = true;
+    at('#backup-now').disabled = true;
     list.innerHTML = '';
     return;
   }
@@ -1351,10 +1716,10 @@ async function refreshBackups() {
 }
 
 async function backupNow() {
-  const button = $('#backup-now');
+  const button = at('#backup-now');
   button.disabled = true;
   try {
-    await api('/api/v1/backups', { method: 'POST', body: '{}' });
+    await api('/api/v1/backups', { method: 'POST', body: '{}', timeout: 120000 });
     toast('Backup saved', 'ok');
     await refreshBackups();
   } catch (error) {
@@ -1366,7 +1731,7 @@ async function backupNow() {
 
 async function verifyBackup(backup) {
   try {
-    const result = await api(`/api/v1/backups/${backup.backup_id}/verify`, { method: 'POST', body: '{}' });
+    const result = await api(`/api/v1/backups/${backup.backup_id}/verify`, { method: 'POST', body: '{}', timeout: 120000 });
     if (result.ok) toast('This backup is intact.', 'ok');
     else toast(`This backup failed its check: ${result.errors.join('; ')}`, 'error');
   } catch (error) {
@@ -1376,9 +1741,9 @@ async function verifyBackup(backup) {
 
 function restoreBackup(backup) {
   const password = el('input', { type: 'password', name: 'password', autocomplete: 'current-password' });
-  $('#modal-title').textContent = 'Restore this backup';
-  $('#modal-body').innerHTML = '';
-  $('#modal-body').append(
+  at('#modal-title').textContent = 'Restore this backup';
+  at('#modal-body').innerHTML = '';
+  at('#modal-body').append(
     el('p', {}, `Everything SentryPi knows will be replaced with the backup from `
       + `${new Date(backup.timestamp * 1000).toLocaleString()}.`),
     el('p', { class: 'muted small' },
@@ -1386,17 +1751,18 @@ function restoreBackup(backup) {
       + 'You may need to sign in again afterwards.'),
     el('label', {}, 'Your password', password),
   );
-  const confirmButton = $('#modal-confirm');
+  const confirmButton = at('#modal-confirm');
   confirmButton.textContent = 'Restore';
   confirmButton.disabled = false;
-  const close = () => { $('#modal').hidden = true; };
-  $('#modal-cancel').onclick = close;
+  const close = () => { at('#modal').hidden = true; };
+  at('#modal-cancel').onclick = close;
   confirmButton.onclick = async () => {
     confirmButton.disabled = true;
     try {
       const result = await api(`/api/v1/backups/${backup.backup_id}/restore`, {
         method: 'POST',
         body: JSON.stringify({ confirm: true, password: password.value }),
+        timeout: 120000,
       });
       close();
       toast(result.warnings && result.warnings.length
@@ -1408,7 +1774,7 @@ function restoreBackup(backup) {
       confirmButton.disabled = false;
     }
   };
-  $('#modal').hidden = false;
+  at('#modal').hidden = false;
   password.focus();
 }
 
@@ -1424,6 +1790,8 @@ function applyCounts(counts) {
   if (state.counts && counts.now < state.counts.now && Date.now() - state.countsAt < COUNTS_MAX_AGE_MS) return;
   state.counts = counts;
   state.countsAt = Date.now();
+  state.known.add('counts');
+  if (FAILING.delete('counts')) renderFreshness();
   noteServerNow(counts.now);
   renderCounts();
 }
@@ -1432,15 +1800,24 @@ function applyCounts(counts) {
 // not doing so, and the page asks for them itself.
 const COUNTS_MAX_AGE_MS = 90000;
 
-async function refreshAlerts() {
+async function refreshAlerts({ counts = false } = {}) {
   const generation = ++alertsGeneration;
   const pushed = streamLive && Date.now() - state.countsAt < COUNTS_MAX_AGE_MS;
-  const [alerts, counts] = await Promise.all([
-    api(alertsUrl()), pushed ? null : api('/api/v1/alerts/summary')]);
-  if (counts) applyCounts(counts);
-  if (generation !== alertsGeneration) return;
-  state.alerts = alerts;
-  renderFeed(state.alerts);
+  // The counts can fail without taking the list along, and the other way round.
+  const results = await Promise.allSettled([
+    load('alerts', alertsUrl(), (alerts) => {
+      if (generation !== alertsGeneration) return;
+      state.alerts = alerts;
+      renderFeed(state.alerts);
+    }),
+    pushed && !counts ? null : load('counts', '/api/v1/alerts/summary', applyCounts)]);
+  rethrow(results);
+}
+
+/** Report the first failure once all parts are done; being asked to wait goes first. */
+function rethrow(results) {
+  const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
+  if (errors.length) throw errors.find((e) => e.status === 429) || errors[0];
 }
 
 const refreshAlertsSoon = throttle(refreshAlerts, 3000, '/api/v1/alerts');
@@ -1452,82 +1829,82 @@ function inJoinOrder(devices) {
 }
 
 async function refreshDevices() {
-  state.devices = inJoinOrder(await api('/api/v1/devices'));
-  renderDevices();
-  renderCounts();
-  renderQueue();
-  renderDialCenter(null);
+  await load('devices', '/api/v1/devices', (devices) => {
+    state.devices = inJoinOrder(devices);
+    renderDevices();
+    renderCounts();
+    renderQueue();
+    renderDialCenter(null);
+  });
   await refreshDrawer();
 }
 
 const refreshDevicesSoon = throttle(refreshDevices, 3000, '/api/v1/devices');
 
+function showStatus(status) {
+  state.status = status;
+  state.capture = status.capture;
+  noteServerNow(status.now);
+  at('#env-pill').textContent = status.env;
+  at('#hal-pill').textContent = status.capture.simulated ? 'simulated data' : status.hal;
+  renderVisibility();
+  renderVitals({ health: status.health && status.health.reading });
+  renderDialCenter(null);
+}
+
 async function refreshAll() {
-  try {
-    const generation = ++alertsGeneration;
-    const [status, alerts, devices, counts, onboarding] = await Promise.all([
-      api('/api/v1/status'),
-      api(alertsUrl()),
-      api('/api/v1/devices'),
-      api('/api/v1/alerts/summary'),
-      api('/api/v1/onboarding/state'),
-    ]);
-    if (generation === alertsGeneration) state.alerts = alerts;
-    applyCounts(counts);
-    state.devices = inJoinOrder(devices);
-    state.status = status;
-    state.capture = status.capture;
-    noteServerNow(status.now);
+  const results = await Promise.allSettled([
+    load('status', '/api/v1/status', showStatus),
+    refreshAlerts({ counts: true }),
+    refreshDevices(),
+    load('setup', '/api/v1/onboarding/state', showSetup),
+  ]);
+  if (!state.authenticated) return;
+  refreshMap().catch(() => {});
+  refreshMutes().catch(() => {});
+  refreshServicesSoon();
+  at('#device-grid').dataset.ready = '1';
+  // Too many tabs opened at once: this one would otherwise stay empty.
+  const paced = results.find((r) => r.status === 'rejected' && r.reason.status === 429);
+  if (paced) setTimeout(() => { if (state.authenticated) refreshAll(); }, paced.reason.retryMs);
+}
 
-    $('#env-pill').textContent = status.env;
-    $('#hal-pill').textContent = status.capture.simulated ? 'simulated data' : status.hal;
-    renderFeed(state.alerts);
-    renderDevices();
-    renderCounts();
-    renderQueue();
-    renderVisibility();
-    renderVitals({ health: status.health && status.health.reading });
-    refreshMap().catch(() => {});
-    refreshMutes().catch(() => {});
-
-    if (!onboarding.consent) {
-      const banner = $('#consent-banner');
-      banner.hidden = false;
-      banner.innerHTML = '';
-      banner.append(
-        el('strong', {}, 'Before monitoring starts'),
-        el('p', { class: 'small' }, onboarding.consent_text),
-        el('button', {
-          class: 'primary',
-          onclick: async () => {
+function showSetup(onboarding) {
+  if (!onboarding.consent) {
+    const box = banner('consent-banner');
+    box.hidden = false;
+    box.innerHTML = '';
+    box.append(
+      el('strong', {}, 'Before monitoring starts'),
+      el('p', { class: 'small' }, onboarding.consent_text),
+      el('button', {
+        class: 'primary',
+        onclick: async () => {
+          try {
             await api('/api/v1/onboarding/consent', { method: 'POST', body: JSON.stringify({ accepted: true }) });
-            banner.hidden = true;
-            toast('Consent recorded.', 'ok');
-          },
-        }, 'I confirm and accept'));
-    }
+          } catch (error) {
+            toast(error.message, 'error');
+            return;
+          }
+          box.hidden = true;
+          toast('Consent recorded.', 'ok');
+        },
+      }, 'I confirm and accept'));
+  }
 
-    const warnings = $('#warnings');
-    warnings.innerHTML = '';
-    // A critical warning keeps its own banner; standing notes about the setup fold into one line.
-    const notes = [];
-    for (const warning of onboarding.warnings || []) {
-      if (warning.level !== 'critical') { notes.push(warning); continue; }
-      warnings.append(el('div', { class: 'banner critical' },
-        el('strong', {}, warning.title), el('p', { class: 'small' }, warning.detail)));
-    }
-    if (notes.length) {
-      warnings.append(el('details', { class: 'notices' },
-        el('summary', {}, `${notes.length} note${notes.length === 1 ? '' : 's'} about this setup`),
-        el('dl', {}, notes.flatMap((n) => [el('dt', {}, n.title), el('dd', {}, n.detail)]))));
-    }
-
-    $('#device-grid').dataset.ready = '1';
-  } catch (error) {
-    if (error.status === 401) { signOut(); return; }
-    toast(error.message, 'error');
-    // Too many tabs opened at once: this one would otherwise stay empty.
-    if (error.status === 429) setTimeout(() => { if (state.authenticated) refreshAll(); }, error.retryMs);
+  const warnings = at('#warnings');
+  warnings.innerHTML = '';
+  // A critical warning keeps its own banner; standing notes about the setup fold into one line.
+  const notes = [];
+  for (const warning of onboarding.warnings || []) {
+    if (warning.level !== 'critical') { notes.push(warning); continue; }
+    warnings.append(el('div', { class: 'banner critical' },
+      el('strong', {}, warning.title), el('p', { class: 'small' }, warning.detail)));
+  }
+  if (notes.length) {
+    warnings.append(el('details', { class: 'notices' },
+      el('summary', {}, `${notes.length} note${notes.length === 1 ? '' : 's'} about this setup`),
+      el('dl', {}, notes.flatMap((n) => [el('dt', {}, n.title), el('dd', {}, n.detail)]))));
   }
 }
 
@@ -1537,10 +1914,16 @@ async function refreshAll() {
 const MAP_SOUTH = -60;
 
 async function refreshMap() {
-  const data = await api('/api/v1/map');
-  const map = $('#map');
-  const note = $('#map-note');
-  const list = $('#map-list');
+  await load('map', '/api/v1/map', renderMap).catch((error) => {
+    if (!state.known.has('map')) at('#map-note').textContent = notLoaded('map');
+    throw error;
+  });
+}
+
+function renderMap(data) {
+  const map = at('#map');
+  const note = at('#map-note');
+  const list = at('#map-list');
   map.innerHTML = '';
   list.innerHTML = '';
   map.append(el('img', { src: '/world.svg', alt: '', class: 'world' }));
@@ -1597,44 +1980,158 @@ const refreshMapSoon = throttle(refreshMap, 30000, '/api/v1/map');
 
 /* ── wiring ─────────────────────────────────────────────────────── */
 
-function signOut({ revoke = false } = {}) {
+/** Take what was shown off the page: it belongs to the session that ended, or to the other mode. */
+function wipe(selectors) {
+  for (const selector of selectors) at(selector).replaceChildren();
+}
+
+function closeDialogs() {
+  closeDrawer();
+  at('#modal').hidden = true;
+  wipe(['#drawer-body', '#modal-body']);
+}
+
+function signOut({ revoke = false, message = '' } = {}) {
   // With an HttpOnly cookie, clearing local state alone would not sign out: a reload
   // would restore the session. A user-initiated sign-out revokes it server-side.
   if (revoke && state.authenticated) {
-    api('/api/v1/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
+    api('/api/v1/auth/logout', { method: 'POST', body: '{}' }).catch((error) => {
+      if (error.status !== 401) loginMessage(`${error.message} This browser is still signed in. Reload the page and sign out again.`);
+    });
   }
+  state.epoch += 1;
   state.authenticated = false;
   state.session = null;
   localStorage.removeItem('sentrypi.token'); // left over from older builds
+  clearTimeout(streamRetry);
   if (stream) stream.close();
   stream = null;
   streamLive = false;
+  streamDownAt = null;
+  Object.assign(state, { alerts: [], devices: [], counts: null, countsAt: 0, capture: null, status: null });
+  state.known.clear();
+  FAILING.clear();
+  announced.clear();
+  closeDialogs();
+  wipe(['#alert-feed', '#device-grid', '#queue-feed', '#device-counts', '#severity-counts', '#dial-center', '#map',
+    '#map-list', '#audit-rows', '#pending-feed', '#mutes-list', '#services-list', '#rules-list', '#diagnostics',
+    '#system-dl', '#capture-dl', '#backups-list', '#warnings', '#toasts']);
+  for (const id of ['data-note', 'service-note', 'visibility-note']) banner(id).hidden = true;
+  announce('signout', {});
+  loginMessage(message);
   show('login-view');
 }
 
+function loginMessage(message) {
+  at('#login-error').textContent = message;
+  at('#login-error').hidden = !message;
+}
+
+/** The server no longer accepts this session: say so, instead of showing old data. */
+function sessionEnded(error) {
+  const idle = ['token_expired', 'session_expired', 'session_idle_timeout'].includes(error.code);
+  signOut({ message: idle ? 'You were signed out because the console was not used for a while. Sign in again.'
+    : 'This session has ended. Sign in again.' });
+}
+
+const MODE_NAMES = { layman: 'Home', pro: 'Professional' };
+
+/** Show the mode that the server has confirmed. */
 function applyMode(mode) {
+  const changed = mode !== state.mode;
   state.mode = mode;
   $$('.mode-toggle button').forEach((b) => {
     b.classList.toggle('active', b.dataset.mode === mode);
     b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
   });
   document.body.dataset.mode = mode;
-  renderFeed(state.alerts);
-  renderDevices();
+  if (changed) {
+    state.epoch += 1; // answers on their way were made for the other mode
+    if (mode !== 'pro') {
+      // Not only hidden: the technical detail leaves the page.
+      state.alerts = [];
+      state.devices = [];
+      state.known.delete('alerts');
+      state.known.delete('devices');
+      wipe(['#diagnostics', '#rules-list', '#services-list', '#audit-rows', '#pending-feed', '#map-list', '#capture-dl', '#toasts']);
+    }
+  }
+  attempt('alerts', () => renderFeed(state.alerts));
+  attempt('devices', () => { renderDevices(); renderQueue(); });
   announce('mode', { mode });
 }
 
-function setMode(mode) {
+/** Ask again for everything whose content depends on the mode. */
+function reloadForMode() {
+  const open = state.openDeviceId;
+  closeDialogs();
+  // Near the request limit, the paced refresh asks as soon as it may. The list says "Loading" until then.
+  if (nearLimit('/api/v1/alerts')) refreshAlertsSoon(); else refreshAlerts().catch(refreshAlertsSoon);
+  if (nearLimit('/api/v1/devices')) refreshDevicesSoon(); else refreshDevices().catch(refreshDevicesSoon);
+  refreshMap().catch(() => {});
+  refreshMutes().catch(() => {});
+  refreshServices().catch(() => {});
+  const tab = $('.tab.active');
+  if (tab && tab.dataset.tab === 'audit') refreshAudit();
+  if (tab && tab.dataset.tab === 'system') refreshSystem();
+  if (open) openDevice(open);
+}
+
+let modeWanted = null; // the last mode asked for that has not been sent yet
+let modeBusy = false;
+
+/** The server decides. The page changes once it has, and stays as it is when it has not. */
+async function setMode(mode) {
+  modeWanted = mode;
+  if (modeBusy || !state.authenticated) return; // the loop below takes the last choice
+  modeBusy = true;
+  try {
+    while (modeWanted && state.authenticated) {
+      const next = modeWanted;
+      modeWanted = null;
+      if (next !== state.mode) await changeMode(next);
+    }
+  } finally {
+    modeBusy = false;
+    modeWanted = null;
+    $$('.mode-toggle button').forEach((b) => b.removeAttribute('aria-busy'));
+  }
+}
+
+async function changeMode(next) {
+  const button = $(`.mode-toggle button[data-mode="${next}"]`);
+  $$('.mode-toggle button').forEach((b) => b.removeAttribute('aria-busy'));
+  if (button) button.setAttribute('aria-busy', 'true');
+  let failure = null;
+  let confirmed = null;
+  try {
+    confirmed = (await api('/api/v1/settings/mode', {
+      method: 'POST', body: JSON.stringify({ mode: next }), timeout: 10000,
+    })).mode;
+  } catch (error) {
+    if (!state.authenticated) return; // the session has ended, and the page says so
+    failure = error;
+    // Without an answer the change may still have been made: ask what the session has now.
+    try {
+      confirmed = (await api('/api/v1/auth/session', { timeout: 10000 })).mode;
+    } catch { /* still unknown: the page keeps the last mode that was confirmed */ }
+  }
+  if (!state.authenticated) return;
+  if (confirmed && confirmed !== state.mode) {
+    applyMode(confirmed);
+    reloadForMode();
+  }
+  if (failure && confirmed !== next) {
+    toast(`The display mode was not changed. ${failure.message} You are still in ${MODE_NAMES[state.mode]} mode.`, 'error');
+  }
+}
+
+/** The mode belongs to the account: another tab or browser may have changed it. */
+function followMode(mode) {
+  if (!MODE_NAMES[mode] || mode === state.mode || modeBusy) return;
   applyMode(mode);
-  api('/api/v1/settings/mode', { method: 'POST', body: JSON.stringify({ mode }) })
-    .then(() => {
-      refreshMap();
-      refreshDevices().catch(() => {}); // addresses are only sent in Professional mode
-      // The stream is filtered by the mode the session had when it connected, so
-      // reconnect; otherwise live alerts keep arriving without their technical detail.
-      if (state.authenticated) connectStream();
-    })
-    .catch(() => {});
+  reloadForMode();
+  toast(`The display mode was changed to ${MODE_NAMES[mode]} in another window.`);
 }
 
 function selectTab(name) {
@@ -1651,23 +2148,23 @@ function selectTab(name) {
 }
 
 function wire() {
-  $('#login-form').addEventListener('submit', (event) => {
+  at('#login-form').addEventListener('submit', (event) => {
     event.preventDefault();
     doLogin(event.target);
   });
-  $('#password-form').addEventListener('submit', (event) => {
+  at('#password-form').addEventListener('submit', (event) => {
     event.preventDefault();
     changePassword(event.target);
   });
-  $('#recovery-btn').addEventListener('click', useRecoveryKey);
-  $('#backup-now').addEventListener('click', backupNow);
-  $('#feed-more').addEventListener('click', () => {
+  at('#recovery-btn').addEventListener('click', useRecoveryKey);
+  at('#backup-now').addEventListener('click', backupNow);
+  at('#feed-more').addEventListener('click', () => {
     state.showAllAlerts = !state.showAllAlerts;
     renderFeed(state.alerts);
   });
-  $('#gate-ring').append(dialFace({ labels: false }));
-  $('#signout').addEventListener('click', () => signOut({ revoke: true }));
-  $('#alert-filter').addEventListener('change', (event) => {
+  at('#gate-ring').append(dialFace({ labels: false }));
+  at('#signout').addEventListener('click', () => signOut({ revoke: true }));
+  at('#alert-filter').addEventListener('change', (event) => {
     state.alertFilter = event.target.value;
     refreshAlerts().catch((error) => toast(error.message, 'error'));
   });
@@ -1677,19 +2174,25 @@ function wire() {
   $$('.tab').forEach((tab) => {
     tab.addEventListener('click', () => selectTab(tab.dataset.tab));
   });
-  $('[data-close-drawer]').addEventListener('click', closeDrawer);
-  $('#drawer-backdrop').addEventListener('click', closeDrawer);
+  at('[data-close-drawer]').addEventListener('click', closeDrawer);
+  at('#drawer-backdrop').addEventListener('click', closeDrawer);
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') { closeDrawer(); $('#modal').hidden = true; }
+    if (event.key === 'Escape') { closeDrawer(); at('#modal').hidden = true; }
   });
   setInterval(refreshDevicesSoon, 20000);
   setInterval(refreshAlertsSoon, 45000);
-  setInterval(() => { if (state.authenticated && !$('#dial').classList.contains('hovering')) renderOverviewDial(); }, 60000);
+  setInterval(() => { if (state.authenticated && !at('#dial').classList.contains('hovering')) renderOverviewDial(); }, 60000);
   setInterval(refreshMapSoon, 60000);
   setInterval(() => {
-    if ($('.tab-panel[data-panel="system"]').classList.contains('active')) refreshCaptureSoon();
+    if (at('.tab-panel[data-panel="system"]').classList.contains('active')) refreshCaptureSoon();
   }, 10000);
   setInterval(refreshToken, 60000);
+  setInterval(() => { if (state.authenticated && FAILING.size && !document.hidden) refreshAll(); }, 30000);
+  setInterval(() => { // an interruption becomes worth a word by lasting
+    if (!state.authenticated || !streamDownAt) return;
+    renderFreshness();
+    if (!at('#dial').classList.contains('hovering')) renderDialCenter(null);
+  }, 5000);
   const markActivity = () => { state.lastActivity = Date.now(); };
   document.addEventListener('pointerdown', markActivity, { passive: true });
   document.addEventListener('keydown', markActivity);
@@ -1697,17 +2200,29 @@ function wire() {
 }
 
 async function boot() {
-  wire();
+  attempt('page setup', wire);
   localStorage.removeItem('sentrypi.token'); // never store credentials in script-readable storage
+  await restoreSession();
+}
+
+/** The HttpOnly cookie, if still valid, restores the session after a reload. */
+async function restoreSession() {
+  let session;
   try {
-    // The HttpOnly cookie, if still valid, restores the session after a reload.
-    state.session = await api('/api/v1/auth/session');
-    state.authenticated = true;
-    applyMode(state.session.mode || 'layman');
-    await afterLogin();
-  } catch {
-    signOut();
+    session = await api('/api/v1/auth/session');
+  } catch (error) {
+    if (state.authenticated) return; // signed in by hand in the meantime
+    // Only the server can say that nobody is signed in. A server that is down says nothing.
+    if (error.status === 401) { signOut(); return; }
+    signOut({ message: `${error.message} Trying again…` });
+    setTimeout(() => { if (!state.authenticated) restoreSession(); }, 4000);
+    return;
   }
+  if (state.authenticated) return;
+  loginMessage('');
+  beginSession(session);
+  applyMode(session.mode || 'layman');
+  await afterLogin();
 }
 
 boot();

@@ -20,6 +20,7 @@ from typing import Any
 from flask import g, jsonify, request
 
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES
+from sentrypi.services.overview import services
 from sentrypi.services.soc.catalog import CATEGORIES
 from sentrypi.services.soc.sensors import snort_sensor, suricata_sensor, zeek_sensor
 from sentrypi.services.soc.stats import SEVERITY_ORDER, WINDOWS, SocStats
@@ -40,7 +41,7 @@ def _error(code: str, message: str, status: int):
     return jsonify({"error": {"code": code, "message": message}}), status
 
 
-def _pro_only():
+def pro_only():
     if getattr(g, "mode", "layman") != "pro":
         return _error(
             "pro_mode_required",
@@ -77,7 +78,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
     @get("/api/v1/soc/overview")
     def soc_overview():
         """SOC counters, alert timeline, top rules and devices, sensor state (Professional mode)."""
-        refused = _pro_only()
+        refused = pro_only()
         if refused:
             return refused
         window = request.args.get("window", "1h")
@@ -85,13 +86,18 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
             return _error("bad_request", f"window must be one of {', '.join(WINDOWS)}", 400)
         payload = stats.overview(ctx.clock.now(), window)
         payload["sensors"] = _sensors(ctx)
+        rows = {row["id"]: row for row in services(ctx, payload["sensors"], ctx.clock.now())}
+        for sensor in payload["sensors"]:
+            row = rows[sensor["id"]]
+            sensor.update(service_state=row["state"], detail=row["detail"], counters=row["counters"],
+                          last_error=row["last_error"])
         payload["categories"] = CATEGORIES
         return jsonify(payload)
 
     @get("/api/v1/soc/alerts")
     def soc_alerts():
         """Search alerts by severity, engine, kind, status, rule, device, text and time (Professional mode)."""
-        refused = _pro_only()
+        refused = pro_only()
         if refused:
             return refused
         try:
@@ -141,7 +147,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
     @get("/api/v1/soc/attack")
     def soc_attack():
         """MITRE ATT&CK coverage matrix: techniques SentryPi detects and how often each fired (Professional mode)."""
-        refused = _pro_only()
+        refused = pro_only()
         if refused:
             return refused
         library = ctx.mitre.library
@@ -181,7 +187,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
     @get("/api/v1/soc/attack/<technique_id>")
     def soc_attack_technique(technique_id: str):
         """One ATT&CK technique: description, mitigations, groups, SentryPi rules and recent alerts (Professional mode)."""
-        refused = _pro_only()
+        refused = pro_only()
         if refused:
             return refused
         library = ctx.mitre.library
@@ -213,7 +219,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
     @get("/api/v1/soc/network")
     def soc_network():
         """Zeek's network events (connections, DNS, HTTP, TLS): search by kind, address, device, text and time (Professional mode)."""
-        refused = _pro_only()
+        refused = pro_only()
         if refused:
             return refused
         try:
@@ -245,7 +251,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
     @get("/api/v1/soc/alerts/<alert_id>/network")
     def soc_alert_network(alert_id: str):
         """What Zeek saw around an alert: network events on its addresses within a few minutes (Professional mode)."""
-        refused = _pro_only()
+        refused = pro_only()
         if refused:
             return refused
         alert = ctx.alerts.get(alert_id)
@@ -291,7 +297,7 @@ def register_soc_routes(get: Callable[..., Any], ctx: Any) -> None:
     @get("/api/v1/soc/rules")
     def soc_rules():
         """Every detection rule (Snort 3 and behaviour) with its hit counts (Professional mode)."""
-        refused = _pro_only()
+        refused = pro_only()
         if refused:
             return refused
         now = ctx.clock.now()
@@ -329,6 +335,10 @@ def _process(ctx: Any, wanted: bool, *names: str) -> bool | None:
 
 def _engines(ctx: Any) -> dict[str, bool]:
     return {"suricata": bool(ctx.suricata.status().enabled), "snort": bool(ctx.snort.status().enabled)}
+
+
+def engine_services(ctx: Any) -> list[dict[str, Any]]:
+    return services(ctx, _sensors(ctx), ctx.clock.now())
 
 
 def _sensors(ctx: Any) -> list[dict[str, Any]]:

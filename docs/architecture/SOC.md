@@ -19,7 +19,7 @@ Who does what (decided 2026-12-20):
 
 | Part | Source | Updates |
 |---|---|---|
-| Counters: open alerts, critical, high, total, last 5 minutes, sensors reporting | `GET /api/v1/soc/overview?window=1h\|6h\|24h\|7d` | 1.5 s after any new alert, and every 30 s |
+| Counters: open alerts, critical, high, total, last 5 minutes, sensors working | `GET /api/v1/soc/overview?window=1h\|6h\|24h\|7d` | 1.5 s after any new alert, and every 30 s |
 | Alerts over time (critical / high / medium and lower), with a table view | same | same |
 | Sensors: behaviour rules, Suricata, Snort 3, Zeek, behaviour learning | same | same |
 | Live alerts table with search and filters (severity, engine, kind, status, MITRE technique) | `GET /api/v1/soc/alerts` for history, then the event stream (`alert.new`, `alert.updated`) | live; **Pause** holds new rows and counts them |
@@ -58,6 +58,10 @@ with its HTTP request or TLS session.
 | Suricata IDS, Snort 3 IDS | ingestion on; alert log present; the engine's process visible (asked of the HAL; `crit` if not running); the installed `sentrypi.rules` is byte-identical to SentryPi's copy (`warn` if outdated or missing: rerun the setup script); size of the extra ruleset (Emerging Threats, Snort community) |
 | Zeek network capture | ingestion on; network events in the last 5 minutes; `warn` after 15 minutes without any; `crit` if no `zeek` process |
 | Behaviour rules, learning | rules active vs. waiting for a data set; device models |
+
+Each row also has a `service_state` with its `counters` and `last_error`; `GET /api/v1/services` gives
+the same for both modes. `operational` needs evidence: a visible process or recent records. Without
+it the state is `unverified`. Refused or unreadable records make an engine `degraded` for an hour.
 
 ### Without a Pi: the simulated feed
 

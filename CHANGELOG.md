@@ -12,6 +12,11 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **What is working.** The System page and `GET /api/v1/services` say for each part of SentryPi
+  whether it works, is limited, cannot be confirmed, or is off. Professional mode shows the counters
+  of refused and unreadable records.
+- An action in the activity log can be undone there.
+- The event stream says when the display mode has changed or the session has ended.
 - **Capture visibility.** SentryPi tells a healthy capture socket apart from actually hearing the
   network. `GET /api/v1/capture` counts broadcast, multicast, its own and other devices' unicast
   frames, and the console warns when it seems to hear only part of the network. Judged from what
@@ -168,6 +173,17 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **A mode change that failed is no longer shown as done.** The console keeps the mode that the server
+  has and says so. Other tabs follow a change.
+- **A part missing from the page no longer stops the live updates** of the others.
+- **Home mode gets no technical detail from the server**, in any answer or on the event stream. The
+  page used to hide some of it.
+- Failed requests are shown as unknown, not as zeros, empty lists or "All quiet".
+- An expired session leads to the sign-in page, also in a tab that stayed open, and signing out takes
+  everything off the page.
+- "Block this device" works in Home mode.
+- Explanations separate what SentryPi saw from what it can mean.
+- SR-20 no longer takes address checks (ARP probes from 0.0.0.0) for a conflict.
 - **A restart shortened long cooldowns** to 15 minutes, because the rules engine forgot its last
   alerts. It now looks them up, ignoring alerts that lie in the future after a clock correction.
 - **Unreadable lines in Zeek, Pi-hole and AdGuard logs** no longer stop the tick and lose the lines

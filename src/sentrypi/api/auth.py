@@ -402,6 +402,19 @@ class AuthService:
             mode=self._mode_for(row["user_id"]),
         )
 
+    def current_mode(self, session: Session, *, now: float | None = None) -> str | None:
+        """The session's display mode now, or None once it has ended.
+
+        For a connection that stays open after it was authenticated. Unlike ``authenticate``
+        this is no activity: an open page must not keep its own session alive.
+        """
+        now = now if now is not None else time.time()
+        row = self.sessions.get(session.session_id)
+        if (row is None or row["revoked"] or now > float(row["expires_ts"])
+                or now - float(row["last_seen_ts"]) > self.idle_seconds):
+            return None
+        return self._mode_for(session.user_id)
+
     def require_password_change(self, session: Session, path: str) -> None:
         """T-AU-01: an unchanged default password can reach exactly one endpoint."""
         allowed = {

@@ -345,7 +345,7 @@ jobs:
   e2e:
     name: Dashboard in a real browser (headless Chrome)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -361,7 +361,7 @@ jobs:
 
       # Playwright drives the Chrome that ships on the runner image; no browser download.
       - name: Install project and Playwright
-        run: python -m pip install -e . "playwright==${PLAYWRIGHT_VERSION}"
+        run: python -m pip install -e ".[dev]" "playwright==${PLAYWRIGHT_VERSION}"
 
       - name: Locate Chrome
         id: chrome
@@ -379,6 +379,20 @@ jobs:
           python scripts/e2e_dashboard_smoke.py
           --chrome "$CHROME_PATH"
           --screenshot "$RUNNER_TEMP/dashboard.png"
+
+      # Both dashboards against a real server: requests, event stream, faults, desktop and phone.
+      - name: pytest -m browser
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.path }}
+        run: >-
+          python -m pytest -m browser -ra -o addopts=""
+          --junitxml=reports/junit-browser.xml
+
+      - name: Browser test report (no skips allowed)
+        if: ${{ !cancelled() }}
+        run: >-
+          python .github/scripts/junit_report.py reports/junit-browser.xml
+          --title "Both dashboards in a real browser" --max-skips 0
 
       - name: Upload screenshot
         if: ${{ !cancelled() }}

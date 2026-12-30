@@ -40,6 +40,8 @@ CLEARTEXT_PORTS = {21, 23, 80, 8080}
 #: SR-12 and SR-22 count distinct addresses per hour, so an address is reported once an hour.
 CONTACT_WINDOW_S = 3600.0
 #: SR-28 looks at UDP packets larger than this.
+#: The sender address of an ARP probe: the machine does not have an address yet.
+NO_ADDRESS = "0.0.0.0"  # noqa: S104 - compared with, never bound
 LARGE_UDP_BYTES = 1400
 #: Quiet periods shorter than this are ordinary; SR-31 sets the real threshold.
 MIN_SILENCE_S = 3600.0
@@ -133,7 +135,9 @@ class MetricAggregator:
 
         # -- ARP: identity conflicts are a L2 attack shape (SR-20)
         if meta.proto == "arp":
-            if meta.src_ip and meta.src_mac:
+            # A probe asks whether an address is free and names 0.0.0.0 as its sender (RFC 5227),
+            # so that it claims nothing. Every device sends the same one.
+            if meta.src_ip and meta.src_mac and meta.src_ip != NO_ADDRESS:
                 out.extend(self._claim(device_id, meta.src_ip, meta.src_mac, ts))
             return out
 

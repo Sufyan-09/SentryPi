@@ -73,6 +73,7 @@ from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
 from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner, parse_scan_networks
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
+from sentrypi.services.overview import ProblemWatch
 from sentrypi.services.remediation.safeguards import TargetGuard, parse_targets
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
@@ -426,6 +427,7 @@ class Application:
         self.last_scheduled_backup: dict[str, Any] | None = None
         self.last_scheduled_scan: dict[str, Any] | None = None
         self._last_tick: float | None = None
+        self.problems = ProblemWatch()
         self._counts_changed = threading.Event()
         for event in (EV_ALERT_NEW, EV_ALERT_UPDATED):
             self.bus.subscribe(event, lambda _event, _payload: self._counts_changed.set())
@@ -657,6 +659,10 @@ class Application:
         dns_submitted = self.dns_security.poll(now=now)
         report.detections += dns_submitted
 
+        for name, adapter in (("suricata", self.suricata), ("snort", self.snort), ("zeek", self.zeek),
+                              ("dns", self.dns_security)):
+            self.problems.note(name, adapter.status(), now)
+
         # 3e. Monitoring (optional) — host/service health metrics, flows through pipeline.
         mon_submitted = self.monitoring.poll(now=now)
         report.detections += mon_submitted
@@ -698,12 +704,18 @@ class Application:
             self.bus.publish(EV_ALERT_SUMMARY, self.alert_summary(now))
         return report
 
+    @property
+    def last_tick(self) -> float | None:
+        """When the last processing round began, or None before the first."""
+        return self._last_tick
+
     def alert_summary(self, now: float | None = None) -> dict[str, Any]:
         """The severity counts the console shows, pushed and on request alike."""
         now = self.clock.now() if now is None else now
         return {
             "now": now,
             "open": self.alerts.counts_by_severity(statuses=OPEN_ALERT_STATUSES),
+            "unread": self.alerts.counts_by_severity(statuses=("new",)),
             "last_24h": self.alerts.counts_by_severity(now - 86400),
             "last_7d": self.alerts.counts_by_severity(now - 7 * 86400),
         }

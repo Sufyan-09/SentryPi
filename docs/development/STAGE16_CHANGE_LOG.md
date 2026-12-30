@@ -11,7 +11,8 @@ verification**. None is closed, merged or deployed.
 |---|---|---|
 | 16A | `74e5dca`, `3bfe4a4` | Scanner and remediation security |
 | 16B | `4f71621` | Core application corrections |
-| 16B.1 | the commits after `4f71621` on the same branch | Follow-up corrections |
+| 16B.1 | `295b5e3` | Follow-up corrections |
+| 16C | the commits after `295b5e3` on the same branch | Dashboard corrections, and DEV-16B-08 |
 
 ## Findings of the independent register
 
@@ -25,6 +26,8 @@ verification**. None is closed, merged or deployed.
 | DEF-12B3B-01 missing destination counted as one host | 16B | Corrected, awaiting independent verification |
 | DEF-12B4-01 late ARP reverts a newer address | 16B | Corrected, awaiting independent verification |
 | DEF-14A1-01 incomplete Suricata alert stored | 16B | Contract reviewed, confirmed as a defect; corrected, awaiting independent verification |
+| DEF-11-01 dashboard visibility exception | 16C | Reproduced in a real browser; corrected, awaiting independent verification |
+| DEF-12B2-01 failed mode change shown as done | 16C | Reproduced in a real browser; corrected, awaiting independent verification |
 
 ## Weaknesses found during development
 
@@ -49,7 +52,20 @@ verification**. None is closed, merged or deployed.
 | DEV-16B-05 | An address handed from one device to another within one 15-second write was lost, and two devices claiming one address could both get it | Corrected with DEF-12B4-01, awaiting independent verification |
 | DEV-16B-06 | Duplicate suppression of Suricata alerts ignores the generator id (`gid`), so equal signature ids of two generators suppress each other | Found by reading in 16B, reproduced after its final commit `4f71621`, corrected in 16B.1, awaiting independent verification |
 | DEV-16B-07 | An ARP frame read late made SR-20 blame the former holder of an address, and the new holder a second time | Found and corrected in 16B.1, awaiting independent verification |
-| DEV-16B-08 | ARP probes carry the sender address 0.0.0.0 (RFC 5227). Two devices probing one after the other are reported by SR-20 as two machines claiming one address | **Open**, reproduced in 16B.1, not part of its authorization |
+| DEV-16B-08 | ARP probes carry the sender address 0.0.0.0 (RFC 5227). Two devices probing one after the other are reported by SR-20 as two machines claiming one address | Corrected in 16C, awaiting independent verification |
+| DEV-16C-01 | Home sessions received rule numbers, techniques, addresses and scan findings from several endpoints; the page only hid them. Includes limitation 11 of 16A | Corrected in 16C, awaiting independent verification |
+| DEV-16C-02 | An open event stream kept the mode it started with, and went on after its session had ended | Corrected in 16C, awaiting independent verification |
+| DEV-16C-03 | A tab that stayed open noticed neither a mode change elsewhere nor the end of its session. It said "reconnecting" for ever | Corrected in 16C, awaiting independent verification |
+| DEV-16C-04 | Failed requests looked like zeros, empty lists, "All quiet" or a healthy appliance, and a reload during a server fault looked like a sign-out | Corrected in 16C, awaiting independent verification |
+| DEV-16C-05 | Home offers "Block this device", which always failed with "empty MAC" | Corrected in 16C, awaiting independent verification |
+| DEV-16C-06 | Signing out or changing to Home left the open device, technical data and dialogs in the page | Corrected in 16C, awaiting independent verification |
+| DEV-16C-07 | A repeated event was announced again, and a late one could bring an old status back | Corrected in 16C, awaiting independent verification |
+| DEV-16C-08 | Services that nothing confirmed were shown as reporting, services switched on without their log as off, and refused-record counters nowhere | Corrected in 16C, awaiting independent verification |
+| DEV-16C-09 | "You can undo this from the activity log" was shown, but the log had no such control | Corrected in 16C, awaiting independent verification |
+| DEV-16C-10 | Home explanations ran facts and assumptions together, and some stated as fact what no rule had measured | Corrected in 16C, awaiting independent verification |
+| DEV-16C-11 | On a phone the detection rules page was wider than the screen | Corrected in 16C, awaiting independent verification |
+| OBS-16C-01 | SR-20 reports an address that DHCP passes from one device to another (limitation 14) | Observation. A change of detection policy, deferred to 16D |
+| OBS-16C-02 | The display mode is stored for the user, while the API says "applies to this session". Changing it changes every session of that user | Observation. Not changed: which of the two is intended is Lupin's decision |
 
 ## Stage 16B: what changed
 
@@ -97,6 +113,40 @@ assumed when `gid` is missing, keeps the earlier form, so stored alerts still su
 up to four claims by three machines are tested: none blames a machine that the true order would not,
 and none hides a conflict.
 
+## Stage 16C: what changed
+
+**DEV-16B-08.** A frame whose sender address is 0.0.0.0 says that its sender has no address yet. It
+is still counted and still shows that the device is there, but it no longer reaches the comparison
+of claims behind SR-20. Announcements and real conflicts are judged as before.
+
+**The boundary between the modes.** The contract is the existing one: T-UI-02, the README and the
+refusals of the SOC endpoints. No new policy was made; the same rule now holds for every answer.
+Fields that are technical are left out, and titles and explanations lose their technical line, codes
+and addresses. `GET /api/v1/mitre` is refused in Home like the SOC endpoints. Home acts on a device
+by naming it, and the server looks up the address; the protection of critical targets is unchanged.
+
+**Event stream.** Before each event the server checks the session and its mode. It sends
+`session.mode` when the mode has changed and `session.ended` before it closes. An open stream does
+not count as activity.
+
+**Mode change.** The page changes once the server has confirmed. After a failure or a lost answer it
+asks the server which mode the session has, shows that one, and says that nothing was changed.
+Answers that were requested in the other mode are dropped.
+
+**Failures.** Every part of the page is loaded, shown and reported on its own. Unknown values are a
+dash or a sentence, values already loaded stay with a note since when they are old, and the page
+tries again by itself. An error in one part of an event no longer stops the others, and a warning
+box that is missing from the page is made again.
+
+**Service states.** `GET /api/v1/services` gives one state for each part: operational, learning,
+degraded, unverified, unavailable, disabled or simulated. Operational needs something that shows
+that the part works. Records that could not be used make a part degraded for an hour; the counters
+stay. Professional gets details, counters and the last error, Home a sentence.
+
+**Explanations.** They are shown under "What SentryPi saw", "What it can mean" and "What you can do".
+The wording of SR-01, SR-09, SR-11, SR-13, SR-26, SR-28 and IF-01 was corrected where it claimed more
+than was measured. Rules, thresholds and severities are unchanged. Stored alerts keep their text.
+
 ## Decisions
 
 | Date (UTC) | Decision by Lupin |
@@ -105,6 +155,7 @@ and none hides a conflict.
 | 2026-12-29 | Malformed Suricata alerts of IP packets are refused; valid alerts without IP are kept |
 | 2026-12-29 | Counters of refused records on the dashboards: Stage 16C |
 | 2026-12-29 | Consent of co-owners and co-users: Stage 16D |
+| 2026-12-30 | SR-20 ignores ARP probes from 0.0.0.0. Ordinary DHCP reassignment stays as it is until Stage 16D |
 
 ## Limitations carried forward
 
@@ -123,16 +174,18 @@ From Stage 16A, all still valid:
 8. The rate limit value is recorded, but the shipped rules apply one fixed ceiling.
 9. The root helper checks the form of an address, not whether it is protected.
 10. A confirmation is bound to the user name, not to one browser session.
-11. Home mode receives technical details from `scan/run`; the dashboard does not call it.
+11. ~~Home mode receives technical details from `scan/run`.~~ Corrected in 16C (DEV-16C-01), awaiting
+    independent verification.
 12. Nmap's SYN scan is expected to fail with the passive unit's privileges. Not tested.
 
 From Stage 16B:
 
 13. Two active devices that swap addresses keep their old ones until one is quiet for 5 minutes.
     The policy on device identity is unchanged.
-14. SR-20 still reports an address that passes from one device to another in the ordinary way, for
+14. (OBS-16C-01) SR-20 still reports an address that passes from one device to another in the ordinary way, for
     example by DHCP. Only the order of reading was corrected (DEV-16B-07).
-15. Refused Suricata records are in the log and in `GET /api/v1/status`, not on the dashboards.
+15. ~~Refused Suricata records are not on the dashboards.~~ Corrected in 16C (DEV-16C-08), awaiting
+    independent verification.
 16. A backup made after migration 006 is refused by earlier versions, as for every migration.
 
 From Stage 16B.1:
@@ -141,10 +194,23 @@ From Stage 16B.1:
     set, now for up to the rule's own cooldown instead of 15 minutes. The first alert is stored.
 18. A Pi-hole or AdGuard alert is stamped with the time of reading, as before.
 19. In a deployment that reads logs, no real malformed record was available. All are hand-written.
+20. After the clock is set back by less than 30 seconds, an ARP claim can look late and be ignored for
+    that short time.
+
+From Stage 16C:
+
+21. Browser tests ran in Chromium only, with emulated phone screens. No Firefox, Safari or real phone.
+22. A tab that was open before an update runs the old script until it is reloaded.
+23. `GET /api/v1/geoip/<ip>` and `/threatintel/lookup/<ip>` repeat the address the caller typed in,
+    also in Home. The dashboard does not call them in Home.
+24. Home explanations are written per rule. They separate observation and possible meaning by heading;
+    text written by an optional language model is not checked for that.
+25. The counters of an engine count from the start of SentryPi, and "degraded" is forgotten at a restart.
+26. A process that SentryPi cannot see is "not confirmed", even if it works.
 
 ## Open decisions
 
-* DEV-16B-08: whether to ignore ARP probes in SR-20. Recommended.
+* OBS-16C-02: whether the display mode belongs to the user or to one session.
 * Consent wording (REQ-15): the report names co-owners and co-users, the application says "own or
   administer this network". Assigned to Stage 16D.
 
@@ -158,34 +224,64 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | Dependencies | None added, removed or updated |
 | Configuration | `SENTRYPI_SCAN_NETWORKS`, `SENTRYPI_PROTECTED_TARGETS` (16A), both optional and empty by default |
 | Rule file | Unchanged: `config/static_rules.yaml` |
-| Dashboards | Unchanged: `src/sentrypi/web` |
+| Dashboards | `src/sentrypi/web/static`: `app.js`, `soc.js`, `index.html`, `css/components.css` (16C) |
+| API | New `GET /api/v1/services`; new stream events `session.mode` and `session.ended`; `alerts/summary` also has `unread`; `remediation/request` accepts a `device_id` without `target` (16C) |
+| CI | Job `e2e` also runs `pytest -m browser`, no skips allowed (16C). Playwright was already used there and is not a dependency of the application |
 | Service units, installer, helper | Unchanged: `deploy/` |
 
 | Files under `src/sentrypi/` | Stages |
 |---|---|
-| `api/routes.py`, `settings.py`, `hal/interfaces.py`, `hal/mock/drivers.py`, `hal/real/drivers.py` | 16A |
+| `api/routes.py` | 16A, 16C |
+| `settings.py`, `hal/interfaces.py`, `hal/mock/drivers.py`, `hal/real/drivers.py` | 16A |
 | `services/bridge/manager.py`, `services/nmap/__init__.py`, `services/vulnscan/scanner.py` | 16A |
 | `services/remediation/service.py`, `services/remediation/safeguards.py` (new) | 16A |
-| `context.py`, `storage/repos.py` | 16A, 16B, 16B.1 |
+| `context.py` | 16A, 16B, 16B.1, 16C |
+| `storage/repos.py` | 16A, 16B, 16B.1 |
 | `core/models.py`, `services/discovery/registry.py`, `storage/migrations/006_device_address_time.sql` (new) | 16B |
 | `services/suricata/adapter.py`, `services/suricata/eve.py` (new) | 16B |
-| `services/alerts/pipeline.py`, `services/capture/aggregator.py`, `services/rules/engine.py` | 16B, 16B.1 |
+| `services/alerts/pipeline.py`, `services/rules/engine.py` | 16B, 16B.1 |
+| `services/capture/aggregator.py` | 16B, 16B.1, 16C |
 | `services/zeek/adapter.py`, `services/dns_security/adapter.py` | 16B.1 |
+| `api/auth.py`, `api/events.py`, `api/soc.py`, `core/events.py`, `services/llm/templates.py` | 16C |
+| `api/plain.py` (new), `services/overview.py` (new) | 16C |
+| `web/static/app.js`, `web/static/soc.js`, `web/static/index.html`, `web/static/css/components.css` | 16C |
 
 | Other files | Stages |
 |---|---|
-| `.env.example`, `SECURITY.md`, `scripts/gen_reference_docs.py`, `docs/development/API_REFERENCE.md`, `docs/development/CONFIGURATION.md` | 16A |
-| `CHANGELOG.md`, `docs/STATUS.md` | 16A, 16B, 16B.1 |
+| `.env.example`, `SECURITY.md`, `scripts/gen_reference_docs.py`, `docs/development/CONFIGURATION.md` | 16A |
+| `docs/development/API_REFERENCE.md` | 16A, 16C |
+| `CHANGELOG.md`, `docs/STATUS.md` | 16A, 16B, 16B.1, 16C |
+| `pyproject.toml` (test marker only), `.github/workflows/ci.yml`, `docs/development/TESTING.md`, `docs/development/CI_CD.md`, `docs/architecture/SOC.md` | 16C |
 | `docs/README.md` | 16B |
-| `docs/architecture/ARCHITECTURE.md`, `docs/architecture/CAPTURE_AND_TIME.md`, this file | 16B, 16B.1 |
+| `docs/architecture/ARCHITECTURE.md`, `docs/architecture/CAPTURE_AND_TIME.md` | 16B, 16B.1 |
+| this file | 16B, 16B.1, 16C |
 
 | New tests | Cases | Stage |
 |---|---|---|
 | `integration/test_scan_and_remediation_security.py`, `unit/test_security_safeguards.py` | 150 | 16A |
 | `unit/test_alert_cooldown.py`, `unit/test_repeated_address_rule.py`, `unit/test_device_address_order.py`, `unit/test_eve_contract.py`, `integration/test_core_corrections.py` | 317 | 16B |
 | `unit/test_log_recovery.py`, `unit/test_cooldown_restart.py`, `unit/test_distinct_address_rules.py`, `unit/test_signature_identity.py`, `unit/test_arp_conflict_order.py` | 295 | 16B.1 |
+| `unit/test_arp_probes.py`, `unit/test_overview.py`, `unit/test_plain.py`, `integration/test_home_contract.py` | 75 | 16C |
+| `browser/` (real Chromium, `pytest -m browser`) | 98 | 16C |
 
 No test that existed at `afd496b` was changed.
+
+## Independent acceptance criteria for Stage 16C
+
+Against a disposable appliance on mock hardware, in a real browser, in both modes:
+
+1. Remove `#visibility-note` from the page and let status events arrive: no exception, the other
+   values go on updating, and a warning about capture still appears.
+2. Answer `POST /settings/mode` with 503, break the connection, delay it past 10 s, or expire the
+   session: the page shows the mode that the server has and says that nothing was changed.
+3. Change the mode or sign out in one tab: the other tab follows, and its stream carries nothing
+   technical to a Home session and nothing at all to an ended one.
+4. Read every GET answer and the stream of a Home session: no rule, technique or CVE number and no
+   IP or hardware address, except the address typed into limitation 23's endpoints.
+5. Let requests fail: no zero, empty list, "All quiet" or healthy state stands for an unknown value.
+6. Give Suricata an alert without addresses and the DNS filter an unreadable line: both counters rise
+   in Professional, and neither part is shown as working in Home.
+7. Two devices probing one address with sender 0.0.0.0 raise no SR-20; two announcing it do.
 
 **Before a deployment, once approved:** make a backup before the first start, because earlier versions
 refuse a backup made after migration 006. For a rollback, the previous code runs on the migrated
