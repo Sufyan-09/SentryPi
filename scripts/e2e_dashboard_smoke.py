@@ -252,6 +252,8 @@ def main() -> int:
             print("==> monitoring consent is recorded")
             banner = page.locator("#consent-banner")
             if banner.is_visible():
+                expect(banner.get_by_role("button")).to_be_disabled()
+                banner.get_by_role("checkbox").check()
                 banner.get_by_role("button").click()
                 expect(banner).to_be_hidden(timeout=10_000)
 

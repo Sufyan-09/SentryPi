@@ -280,9 +280,21 @@ APPLIANCE_ADVICE = (
 )
 
 
+#: SR-20 when an address only changed hands, which is also what a router does with old leases.
+ADDRESS_CHANGED_HANDS = (
+    "A network address ({ip}) passed from one device to another.",
+    "Routers hand an address on when a device has left, so this is usually harmless. SentryPi "
+    "cannot see from this alone whether the first device gave it up.",
+    "Nothing, if a device joined or left recently. SentryPi warns you again, more urgently, if it "
+    "hears both devices using the address.",
+)
+
+
 def render_template(alert: Alert) -> str:
     """Produce the three-field plain-English card for an alert."""
     what, why, action = TEMPLATES.get(alert.rule_id or "", GENERIC)
+    if alert.rule_id == "SR-20" and (alert.evidence or {}).get("evidence_strength") == "weak":
+        what, why, action = ADDRESS_CHANGED_HANDS
     if (alert.evidence or {}).get("device_role") == APPLIANCE_ROLE:
         why, action = APPLIANCE_ADVICE
     ctx = _context(alert)

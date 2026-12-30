@@ -359,6 +359,11 @@ rules:
     comparator: ">"
     threshold: 0
     severity: high
+    # An address that passes to another machine once is also what DHCP does. It stays high when
+    # both machines are heard with the address, or when the address is a protected one.
+    strong_fields: [contested, protected]
+    weak_severity: low
+    weak_name: address_changed_hands
     scope: device
     cooldown_s: 1800
     mitre: [T0830, T0885]

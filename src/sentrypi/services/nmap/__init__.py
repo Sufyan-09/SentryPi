@@ -560,7 +560,10 @@ class PortScanRuns:
             result = None
             run["error"] = f"{type(exc).__name__}: {exc}"
         run["finished_ts"] = self.clock()
-        if result is None:
+        withdrawn = self.ready()
+        if withdrawn:  # while it ran; what it found is not kept
+            run["status"], run["error"] = "refused", withdrawn
+        elif result is None:
             run["status"] = "failed"
             run["error"] = run["error"] or "the scanner did not return a result (see the log)"
         else:

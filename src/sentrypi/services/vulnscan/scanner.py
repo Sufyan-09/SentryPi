@@ -353,6 +353,14 @@ class VulnerabilityScanner:
                 duration_s=round(time.monotonic() - started, 3),
             )
 
+        # A scan takes minutes. What was allowed when it began may have been withdrawn since.
+        refusal = self.refusal(device, now)
+        if refusal is not None:
+            return ScanReport(
+                device_id=device.device_id, scanned=False, status="refused", skipped_reason=refusal,
+                duration_s=round(time.monotonic() - started, 3),
+            )
+
         findings: list[CveFinding] = []
         cve_error = ""
         for service in services:

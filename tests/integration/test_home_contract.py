@@ -13,6 +13,7 @@ import pytest
 from tests.integration.test_api import api, full_access  # noqa: F401 - fixture reuse
 
 from sentrypi.core.models import Alert, Device, DeviceClass, Severity, TrustState
+from sentrypi.services.onboarding.consent import CONSENT_VERSION
 
 TECHNICAL = {
     "rule": r"\bSR-\d\d\b", "technique": r"\bT\d{4}\b", "cve": r"CVE-\d", "address": r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
@@ -48,7 +49,7 @@ def _alert(ctx) -> Alert:
 
 
 def _seed(ctx) -> Alert:
-    ctx.settings_repo.set("onboarding", {"consent": True, "completed": True})
+    ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "completed": True})
     _device(ctx)
     ctx.cve_repo.add_finding("dev-x", port=80, product="webcam", version="1", cve_id="CVE-2024-1111", severity="high", summary="s")
     alert = _alert(ctx)

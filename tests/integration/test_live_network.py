@@ -85,6 +85,7 @@ def segment(settings):
         live = settings.model_copy(update={"hal": "real", "topology": "passive", "capture_interface": BRIDGE})
         net.app = Application(live, notify=False)
         stack.callback(net.app.stop)
+        net.app.give_consent(actor="owner")
         net.app.start()
         time.sleep(capture.RETRY_S + 0.5)
         yield net
@@ -268,3 +269,22 @@ def test_what_the_position_lets_it_hear(segment, monkeypatch, hub):
     finally:
         if not hub:
             run("link", "del", "sptap")
+
+
+def test_real_frames_are_heard_only_with_consent(segment):
+    """The capture socket itself is closed by a withdrawal and opened again by a new consent."""
+    app = segment.app
+    segment.send("camera", arp("camera"))
+    tick(app)
+    assert app.devices.get_by_mac(mac("camera").upper())
+    reader = app.hal.packet_source._thread  # noqa: SLF001
+    app.withdraw_consent(actor="owner")
+    assert not reader.is_alive(), "the socket is read by nobody"
+    segment.send("sensor", arp("sensor"))
+    tick(app)
+    app.give_consent(actor="owner")
+    time.sleep(1)
+    segment.send("plug", arp("plug"))
+    tick(app)
+    assert app.devices.get_by_mac(mac("sensor").upper()) is None, "sent while nobody had agreed"
+    assert app.devices.get_by_mac(mac("plug").upper())

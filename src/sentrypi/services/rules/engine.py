@@ -168,6 +168,11 @@ class RuleSpec:
     report_rule: int | None = None
     # False when a hit is no reason to keep the period out of the anomaly baseline.
     contaminates: bool = True
+    # When none of these fields is true in any matching event, the evidence is weak: the alert
+    # gets ``weak_severity`` and ``weak_name``, and does not hold back a later strong one.
+    strong_fields: tuple[str, ...] = ()
+    weak_severity: Severity | None = None
+    weak_name: str = ""
 
     @property
     def effective_type(self) -> str:
@@ -210,6 +215,9 @@ class RuleSpec:
             mitre=tuple(data.get("mitre", ())),
             report_rule=int(data["report_rule"]) if data.get("report_rule") is not None else None,
             contaminates=bool(data.get("contaminates", True)),
+            strong_fields=tuple(data.get("strong_fields", ())),
+            weak_severity=Severity(data["weak_severity"]) if data.get("weak_severity") else None,
+            weak_name=str(data.get("weak_name", "")),
         )
 
 
@@ -272,7 +280,7 @@ class RuleEngine:
         # steps fine enough for the shortest.
         self._metric_keep_s = {metric: max(sizes) for metric, sizes in metric_windows.items()}
         self._metric_step_s = {metric: min(sizes) / WINDOW_STEPS for metric, sizes in metric_windows.items()}
-        self._last_fired: dict[tuple[str, str], float] = {}
+        self._last_fired: dict[str, float] = {}
         self._missing_warned: set[str] = set()
         # Events left out per rule, because they do not say which address they are about.
         self.incomplete: Counter[str] = Counter()
@@ -515,7 +523,13 @@ class RuleEngine:
                 extra = {**extra, "destinations": destinations}
             if spec.match.get("kind") in _OUTBOUND_KINDS:
                 extra = {**extra, "direction": "outbound"}
-            out.extend(self._fire(spec, device_id, now, count, {**extra, "matched": total}))
+            weak = False
+            if spec.strong_fields:
+                strong = [e for e in matched if any(e.fields.get(name) for name in spec.strong_fields)]
+                weak = spec.weak_severity is not None and not strong
+                shown = (strong or matched)[-1].fields
+                extra = {**extra, **shown, "evidence_strength": "weak" if weak else "strong"}
+            out.extend(self._fire(spec, device_id, now, count, {**extra, "matched": total}, weak=weak))
         return out
 
     # -- baseline ----------------------------------------------------------
@@ -574,30 +588,30 @@ class RuleEngine:
 
     # -- emission ----------------------------------------------------------
     def _fire(
-        self, spec: RuleSpec, device_id: str, now: float, observed: float, extra: dict[str, Any]
+        self, spec: RuleSpec, device_id: str, now: float, observed: float, extra: dict[str, Any],
+        *, weak: bool = False,
     ) -> list[Detection]:
         profile = spec.match.get("device_profile")
         if profile and profile not in self.profile_lookup(device_id):
             return []
-        key = (spec.id, device_id)
         dedup_key = f"rules|{spec.id}|{device_id}"
-        last = self._last_fired.get(key)
-        if last is None:
-            last = self._remembered_alert(spec, dedup_key, now)
-            if last is not None:
-                self._last_fired[key] = last
+        last = self._last_alert_at(spec, dedup_key, now)
+        if weak and (last is None or now - last >= spec.cooldown_s):
+            # A strong alert silences weak ones after it, never the other way round.
+            dedup_key += "|weak"
+            last = self._last_alert_at(spec, dedup_key, now)
         if last is not None and (now - last) < spec.cooldown_s:
             if spec.contaminates:
                 self.ongoing.append((device_id, spec.id))
             return []
-        self._last_fired[key] = now
+        self._last_fired[dedup_key] = now
 
         name = self.device_name_lookup(device_id) or device_id
         alert = Alert(
             alert_id=new_id("al-"),
             ts=now,
-            severity=spec.severity,
-            title=f"{spec.name.replace('_', ' ').capitalize()} on {name}",
+            severity=spec.weak_severity if weak and spec.weak_severity is not None else spec.severity,
+            title=f"{(weak and spec.weak_name or spec.name).replace('_', ' ').capitalize()} on {name}",
             description=spec.description,
             source="rules",
             device_id=device_id,
@@ -620,6 +634,14 @@ class RuleEngine:
                 cooldown_s=spec.cooldown_s,
             )
         ]
+
+    def _last_alert_at(self, spec: RuleSpec, dedup_key: str, now: float) -> float | None:
+        last = self._last_fired.get(dedup_key)
+        if last is None:
+            last = self._remembered_alert(spec, dedup_key, now)
+            if last is not None:
+                self._last_fired[dedup_key] = last
+        return last
 
     def _remembered_alert(self, spec: RuleSpec, dedup_key: str, now: float) -> float | None:
         """When the rule last alerted before this engine started, if that is still cooling down.

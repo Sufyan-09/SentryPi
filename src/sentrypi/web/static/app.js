@@ -508,6 +508,7 @@ function connectStream() {
   on('device.updated', () => refreshDevicesSoon());
   on('system.status', (payload) => {
     if (payload.capture) state.capture = payload.capture;
+    if ('consent' in payload) reloadConsent();
     attempt('visibility note', renderVisibility);
     if ('health' in payload) attempt('vitals', () => renderVitals(payload));
     attempt('dial', () => { if (!at('#dial').classList.contains('hovering')) renderDialCenter(null); });
@@ -810,7 +811,8 @@ function alertsWaiting() {
 /** What stops SentryPi from hearing the network, in plain words, or null. */
 function captureTrouble() {
   const capture = state.capture;
-  if (!capture || !['error', 'stopped', 'quiet'].includes(capture.state)) return null;
+  if (!capture || !['error', 'stopped', 'quiet', 'consent_required'].includes(capture.state)) return null;
+  if (capture.state === 'consent_required') return 'Waiting for consent to monitor this network';
   if (capture.state === 'stopped') return 'Packet capture is stopped';
   if (capture.state === 'quiet') return 'No packets are arriving. Check the cable and the mirror port';
   return state.mode === 'pro' && capture.error ? capture.error : 'Packet capture is failing';
@@ -1452,12 +1454,13 @@ async function requestRemediation(action, target, deviceId, label, alertId, devi
 
 const ACTION_WORDS = {
   block_mac: 'Block device', block_ip: 'Block address', rate_limit: 'Slow down', dns_block: 'Block website',
+  monitoring_consent: 'Consent to monitoring',
   unblock: 'Unblock', unblock_mac: 'Unblock device', unblock_ip: 'Unblock address',
   unrate_limit: 'Full speed again', unblock_dns: 'Unblock website',
 };
 const actionWord = (action) => (state.mode === 'pro' ? action : ACTION_WORDS[action] || action);
 /** Home mode is given the device's name and no address. */
-const actionTarget = (entry) => [entry.target, entry.device_name].filter(Boolean).join(' · ') || 'a device that is no longer listed';
+const actionTarget = (entry) => (entry.action === 'monitoring_consent' ? 'this network' : null) || [entry.target, entry.device_name].filter(Boolean).join(' · ') || 'a device that is no longer listed';
 
 async function refreshAudit() {
   const epoch = state.epoch;
@@ -1598,7 +1601,7 @@ async function refreshCapture() {
   noteServerNow(now);
   state.capture = c;
   renderVisibility();
-  const STATES = { capturing: 'receiving packets', quiet: 'open, but no packets are arriving', error: 'failing', stopped: 'stopped' };
+  const STATES = { capturing: 'receiving packets', quiet: 'open, but no packets are arriving', error: 'failing', stopped: 'stopped', consent_required: 'off, waiting for consent' };
   const facts = [['State', c.simulated ? 'simulated traffic' : (STATES[c.state] || c.state)]];
   const n = (value) => Number(value).toLocaleString();
   if (c.interface) facts.push(['Interface', `${c.interface}, link ${c.link}`]);
@@ -1885,28 +1888,81 @@ async function refreshAll() {
   if (paced) setTimeout(() => { if (state.authenticated) refreshAll(); }, paced.reason.retryMs);
 }
 
-function showSetup(onboarding) {
-  if (!onboarding.consent) {
-    const box = banner('consent-banner');
-    box.hidden = false;
-    box.innerHTML = '';
-    box.append(
-      el('strong', {}, 'Before monitoring starts'),
-      el('p', { class: 'small' }, onboarding.consent_text),
-      el('button', {
-        class: 'primary',
-        onclick: async () => {
-          try {
-            await api('/api/v1/onboarding/consent', { method: 'POST', body: JSON.stringify({ accepted: true }) });
-          } catch (error) {
-            toast(error.message, 'error');
-            return;
-          }
-          box.hidden = true;
-          toast('Consent recorded.', 'ok');
-        },
-      }, 'I confirm and accept'));
+/** Consent to monitor the network: asked for in a banner, shown and withdrawn under System. */
+function renderConsent(onboarding) {
+  const box = banner('consent-banner');
+  box.hidden = onboarding.consent;
+  if (!onboarding.consent && !box.querySelector('input:checked')) { // keep a tick that was just set
+    const agree = el('input', { type: 'checkbox', id: 'consent-check' });
+    const accept = el('button', { class: 'primary' }, 'I confirm and accept');
+    accept.disabled = true;
+    agree.onchange = () => { accept.disabled = !agree.checked; };
+    accept.onclick = async () => {
+      accept.disabled = true;
+      try {
+        await api('/api/v1/onboarding/consent', { method: 'POST', body: JSON.stringify({ accepted: true }) });
+      } catch (error) {
+        toast(error.message, 'error');
+        accept.disabled = false;
+        return;
+      }
+      agree.checked = false;
+      toast('Consent recorded.', 'ok');
+      reloadConsent();
+    };
+    box.replaceChildren(
+      el('strong', {}, onboarding.monitoring_allowed ? 'Before monitoring starts' : 'SentryPi is not monitoring this network'),
+      onboarding.consent_outdated ? el('p', { class: 'small' },
+        'You agreed to an earlier wording. It did not mention co-owners and co-users, so SentryPi has to ask again.') : '',
+      el('label', { class: 'small', for: 'consent-check' }, agree, ` ${onboarding.consent_text}`),
+      ...(onboarding.consent_details || []).map((text) => el('p', { class: 'small muted' }, text)),
+      accept);
   }
+
+  const word = { given: 'Given', withdrawn: 'Withdrawn' };
+  const day = (ts) => new Date(ts * 1000).toLocaleString();
+  const history = onboarding.consent_history || [];
+  at('#consent-dl').replaceChildren(
+    el('dt', {}, 'Status'),
+    el('dd', { id: 'consent-state' }, onboarding.consent ? 'Given. SentryPi may monitor this network.'
+      : onboarding.monitoring_allowed ? 'Not given. Only example data is shown, and nothing is scanned.'
+        : 'Not given. SentryPi does not monitor or scan this network.'),
+    ...history.slice(-5).reverse().flatMap((entry) => [el('dt', {}, word[entry.answer] || entry.answer),
+      el('dd', {}, `${entry.ts ? day(entry.ts) : 'time not recorded'}, by ${entry.by || 'an unknown user'}`
+        + (entry.version < 2 ? ' (earlier wording)' : ''))]));
+  at('#consent-withdraw').hidden = !onboarding.consent;
+}
+
+const reloadConsent = () => load('setup', '/api/v1/onboarding/state', showSetup).then(refreshServicesSoon).catch(() => {});
+
+function withdrawConsent() {
+  at('#modal-title').textContent = 'Withdraw consent';
+  at('#modal-body').replaceChildren(
+    el('p', {}, 'SentryPi stops listening to this network, reading the logs of its detection engines, and scanning. You get no more alerts about your devices.'),
+    el('p', { class: 'muted small' }, 'What was recorded until now stays. Devices that are blocked stay blocked. Suricata, Snort, Zeek or a DNS filter are programs of their own: they go on until you stop them.'));
+  const confirmButton = at('#modal-confirm');
+  confirmButton.textContent = 'Stop monitoring';
+  confirmButton.disabled = false;
+  const close = () => { at('#modal').hidden = true; };
+  at('#modal-cancel').onclick = close;
+  confirmButton.onclick = async () => {
+    confirmButton.disabled = true;
+    try {
+      await api('/api/v1/onboarding/consent/withdraw', { method: 'POST', body: '{}', timeout: 60000 });
+      close();
+      toast('Monitoring has stopped.', 'ok');
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      confirmButton.disabled = false;
+      reloadConsent();
+    }
+  };
+  at('#modal').hidden = false;
+}
+
+function showSetup(onboarding) {
+  renderConsent(onboarding);
 
   const warnings = at('#warnings');
   warnings.innerHTML = '';
@@ -2183,6 +2239,7 @@ function wire() {
   });
   at('#recovery-btn').addEventListener('click', useRecoveryKey);
   at('#backup-now').addEventListener('click', backupNow);
+  at('#consent-withdraw').addEventListener('click', withdrawConsent);
   at('#feed-more').addEventListener('click', () => {
     state.showAllAlerts = !state.showAllAlerts;
     renderFeed(state.alerts);

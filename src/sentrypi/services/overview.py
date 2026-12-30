@@ -63,6 +63,9 @@ class ProblemWatch:
         return since is not None and abs(now - since) < PROBLEM_WINDOW_S
 
 
+NO_CONSENT = "waiting for consent to monitor this network"
+
+
 def services(ctx: Any, sensors: Iterable[dict[str, Any]], now: float) -> list[dict[str, Any]]:
     """One row per part. ``sensors`` are the SOC's rows for the detection engines."""
     rows = [_capture(ctx)]
@@ -102,6 +105,10 @@ def services(ctx: Any, sensors: Iterable[dict[str, Any]], now: float) -> list[di
                     row["state"] = DEGRADED
                     row["detail"] += "; some of its records could not be used in the last hour"
         rows.append(row)
+    if not ctx.monitoring_allowed():
+        for row in rows:
+            if row["id"] != "anomaly" and row["state"] != DISABLED:
+                row["state"], row["detail"] = UNAVAILABLE, NO_CONSENT
     for row in rows:
         row["plain_name"], subject = _PLAIN[row["id"]]
         row["summary"] = _summary(row, subject)
@@ -163,6 +170,8 @@ def _dns(ctx: Any) -> dict[str, Any]:
 
 
 def _summary(row: dict[str, Any], subject: str) -> str:
+    if row["detail"] == NO_CONSENT:
+        return "Not listening, because nobody has confirmed that this network may be monitored."
     if row["state"] == DEGRADED and row["id"] == "rules":
         return "Working. Some checks wait for a list that SentryPi has not downloaded yet."
     if row["state"] == DEGRADED and row["id"] == "capture":

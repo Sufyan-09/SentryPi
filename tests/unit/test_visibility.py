@@ -153,6 +153,7 @@ class TestInTheApplication:
     def test_a_limited_position_is_reported_and_logged_once(self, app, caplog):
         caplog.set_level("INFO")
         rng = random.Random(3)
+        app.give_consent(actor="owner")
         for minute in range(30):
             now = T0 + minute * 60
             app.clock._frozen = now  # noqa: SLF001

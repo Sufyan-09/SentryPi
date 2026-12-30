@@ -68,6 +68,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/mitre` | session | default | ATT&CK techniques each rule declares (Professional mode) |
 | `POST` | `/onboarding/complete` | session | default | Finish onboarding and choose the default mode |
 | `POST` | `/onboarding/consent` | session | default | Record network-ownership consent; monitoring never starts without it (T-OB-01) |
+| `POST` | `/onboarding/consent/withdraw` | session | default | Stop monitoring and scanning. What was recorded stays |
 | `GET` | `/onboarding/state` | public | default | Onboarding progress (minimal before login) |
 | `GET` | `/ota/history` | session | default | Recorded OTA update attempts |
 | `GET` | `/portscans` | session | default | Recent port scans, newest first |
@@ -97,4 +98,4 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/threatintel/lookup/<ip>` | session | 10 per minute | Reputation of one public address (cached for a day) |
 | `GET` | `/threatintel/status` | session | default | Threat-intelligence providers, lookup counts and daily budget |
 
-72 endpoints.
+73 endpoints.

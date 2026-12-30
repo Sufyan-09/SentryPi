@@ -25,6 +25,7 @@ import pytest
 from werkzeug.serving import make_server
 
 from sentrypi.core.models import Alert, Device, DeviceClass, Severity, TrustState
+from sentrypi.services.onboarding.consent import CONSENT_VERSION
 
 PASSWORD = "Browser-Password-12345"  # noqa: S105 - a throwaway account
 MARKER_DIR = Path(__file__).parent
@@ -166,7 +167,7 @@ def box(settings, monkeypatch):
     app = create_app(settings, initial_password=PASSWORD, notify=False, simulate=True)
     box = Box(app)
     box.ctx.db.execute("UPDATE users SET must_change = 0")
-    box.ctx.settings_repo.set("onboarding", {"consent": True, "completed": True})
+    box.ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "completed": True})
     yield box
     box.stop()
     box.ctx.stop()

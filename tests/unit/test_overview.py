@@ -14,7 +14,8 @@ OK = {"enabled": True, "running": True, "received": 5, "submitted": 1, "deduplic
       "malformed_lines": 0, "errors": 0, "last_error": None}
 
 
-def _ctx(tmp_path, *, capture=None, tick=NOW, models=(), zeek=None, dns=None, suricata=None, snort=None, dns_on=False, zeek_on=False):
+def _ctx(tmp_path, *, capture=None, tick=NOW, models=(), zeek=None, dns=None, suricata=None, snort=None, dns_on=False, zeek_on=False,
+         consent=True):
     log = tmp_path / "pihole.log"
     log.touch()
 
@@ -22,6 +23,7 @@ def _ctx(tmp_path, *, capture=None, tick=NOW, models=(), zeek=None, dns=None, su
         return NS(status=lambda: NS(**{**OK, "enabled": False, **(status or {})}), settings=NS(**settings))
 
     return NS(
+        monitoring_allowed=lambda: consent,
         capture_status=lambda: {"simulated": False, "state": "capturing", "visibility": {}, **(capture or {})},
         last_tick=tick, problems=ProblemWatch(), anomaly=NS(summary=lambda: [{"ready": r} for r in models]),
         suricata=adapter({"rejected": 0, "eve_present": True, **(suricata or {})}),
@@ -128,3 +130,11 @@ def test_home_gets_a_state_and_a_sentence_only(tmp_path):
         assert set(row) == {"id", "name", "state", "summary"}
         assert row["summary"]
         assert not any(word in str(row["name"]) + row["summary"] for word in ("Suricata", "/var", "3"))
+
+
+def test_without_consent_nothing_is_called_working(tmp_path):
+    ctx = _ctx(tmp_path, consent=False)
+    rows = services(ctx, [_sensor("rules"), _sensor("suricata", running=True), _sensor("snort", "off")], NOW)
+    assert {r["id"]: r["state"] for r in rows} == {
+        "capture": "unavailable", "rules": "unavailable", "suricata": "unavailable", "snort": "disabled", "dns": "disabled"}
+    assert "nobody has confirmed" in for_home(rows)[0]["summary"]

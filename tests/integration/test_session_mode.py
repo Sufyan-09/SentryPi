@@ -1,8 +1,9 @@
 """OBS-16C-02: the display mode belongs to an authenticated session, and permits nothing."""
-
 from __future__ import annotations
 
 import pytest
+
+from sentrypi.services.onboarding.consent import CONSENT_VERSION
 
 PASSWORD = "Session-Password-12345"  # noqa: S105
 
@@ -81,7 +82,7 @@ def test_a_password_change_keeps_the_mode_and_ends_the_other_session(browsers):
 
 @pytest.mark.parametrize(("default", "expected"), [(None, "layman"), ("pro", "pro"), ("layman", "layman"), ("x", "layman")])
 def test_a_new_session_starts_in_the_mode_of_the_setup(app, ctx, browsers, default, expected):
-    ctx.settings_repo.set("onboarding", {"consent": True, "default_mode": default})
+    ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "default_mode": default})
     browsers[0].choose("pro")  # another session's choice is not taken over
     browsers[1].choose("layman")
     assert Browser(app).sign_in()["mode"] == expected
@@ -228,7 +229,7 @@ def test_an_action_is_confirmed_in_the_session_that_asked(browsers, ctx):
 
 def test_a_port_scan_is_confirmed_in_the_session_that_asked(browsers, ctx):
     a, b = browsers
-    ctx.settings_repo.set("onboarding", {"consent": True})
+    ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION})
     now = ctx.clock.now()
     ctx.devices.ensure("AA:00:00:00:00:09", ip="192.168.1.9", ts=now - 5 * 86400)
     device = ctx.devices.get_by_mac("AA:00:00:00:00:09")

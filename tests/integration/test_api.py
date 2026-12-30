@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from sentrypi.core.models import Alert, Severity
+from sentrypi.services.onboarding.consent import CONSENT_VERSION
 
 PASSWORD = "Seed-Password-12345"
 NEW_PASSWORD = "Rotated-Password-67890"
@@ -863,7 +864,7 @@ class TestPortScanApi:
         client, ctx = api
         headers = full_access(client)
         _scan_target(ctx)
-        ctx.settings_repo.set("onboarding", {"consent": True})
+        ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION})
 
         requested = client.post("/api/v1/devices/dev-nas/portscan", json={"ports": [80, 443, 23]}, headers=headers)
         assert requested.status_code == 201, requested.get_json()

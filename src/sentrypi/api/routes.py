@@ -39,6 +39,7 @@ from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES, OWNER_ALER
 from sentrypi.services.backup import BackupError
 from sentrypi.services.geomap import build_map
 from sentrypi.services.nmap import PortScanRefused
+from sentrypi.services.onboarding.consent import CONSENT_DETAILS, CONSENT_TEXT
 from sentrypi.services.overview import for_home
 from sentrypi.services.remediation.service import (
     ConfirmationRequired,
@@ -1004,30 +1005,20 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     # --------------------------------------------------------------- onboarding
     @get("/api/v1/onboarding/state")
     def onboarding_state():
-        state = ctx.settings_repo.get("onboarding", {"consent": False, "completed": False})
+        state = ctx.settings_repo.get("onboarding", {"completed": False})
+        consent = ctx.consent.describe()
+        wording = {"requires_consent": True, "consent_text": CONSENT_TEXT}
         if g.session is None:
             # Pre-login callers get only what the wizard needs to render. Topology
             # warnings and step lists stay behind authentication.
-            return _ok(
-                {
-                    "consent": bool(state.get("consent")),
-                    "completed": bool(state.get("completed")),
-                    "requires_consent": True,
-                    "consent_text": (
-                        "I confirm that I own or administer this network, and that I have the "
-                        "authority to monitor the devices connected to it."
-                    ),
-                }
-            )
+            return _ok({"consent": consent["consent"], "completed": bool(state.get("completed")), **wording})
         return _ok(
             {
                 **state,
-                "requires_consent": True,
-                "consent_text": (
-                    "I confirm that I own or administer this network, and that I have the "
-                    "authority to monitor the devices connected to it. I understand SentryPi "
-                    "records network metadata from devices on this network."
-                ),
+                **consent,
+                **wording,
+                "consent_details": list(CONSENT_DETAILS),
+                "monitoring_allowed": ctx.monitoring_allowed(),
                 "steps": ["consent", "account", "network", "review"],
                 "topology": ctx.settings.topology,
                 "warnings": _onboarding_warnings(ctx),
@@ -1036,19 +1027,24 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/onboarding/consent")
     def onboarding_consent():
-        body = request.get_json(silent=True) or {}
-        if not body.get("accepted"):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get("accepted") is not True:
             # FR-29 / T-OB-01: monitoring never starts without this.
             return _error("consent_required", "Ownership consent is required to monitor a network", 403)
-        state = ctx.settings_repo.get("onboarding", {})
-        state.update({"consent": True, "consent_at": ctx.clock.now(), "consent_by": g.session.username})
-        ctx.settings_repo.set("onboarding", state)
-        return _ok({"ok": True, "state": state})
+        ctx.give_consent(actor=g.session.username)
+        return _ok({"ok": True, "state": ctx.consent.describe()})
+
+    @post("/api/v1/onboarding/consent/withdraw")
+    def onboarding_consent_withdraw():
+        """Stop monitoring and scanning. What was recorded stays."""
+        if not ctx.withdraw_consent(actor=g.session.username):
+            return _error("not_given", "There is no consent to withdraw: SentryPi is not monitoring", 409)
+        return _ok({"ok": True, "state": ctx.consent.describe()})
 
     @post("/api/v1/onboarding/complete")
     def onboarding_complete():
         state = ctx.settings_repo.get("onboarding", {})
-        if not state.get("consent"):
+        if not ctx.consent.given():
             return _error("consent_required", "Consent must be recorded first", 403)
         body = request.get_json(silent=True) or {}
         mode = str(body.get("mode", "layman"))

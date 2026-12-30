@@ -83,6 +83,13 @@ class _Flow:
     is_open: bool = False
 
 
+# SR-20: the former holder of an address being heard with it again within this time after the
+# other machine's last claim means that both use it. Later, it can be a new lease.
+CONTEST_WINDOW_S = 3600.0
+# Frames the former holder had already sent when the other machine claimed its address.
+HANDOVER_S = 2.0
+
+
 @dataclass(slots=True)
 class _Claim:
     """Who holds an IP address, by the ARP frames that named it."""
@@ -93,6 +100,8 @@ class _Claim:
     #: The holder before, whose loss of the address has been reported, and its last claim.
     replaced: str | None = None
     replaced_last: float = 0.0
+    #: Both machines have been seen using the address, and that has been reported.
+    contested: bool = False
 
 
 @dataclass(slots=True)
@@ -141,6 +150,7 @@ class MetricAggregator:
             if meta.src_ip and meta.src_mac and meta.src_ip != NO_ADDRESS:
                 out.extend(self._claim(device_id, meta.src_ip, meta.src_mac, ts))
             return out
+        out.extend(self._still_used(meta, ts))
 
         # -- DNS (SR-10, SR-11, SR-15)
         if meta.dns_name:
@@ -223,10 +233,14 @@ class MetricAggregator:
         A conflict is held against the machine that claims an address *after* another one.
         Frames can be read out of order, so "after" goes by their time: a frame read late, in
         which the former holder names the address it still had then, is no new conflict.
+
+        ``contested`` tells two machines using one address from an address that changed hands
+        once, which is also what DHCP does: the former holder was heard with it again while
+        the claim of the other was at most ``CONTEST_WINDOW_S`` old.
         """
-        def conflict(blamed: str, earlier: str, later: str, at: float) -> Observation:
+        def conflict(blamed: str, earlier: str, later: str, at: float, contested: bool = False) -> Observation:
             return Observation(kind="arp_conflict", device_id=blamed, ts=at,
-                               fields={"ip": ip, "mac_a": earlier, "mac_b": later})
+                               fields={"ip": ip, "mac_a": earlier, "mac_b": later, "contested": contested})
 
         held = self._claims.get(ip)
         if held is None:
@@ -236,15 +250,22 @@ class MetricAggregator:
             if mac == held.mac:
                 held.last = ts
                 return []
-            self._claims[ip] = _Claim(mac, ts, ts, held.mac, held.last)
-            return [conflict(device_id, held.mac, mac, ts)]
-        if mac == held.mac:
-            held.since = min(held.since, ts) if held.replaced is None else held.since
-            return []
+            back = mac == held.replaced and ts - held.last <= CONTEST_WINDOW_S
+            self._claims[ip] = _Claim(mac, ts, ts, held.mac, held.last, back)
+            return [conflict(device_id, held.mac, mac, ts, back)]
         holder = self.mac_to_device(held.mac) or f"mac:{held.mac}"
+        if mac == held.mac:
+            if held.replaced is None:
+                held.since = min(held.since, ts)
+            elif not held.contested and ts <= held.replaced_last and held.since - held.replaced_last <= CONTEST_WINDOW_S:
+                # Read late: it had the address before the other one, and took it back.
+                held.contested = True
+                return [conflict(holder, held.replaced, held.mac, held.since, True)]
+            return []
         if ts >= held.since:  # in between two claims of the holder: both took it from the other
-            found = [conflict(device_id, held.mac, mac, ts), conflict(holder, mac, held.mac, held.last)]
-            held.since, held.replaced, held.replaced_last = held.last, mac, ts
+            near = held.last - ts <= CONTEST_WINDOW_S
+            found = [conflict(device_id, held.mac, mac, ts, near), conflict(holder, mac, held.mac, held.last, near)]
+            held.since, held.replaced, held.replaced_last, held.contested = held.last, mac, ts, near
             return found
         if held.replaced is None:
             held.replaced, held.replaced_last = mac, ts
@@ -256,6 +277,23 @@ class MetricAggregator:
             return [conflict(device_id, held.replaced, mac, ts)]
         before = self.mac_to_device(held.replaced) or f"mac:{held.replaced}"
         return [conflict(before, mac, held.replaced, held.replaced_last)]
+
+    def _still_used(self, meta: PacketMeta, ts: float) -> list[Observation]:
+        """SR-20: the former holder still sends from an address that another machine claimed.
+
+        A device that gave its address back stops using it, so this is not a new lease.
+        """
+        held = self._claims.get(meta.src_ip) if meta.src_ip else None
+        if (
+            held is None or held.contested or meta.src_mac != held.replaced
+            or ts - held.since <= HANDOVER_S or ts - held.last > CONTEST_WINDOW_S
+        ):
+            return []
+        held.contested = True
+        return [Observation(
+            kind="arp_conflict", device_id=self.mac_to_device(held.mac) or f"mac:{held.mac}", ts=ts,
+            fields={"ip": meta.src_ip, "mac_a": meta.src_mac, "mac_b": held.mac, "contested": True},
+        )]
 
     # ------------------------------------------------------------------
     def device_for(self, meta: PacketMeta) -> str | None:

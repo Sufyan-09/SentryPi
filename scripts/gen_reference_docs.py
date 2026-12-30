@@ -62,6 +62,7 @@ DESCRIPTIONS = {
     ("GET", "/api/v1/remediation/audit-verify"): "Recompute the audit hash chain",
     ("GET", "/api/v1/onboarding/state"): "Onboarding progress (minimal before login)",
     ("POST", "/api/v1/onboarding/consent"): "Record network-ownership consent; monitoring never starts without it (T-OB-01)",
+    ("POST", "/api/v1/onboarding/consent/withdraw"): "Withdraw that consent: monitoring and scans stop, recorded data stays",
     ("POST", "/api/v1/onboarding/complete"): "Finish onboarding and choose the default mode",
     ("GET", "/api/v1/bridge"): "Transparent-bridge state",
     ("POST", "/api/v1/bridge/activate"): "Activate the bridge and nftables ruleset (watchdog rolls back if unverified). **Changes host networking on the real HAL**",

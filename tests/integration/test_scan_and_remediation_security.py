@@ -16,6 +16,7 @@ import pytest
 
 from sentrypi.core.models import DeviceClass, TrustState
 from sentrypi.hal.errors import HalError, HalTimeout
+from sentrypi.services.onboarding.consent import CONSENT_VERSION
 
 DAY = 86400
 CAMERA = "AA:00:00:00:00:01"
@@ -58,7 +59,7 @@ class Appliance:
         return self.ctx.hal.bridge.calls
 
     def consent(self, given=True):
-        self.ctx.settings_repo.set("onboarding", {"consent": given})
+        self.ctx.settings_repo.set("onboarding", {"consent": given, "consent_version": CONSENT_VERSION})
 
     def device(self, mac=CAMERA, ip=CAMERA_IP, *, age=3 * DAY, seen=60, **fields):
         now = self.ctx.clock.now()
