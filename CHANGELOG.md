@@ -12,6 +12,12 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **Releases side by side.** `deploy/release.py` builds a version in a folder of its own, switches to it after
+  trying the migration on a copy, and goes back by itself or with `recover`. It works for any folder and service
+  name. `deploy/install.sh` uses it. See `docs/deployment/RELEASES.md`.
+- The console (Professional mode), `GET /api/v1/status` and `runtime.json` in the data folder say which release
+  runs.
+- A database backup before an upgrade migrates it.
 - `SENTRYPI_ANOMALY_DETECTION_ENABLED`, off by default: without it the Isolation Forest neither trains, loads
   nor scores a model. Rules, engines and recorded metrics do not depend on it.
 - `GET /api/v1/status` says under `bridge.enforcement` whether a block would do anything here. Where it
@@ -164,6 +170,11 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
 ### Changed
+- `deploy/install.sh` no longer overwrites the installed version. It installs beside it, restarts the service, and
+  the code belongs to root. An installation made by an earlier `install.sh` is left in place and can be gone back to.
+- After a restore only the person who asked for it stays signed in, and open confirmations expire.
+- `sentrypi.service` no longer passes `--host`, which had made the documented `SENTRYPI_HOST` ineffective. Without
+  that setting the console listens on 127.0.0.1 as before.
 - **Monitoring needs consent, and existing installations are asked again.** After this update SentryPi does not
   listen, read engine logs or scan until somebody signs in and confirms the wording of the report, which names
   co-owners and co-users. Consent can be withdrawn under System. Example data plays without it.
@@ -186,6 +197,12 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- A database of a newer version is refused and left as it is, instead of being opened and written to (OBS-16D-09).
+- A restore prepares and checks a copy before it replaces anything. A migration that failed half way through a
+  restore used to leave the backup's database, with its older consent, in use.
+- A restore no longer revives sessions that had ended or confirmations that had been used.
+- All pending migrations are one transaction. Backups check references between records and the free space, are
+  readable by their owner only, and remove what a crash left behind.
 - **Blocking and slowing down an address now works on a real bridge.** The rules were in a table that
   bridged traffic does not pass. The helper's socket is reachable for the application, and the ruleset
   can be loaded again.

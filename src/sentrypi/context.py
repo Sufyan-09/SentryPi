@@ -47,10 +47,17 @@ from sentrypi.core.models import (
 from sentrypi.hal import HalBundle, load_hal
 from sentrypi.hal.interfaces import PacketMeta, is_local_address
 from sentrypi.hal.passive import NoBridge
+from sentrypi.release import RuntimeNote, identify
 from sentrypi.services.alerts.mitre import MitreMapper
 from sentrypi.services.alerts.pipeline import AlertPipeline
 from sentrypi.services.anomaly.service import AnomalyService
-from sentrypi.services.backup import BackupError, BackupService, RestoreResult
+from sentrypi.services.backup import (
+    BackupError,
+    BackupService,
+    RestoreResult,
+    upgrade,
+    without_the_past,
+)
 from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH, BridgeManager
 from sentrypi.services.capture.aggregator import MetricAggregator
 from sentrypi.services.capture.destinations import DestinationTracker
@@ -174,7 +181,19 @@ class Application:
 
         # --- storage ---------------------------------------------------
         self.db = Database(settings.db_path)
-        self.schema_version = self.db.migrate()
+        # Database backups (None when the database lives only in memory, as in tests).
+        self.backups: BackupService | None = None
+        if str(settings.db_path) != ":memory:":
+            self.backups = BackupService(
+                self.db,
+                settings.backup_dir or settings.data_dir / "backups",
+                retention_days=settings.backup_retention_days,
+            )
+        try:
+            self.schema_version = upgrade(self.db, self.backups)
+        except BaseException:
+            self.db.close()
+            raise
         self.cache = build_cache(settings.cache_backend, settings.redis_url)
         self.devices = DeviceRepo(self.db)
         self.metrics = MetricRepo(self.db)
@@ -376,14 +395,6 @@ class Application:
             authorize=self._stale_target,
             clock=self.clock.now,
         )
-        # Database backups (None when the database lives only in memory, as in tests).
-        self.backups: BackupService | None = None
-        if str(settings.db_path) != ":memory:":
-            self.backups = BackupService(
-                self.db,
-                settings.backup_dir or settings.data_dir / "backups",
-                retention_days=settings.backup_retention_days,
-            )
         self.consent = ConsentLog(self.settings_repo, self.audit)
         self.target_guard = TargetGuard(
             self.devices,
@@ -407,6 +418,8 @@ class Application:
         )
         self.discovery.grace = self.grace
 
+        self.release = identify()
+        self.runtime_note = RuntimeNote(settings.data_dir) if self.backups is not None else None
         self._packet_cursor: int = 0
         self._time_origin: float | None = None
         # MAC -> device_id. The tick looks this up for every frame; without the
@@ -530,6 +543,10 @@ class Application:
         self.monitoring.start()
         self.threat_enricher.start()
         self._booted = True
+        log.info("this is SentryPi %s, release %s (%s)", self.release["version"],
+                 self.release["release_id"] or "unknown", self.release["source"])
+        if self.runtime_note is not None:
+            self.runtime_note.write(schema=self.schema_version, db_path=self.settings.db_path)
 
     # -- consent (report 6.17) -----------------------------------------------
     def monitoring_allowed(self) -> bool:
@@ -682,6 +699,8 @@ class Application:
         if callable(stop_notifier):
             stop_notifier()
         self.db.close()
+        if self.runtime_note is not None:
+            self.runtime_note.remove()
 
     # ------------------------------------------------------------------
     # the tick
@@ -941,8 +960,12 @@ class Application:
         else:
             log.error("scheduled backup failed: %s", result.error)
 
-    def restore_backup(self, backup_id: str, *, actor: str) -> RestoreResult:
-        """Restore the database and drop in-memory state that described the old one."""
+    def restore_backup(self, backup_id: str, *, actor: str, session: str = "") -> RestoreResult:
+        """Restore the database and drop in-memory state that described the old one.
+
+        ``session`` is the login that asked for it, the only one that goes on if the backup
+        knows it. Consent is today's answer, never the backup's.
+        """
         if self.backups is None:
             raise BackupError("backups are not available for an in-memory database")
         metadata = self.backups.get(backup_id)
@@ -952,15 +975,21 @@ class Application:
         self.backup_job.join(timeout=30)
         with self._round:  # no round may see the consent that the backup holds
             answer = self.consent.snapshot()
-            result = self.backups.restore(metadata, confirm=True, actor=actor)
+
+            def prepare(staged: Database) -> None:
+                without_the_past(staged, keep_session=session)
+                ConsentLog(SettingsRepo(staged), RemediationRepo(staged)).reinstate(answer)
+
+            result = self.backups.restore(metadata, confirm=True, actor=actor, prepare=prepare)
             if result.success:
-                self.consent.reinstate(answer)
+                # The records of blocks are older than the active rules.
+                self.remediation.reconcile(self.clock.now())
         if result.success:
             self._mac_cache.clear()
             self._traffic_seen.clear()
             for device in self.devices.list(limit=5000):
                 self._mac_cache[device.mac] = device.device_id
-            self.schema_version = self.db.migrate()
+            self.schema_version = self.db.schema_version()
         return result
 
     def scan_blocked_reason(self) -> str | None:
@@ -1251,6 +1280,7 @@ class Application:
             "hal": self.hal.mode,
             "topology": self.settings.topology,
             "schema_version": self.schema_version,
+            "release": dict(self.release),
             "cache": self.cache.backend_name(),
             "llm": self.llm.report(),
             "rules": {"count": len(self.rules.specs), "inert": dict(self.rules.skipped),

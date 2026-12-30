@@ -6,8 +6,9 @@ planned.
 
 ## Today
 
-* The owner installs a chosen commit by hand with `deploy/install.sh` and restarts the service.
-* A database backup with a safety copy exists. Each migration is one transaction and runs at start.
+* The owner installs a chosen commit by hand with `deploy/install.sh`. Since Stage 19A it does steps 6 to 9 below
+  through `deploy/release.py`, run by the administrator: [Releases](../deployment/RELEASES.md).
+* All pending migrations are one transaction, after a backup. A newer database is refused.
 * `services/ota` can check SHA-256 and GPG. Nothing calls it. It must not be connected as it is: without a
   pinned key it accepts an unsigned release, it checks the signature over a list it builds itself, and it
   would take an older version for an update (OBS-16D-02).

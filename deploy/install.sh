@@ -7,12 +7,18 @@
 #
 # What it does, in order, and why:
 #   1. creates the unprivileged `sentrypi` user (the app never runs as root),
-#   2. installs the code to /opt/sentrypi with its own virtualenv,
-#   3. creates /var/lib/sentrypi (data) with the right ownership,
-#   4. generates /etc/sentrypi.env with a real secret (T-CF-01 requires one),
-#   5. installs and enables the two systemd units. With --passive there is only one: no
-#      helper, no bridge, and no privilege but opening a packet socket.
+#   2. creates /var/lib/sentrypi (data) with the right ownership,
+#   3. generates /etc/sentrypi.env with a real secret (T-CF-01 requires one),
+#   4. builds this version in a folder of its own, /opt/sentrypi/releases/<version>-<commit>,
+#      with its own virtualenv (deploy/release.py prepare),
+#   5. switches to it (deploy/release.py activate): tries the migration on a copy, backs up the
+#      database, settings and service definitions, starts the new version, and goes back to the
+#      previous one by itself when the new one does not work.
 #
+# An earlier version stays where it is, so running this again is also how to upgrade. To go back
+# later: python3 deploy/release.py recover. See docs/deployment/RELEASES.md.
+#
+# With --passive there is no helper, no bridge, and no privilege but opening a packet socket.
 # It does NOT touch iptables/nftables at runtime: the ruleset is loaded through
 # the helper by the app itself, so the file on disk stays the source of truth.
 set -euo pipefail
@@ -48,26 +54,6 @@ mkdir -p "$DATA_DIR"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 
-echo "==> installing code to $PREFIX"
-mkdir -p "$PREFIX"
-rsync -a --delete \
-    --exclude '.git' --exclude '.venv' --exclude '__pycache__' \
-    --exclude 'data' --exclude '.pytest_cache' --exclude '.freebuff' \
-    "$REPO_ROOT/" "$PREFIX/"
-
-echo "==> creating the virtualenv"
-if [ ! -x "$PREFIX/.venv/bin/python" ]; then
-    python3 -m venv "$PREFIX/.venv"
-fi
-"$PREFIX/.venv/bin/pip" install --quiet --upgrade pip
-# The appliance captures packets and scans devices, so the capture extra is not
-# optional here. Override with SENTRYPI_EXTRAS (e.g. "capture,redis,llm").
-EXTRAS="${SENTRYPI_EXTRAS:-capture}"
-"$PREFIX/.venv/bin/pip" install --quiet -e "${PREFIX}[${EXTRAS}]"
-"$PREFIX/.venv/bin/python" -c 'import scapy, nmap, zeroconf' \
-    || { echo "capture dependencies are missing; packet capture would not start" >&2; exit 1; }
-chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX/.venv" 2>/dev/null || true
-
 echo "==> writing $ENV_FILE"
 if [ ! -f "$ENV_FILE" ]; then
     SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -92,20 +78,22 @@ else
     fi
 fi
 
-echo "==> installing systemd units"
+RELEASE=(python3 "$REPO_ROOT/deploy/release.py" --root "$PREFIX")
+
+echo "==> preparing the release"
+# The appliance captures packets and scans devices, so the capture extra is not
+# optional here. Override with SENTRYPI_EXTRAS (e.g. "capture,redis,llm").
+PREPARED="$("${RELEASE[@]}" prepare --source "$REPO_ROOT" --extras "${SENTRYPI_EXTRAS:-capture}" | tee /dev/stderr | tail -n 1)"
+
+echo "==> activating $PREPARED"
 if [ -n "$PASSIVE_IF" ]; then
     if [ -e /etc/systemd/system/sentrypi-helper.service ]; then
         systemctl disable --now sentrypi-helper.service
     fi
-    install -m 644 "$REPO_ROOT/deploy/systemd/sentrypi-passive.service" /etc/systemd/system/sentrypi.service
-    systemctl daemon-reload
+    "${RELEASE[@]}" activate "$PREPARED" --placement passive
 else
-    install -m 644 "$REPO_ROOT/deploy/systemd/sentrypi-helper.service" /etc/systemd/system/
-    install -m 644 "$REPO_ROOT/deploy/systemd/sentrypi.service" /etc/systemd/system/
-    systemctl daemon-reload
-    systemctl enable --now sentrypi-helper.service
+    "${RELEASE[@]}" activate "$PREPARED" --placement inline
 fi
-systemctl enable --now sentrypi.service
 
 echo
 echo "SentryPi installed."

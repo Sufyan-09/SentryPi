@@ -21,12 +21,14 @@ Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=-/etc/sentrypi.env
 # Bound to loopback by default: the management interface is separate from the
 # data path (FR-01). Set SENTRYPI_HOST=0.0.0.0 in /etc/sentrypi.env only if the
-# LAN-side exposure has been reviewed.
+# LAN-side exposure has been reviewed. A --host here would win over that setting.
 # --no-simulate is mandatory on the appliance: without it the process would run the
 # scenario runner against a frozen clock and never process real traffic.
-ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --host 127.0.0.1 --port 5000 --no-simulate
+ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --port 5000 --no-simulate
 Restart=on-failure
 RestartSec=3
+# The database belongs to a newer version or could not be backed up before an upgrade.
+RestartPreventExitStatus=78
 
 # AF_PACKET capture on br0 (M04) without running the app as root. No CAP_NET_ADMIN: with it
 # the web process could change interfaces and firewall rules itself, past the helper.

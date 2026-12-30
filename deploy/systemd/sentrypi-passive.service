@@ -26,6 +26,8 @@ EnvironmentFile=/etc/sentrypi.env
 ExecStart=/opt/sentrypi/.venv/bin/python -m sentrypi.app --port 5000 --no-simulate
 Restart=on-failure
 RestartSec=3
+# The database belongs to a newer version or could not be backed up before an upgrade.
+RestartPreventExitStatus=78
 
 # Opening a packet socket is the only privilege it has.
 AmbientCapabilities=CAP_NET_RAW

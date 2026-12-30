@@ -20,6 +20,9 @@ if str(SRC) not in sys.path:
 
 CONFIG = ROOT / "config"
 
+# deploy/release.py is for Debian: it uses file locks and accounts that Windows does not have.
+collect_ignore = ["unit/test_release_tool.py"] if sys.platform == "win32" else []
+
 
 @pytest.fixture(scope="session")
 def repo_root() -> Path:

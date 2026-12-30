@@ -1651,6 +1651,8 @@ async function refreshSystem() {
     const dl = at('#system-dl');
     dl.innerHTML = '';
     const facts = [
+      ['Version', diagnostics.release.version],
+      ...(state.mode === 'pro' ? [['Release', diagnostics.release.release_id || 'unknown build']] : []),
       ['Environment', diagnostics.settings.env],
       ['Hardware mode', diagnostics.settings.hal],
       ['Placement', diagnostics.settings.topology],

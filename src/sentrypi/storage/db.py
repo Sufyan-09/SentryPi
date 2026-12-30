@@ -32,6 +32,29 @@ PRAGMAS = (
 )
 
 
+class SchemaTooNew(RuntimeError):
+    """The database was made by a newer version of SentryPi. It has not been touched."""
+
+    def __init__(self, found: int, supported: int, path: str = "") -> None:
+        self.found, self.supported = found, supported
+        super().__init__(
+            f"the database {path} has schema {found}, and this version of SentryPi knows schemas up to "
+            f"{supported}. It was left as it is. Start the version that made it, or recover the "
+            "database that belongs to this version (docs/deployment/RELEASES.md)"
+        )
+
+
+def _migrations() -> list[tuple[int, Path]]:
+    """The migrations shipped with this build, in the order they are applied."""
+    found = []
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        try:
+            found.append((int(path.name.split("_", 1)[0]), path))
+        except ValueError:
+            log.warning("skipping migration with unparsable name: %s", path.name)
+    return sorted(found)
+
+
 class Database:
     """Thread-safe SQLite handle.
 
@@ -58,40 +81,42 @@ class Database:
 
     # -- lifecycle ---------------------------------------------------------
     def migrate(self) -> int:
-        """Apply pending migrations, returning the resulting schema version."""
+        """Apply pending migrations, returning the resulting schema version.
+
+        All of them are one transaction together with the notes that they were made. A power
+        cut or a failure in any of them leaves the database exactly as it was, so the version
+        that ran before can still open it. A database that a newer version made is refused
+        before anything is written to it: this version does not know what it must keep there.
+        """
         with self._lock:
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_ts REAL NOT NULL)"
-            )
-            row = self._conn.execute("SELECT MAX(version) AS v FROM schema_version").fetchone()
-            current = int(row["v"] or 0)
-            for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-                try:
-                    version = int(path.name.split("_", 1)[0])
-                except (ValueError, IndexError):
-                    log.warning("skipping migration with unparsable name: %s", path.name)
-                    continue
-                if version <= current:
-                    continue
-                sql = path.read_text(encoding="utf-8")
+            current = self.schema_version()
+            self.refuse_newer(current)
+            pending = [(v, path) for v, path in _migrations() if v > current]
+            if not pending:
+                if current == 0:
+                    raise RuntimeError("no migrations were applied — migrations directory is empty")
+                return current
+            script = ["BEGIN IMMEDIATE;", "CREATE TABLE IF NOT EXISTS schema_version "
+                      "(version INTEGER NOT NULL, applied_ts REAL NOT NULL);"]
+            for version, path in pending:
                 log.info("applying migration %s", path.name)
-                # The changes and the note that they were made are one transaction. Apart, a
-                # power cut between them left a database that no start could migrate again.
-                try:
-                    self._conn.executescript("BEGIN IMMEDIATE;\n" + sql + "\n;")
-                    self._conn.execute(
-                        "INSERT INTO schema_version (version, applied_ts) VALUES (?, strftime('%s','now'))",
-                        (version,),
-                    )
-                    self._conn.execute("COMMIT")
-                except sqlite3.Error:
-                    if self._conn.in_transaction:
-                        self._conn.execute("ROLLBACK")
-                    raise
-                current = version
-            if current == 0:
-                raise RuntimeError("no migrations were applied — migrations directory is empty")
-            return current
+                script += [path.read_text(encoding="utf-8"), ";",
+                           f"INSERT INTO schema_version VALUES ({version}, strftime('%s','now'));"]
+            try:
+                self._conn.executescript("\n".join(script))
+                self._conn.execute("COMMIT")
+            except sqlite3.Error:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+            return pending[-1][0]
+
+    def refuse_newer(self, version: int | None = None) -> None:
+        """Raise ``SchemaTooNew`` when a newer version of SentryPi made this database."""
+        version = self.schema_version() if version is None else version
+        latest = self.latest_schema_version()
+        if version > latest:
+            raise SchemaTooNew(version, latest, self.path)
 
     def close(self) -> None:
         with self._lock:
@@ -165,11 +190,7 @@ class Database:
     @staticmethod
     def latest_schema_version() -> int:
         """Highest migration number shipped with this build."""
-        versions = []
-        for path in MIGRATIONS_DIR.glob("*.sql"):
-            with contextlib.suppress(ValueError, IndexError):
-                versions.append(int(path.name.split("_", 1)[0]))
-        return max(versions, default=0)
+        return max((version for version, _path in _migrations()), default=0)
 
     def schema_version(self) -> int:
         """Schema version recorded in this database (0 if it was never migrated)."""
@@ -181,6 +202,10 @@ class Database:
     # -- diagnostics -------------------------------------------------------
     def integrity_check(self) -> bool:
         return self.scalar("PRAGMA integrity_check") == "ok"
+
+    def foreign_key_violations(self) -> list[tuple[str, int | None, str, int]]:
+        """Records whose parent is missing. ``integrity_check`` does not look for these."""
+        return [(row[0], row[1], row[2], row[3]) for row in self.query("PRAGMA foreign_key_check")]
 
     def journal_mode(self) -> str:
         return str(self.scalar("PRAGMA journal_mode"))

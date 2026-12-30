@@ -1245,7 +1245,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
         try:
-            result = ctx.restore_backup(backup_id, actor=g.session.username)
+            result = ctx.restore_backup(
+                backup_id, actor=g.session.username, session=g.session.session_id)
         except BackupError as exc:
             return _error("restore_failed", str(exc), 409)
         if not result.success:
@@ -1256,7 +1257,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 "backup": _backup_view(metadata),
                 "safety_backup": _backup_view(result.pre_restore_backup) if result.pre_restore_backup else None,
                 "warnings": result.warnings,
-                "note": "Sessions from the restored database apply; you may need to sign in again.",
+                "note": "Everybody else was signed out. You may need to sign in again too.",
             }
         )
 
@@ -1401,6 +1402,7 @@ def _diagnostics(ctx: Any) -> dict[str, Any]:
     return {
         "python": sys.version.split()[0],
         "platform": platform.platform(),
+        "release": dict(ctx.release),
         "settings": {
             "env": ctx.settings.env,
             "hal": ctx.hal.mode,
