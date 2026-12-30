@@ -95,7 +95,7 @@ Together with the weaknesses below, 70 findings and observations are tracked: 12
 | DEV-16D-14 | After "unblock", or after undoing one of two equal actions, the other action still counted as applied | Corrected in 16D, awaiting independent verification |
 | DEV-16D-15 | The web process of the inline unit had `CAP_NET_ADMIN`, with which it could change interfaces and firewall past the helper | Corrected in 16D, awaiting independent verification |
 | DEV-16D-16 | Names in mixed case such as "MacBook" or "OpenWrt" were not recognised, and an Apple TV was taken for a speaker | Corrected in 16D, awaiting independent verification |
-| OBS-16D-01 | Monitoring starts before consent is recorded, the text does not name co-owners and co-users, consent cannot be withdrawn, and a new consent overwrites the earlier one (report 6.17, REQ-15) | Lupin approved the policy on 2026-12-30. Corrected in 16D.1 (`d530187`), awaiting independent verification. Cases: `integration/test_consent.py`, `browser/test_consent.py` |
+| OBS-16D-01 | Monitoring starts before consent is recorded, the text does not name co-owners and co-users, consent cannot be withdrawn, and a new consent overwrites the earlier one (report 6.17, REQ-15) | Lupin approved the policy on 2026-12-30. Corrected in 16D.1 (`d530187`), awaiting independent verification. Cases: `integration/test_consent.py`, `browser/test_consent_banner.py` |
 | OBS-16D-02 | The update library has no caller. It accepts an unsigned release when no key is set, checks the signature over a list that it builds itself, and would take an older version as an update. Releases are not signed | Observation, not changed. Updates stay manual; [design](../architecture/UPDATE_DESIGN.md) |
 | OBS-16D-03 | A block has no expiry | Observation, not changed. Part of the approved design |
 | OBS-16D-04 | Suricata 7.0, which Debian 13 and CI use, is no longer supported by its makers since July 2026. 8.0 has not been tested here | Deferred by Lupin on 2026-12-30. Outstanding requirement |
@@ -412,7 +412,7 @@ For the final Stage 16 handover. Keep it complete with every stage.
 | `integration/test_live_enforcement.py` (kernel bridge, `pytest -m lab`) | 5 | 16D |
 
 | `integration/test_consent.py`, `unit/test_address_handover.py`, one case in `unit/test_overview.py` | 63 | 16D.1 |
-| `browser/test_consent.py` | 8 | 16D.1 |
+| `browser/test_consent_banner.py` | 8 | 16D.1 |
 | One case in `integration/test_live_network.py` (`pytest -m lab`) | 1 | 16D.1 |
 
 Tests that existed at `afd496b` and were changed: `unit/test_lab_runner.py` (16D), and for consent or SR-20
