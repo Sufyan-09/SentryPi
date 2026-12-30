@@ -10,10 +10,17 @@ which wording. An answer to an earlier wording is kept too, but does not count f
 
 from __future__ import annotations
 
+import contextlib
+import json
+import logging
+import os
+from pathlib import Path
 from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.storage.repos import RemediationRepo, SettingsRepo
+
+log = logging.getLogger(__name__)
 
 KEY = "onboarding"
 #: Raised with every change of what is agreed to; earlier answers must then be asked again.
@@ -110,3 +117,40 @@ class ConsentLog:
     def reinstate(self, snapshot: dict[str, Any]) -> None:
         state = {name: value for name, value in self._state().items() if name not in _FIELDS}
         self.settings.set(KEY, {**state, **snapshot})
+
+
+class ConsentNotice:
+    """A small file that says whether there is consent now, for programs outside SentryPi.
+
+    Suricata, Snort and Zeek capture by themselves. ``deploy/engines/consent_guard.py`` reads
+    this file and lets an engine run only while it says yes. It holds the answer and nothing
+    about people. No file, or one that cannot be read, means no.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._said: bool | None = None
+        self._problem = ""
+
+    def write(self, *, given: bool, now: float) -> bool:
+        """Say it, if it is not what the file says already. False when that did not work."""
+        if self._said is given and self.path.is_file():
+            return True
+        fresh = self.path.with_name(self.path.name + ".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fresh.write_text(json.dumps({"consent": given, "consent_version": CONSENT_VERSION, "since": now}),
+                             encoding="utf-8")
+            fresh.chmod(0o644)
+            os.replace(fresh, self.path)
+        except OSError as exc:
+            self._said = None  # tried again in the next round
+            if not given:
+                with contextlib.suppress(OSError):
+                    self.path.unlink()  # it must not go on saying yes
+            if str(exc) != self._problem:
+                log.error("cannot tell the detection engines about consent in %s: %s", self.path, exc)
+            self._problem = str(exc)
+            return False
+        self._said, self._problem = given, ""
+        return True

@@ -1579,6 +1579,8 @@ async function refreshServices() {
     el('div', { class: 'title' }, el('strong', {}, s.name), serviceState(s.state)),
     el('p', { class: 'muted small' }, state.mode === 'pro' ? s.detail : s.summary),
     serviceCounters(s.counters) ? el('p', { class: 'muted small' }, serviceCounters(s.counters)) : null,
+    s.engine ? el('p', { class: 'muted small', 'data-engine': s.engine.state },
+      `Engine: ${s.engine.label}${s.engine.version ? ` (${s.engine.version})` : ''}${s.engine.detail !== s.detail ? `, ${s.engine.detail}` : ''}`) : null,
     s.last_error ? el('p', { class: 'muted small' }, `Last problem: ${s.last_error}`) : null)));
 
   // Capture has its own notes. Rules that wait for a list are normal on a new appliance.
@@ -1950,9 +1952,11 @@ function withdrawConsent() {
   confirmButton.onclick = async () => {
     confirmButton.disabled = true;
     try {
-      await api('/api/v1/onboarding/consent/withdraw', { method: 'POST', body: '{}', timeout: 60000 });
+      const done = await api('/api/v1/onboarding/consent/withdraw', { method: 'POST', body: '{}', timeout: 60000 });
       close();
-      toast('Monitoring has stopped.', 'ok');
+      if (done.not_stopped.length) toast(`Consent is withdrawn, but this did not stop: ${done.not_stopped.join(', ')}. Restart SentryPi.`, 'error');
+      else if (done.still_capturing.length) toast(`SentryPi has stopped monitoring. Still running by itself: ${done.still_capturing.join(', ')}.`, 'info');
+      else toast('Monitoring has stopped.', 'ok');
     } catch (error) {
       toast(error.message, 'error');
     } finally {

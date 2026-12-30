@@ -55,6 +55,9 @@ file across rotation. The SOC's sensor list shows whether Suricata is running, w
 the installed `sentrypi.rules` matches SentryPi's copy, and how many Emerging Threats
 rules are loaded.
 
+**Consent:** withdrawing consent stops SentryPi, not Suricata. Stop the unit yourself, or install the optional
+guard: [`IDS_LIFECYCLE.md`](../../docs/architecture/IDS_LIFECYCLE.md).
+
 ## Check it end to end
 
 From another device on the LAN, open a Telnet connection to any address

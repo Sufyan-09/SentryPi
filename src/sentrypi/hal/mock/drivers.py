@@ -289,6 +289,13 @@ class MockHealth:
             return None
         return self.faults.enabled(key)
 
+    def service_state(self, name: str) -> dict[str, str] | None:
+        """There is no service manager to ask in a simulation."""
+        return None
+
+    def program_version(self, program: str, flag: str) -> dict[str, str | None] | None:
+        return None
+
 
 class MockWatchdog:
     """Real in-process timer standing in for systemd's ``WatchdogSec``."""

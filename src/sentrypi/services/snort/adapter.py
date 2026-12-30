@@ -33,6 +33,7 @@ SentryPi host, although SentryPi only reads the log.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -41,9 +42,12 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
-from sentrypi.services.capture.aggregator import JsonLineTailer
+from sentrypi.services.capture.aggregator import JsonLineTailer, is_there
 
 log = logging.getLogger(__name__)
+
+#: Alerts kept in memory while the database cannot store them.
+MAX_HELD = 10_000
 
 # Snort priority -> Severity mapping. Snort priority 1 is highest.
 _SNORT_PRIORITY_TO_SEVERITY: dict[int, Severity] = {
@@ -126,6 +130,7 @@ class SnortAdapter:
         self.devices = devices
         self._running = False
         self._tailer: JsonLineTailer | None = None
+        self._held: list[dict[str, Any]] = []
         self.stats = SnortStatus()
 
     # ------------------------------------------------------------------ lifecycle
@@ -165,19 +170,23 @@ class SnortAdapter:
         self.stats.enabled = True
         self.stats.running = True
         self.stats.alert_log = str(self.alert_log)
-        if self.alert_log.exists():
+        if is_there(self.alert_log):
             log.info("Snort ingestion following %s", self.alert_log)
         else:
-            log.warning("Snort enabled but %s does not exist yet; waiting for it", self.alert_log)
+            log.warning("Snort enabled but %s cannot be read yet; waiting for it", self.alert_log)
         return True
 
     def stop(self) -> None:
         """Stop ingesting. Does not stop an externally-managed Snort process."""
         self._running = False
         self._tailer = None
+        self._held = []
         self.stats.running = False
         self.stats.pid = None
         log.info("Snort adapter stopped ingesting")
+
+    def tailers(self) -> list[JsonLineTailer]:
+        return [self._tailer] if self._tailer is not None else []
 
     # ------------------------------------------------------------------ polling
     def poll(self, now: float | None = None) -> int:
@@ -189,8 +198,10 @@ class SnortAdapter:
             return 0
         now = now if now is not None else time.time()
         submitted = 0
-        for alert in self._read_alerts():
-            self.stats.received += 1
+        alerts = self._read_alerts()
+        self.stats.received += len(alerts)
+        alerts, self._held = [*self._held, *alerts], []
+        for at, alert in enumerate(alerts):
             try:
                 detection = self._normalize(alert)
             except Exception:  # noqa: BLE001 - one bad alert must not stop the rest
@@ -204,6 +215,14 @@ class SnortAdapter:
             if self.pipeline is not None:
                 try:
                     stored = self.pipeline.submit(detection, now=now)
+                except sqlite3.OperationalError as exc:  # the database, not the alert: try again
+                    self.stats.errors += 1
+                    self._held = alerts[at:][:MAX_HELD]
+                    problem = f"the database cannot store Snort alerts: {exc}"
+                    if problem != self.stats.last_error:
+                        log.error("%s; %d are kept and tried again", problem, len(self._held))
+                    self.stats.last_error = problem
+                    break
                 except Exception:  # noqa: BLE001 - pipeline failure must not crash Snort
                     log.exception(
                         "pipeline rejected Snort alert %s", detection.alert.alert_id
@@ -228,7 +247,7 @@ class SnortAdapter:
         self.stats.config = self.settings.snort_config
         self.stats.interface = self.settings.snort_interface
         self.stats.alert_log = str(self.alert_log)
-        self.stats.alert_log_present = self.alert_log.exists()
+        self.stats.alert_log_present = is_there(self.alert_log)
         self.stats.malformed_lines = self._tailer.malformed if self._tailer else 0
         return self.stats
 
@@ -241,8 +260,10 @@ class SnortAdapter:
             return self._tailer.poll()
         except OSError as exc:
             self.stats.errors += 1
-            self.stats.last_error = f"cannot read {self.alert_log}: {exc}"
-            log.warning(self.stats.last_error)
+            problem = f"cannot read {self.alert_log}: {exc}"
+            if problem != self.stats.last_error:  # once, not every second
+                log.warning(problem)
+            self.stats.last_error = problem
             return []
 
     # ------------------------------------------------------------------ normalization

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import sys
@@ -233,6 +234,21 @@ class KernelBridge:
         }
 
 
+_SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.@-]{0,200}")
+
+
+def _ask_program(words: list[str]) -> str | None:
+    """What a program prints, or None. For questions only: fixed words, no shell, no privileges."""
+    import subprocess  # noqa: PLC0415 - confined to hal/real
+
+    try:
+        done = subprocess.run(  # noqa: S603
+            words, capture_output=True, text=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout + done.stderr if done.returncode == 0 else None
+
+
 class PiHealth:
     """Thermals, disk and self-protection status from ``/sys`` and ``vcgencmd``."""
 
@@ -241,6 +257,7 @@ class PiHealth:
         self.thermal_path = cfg.get("thermal_zone") or "/sys/class/thermal/thermal_zone0/temp"
         self.vcgencmd = cfg.get("vcgencmd") or "/usr/bin/vcgencmd"
         self.data_dir = Path(data_dir)
+        self._versions: dict[str, tuple[float, str]] = {}
 
     def process_running(self, name: str, proc: Path = Path("/proc")) -> bool | None:
         """Look for a process by command name in ``/proc/<pid>/comm``; no signals sent.
@@ -263,6 +280,35 @@ class PiHealth:
             except OSError:
                 continue  # the process ended, or we may not read it
         return False
+
+    def service_state(self, name: str) -> dict[str, str] | None:
+        """Ask systemd, which answers everybody. Nothing is started, stopped or changed."""
+        if not _SERVICE.fullmatch(name):
+            return None
+        wanted = "LoadState,ActiveState,SubState,Result,ExecMainStatus,NRestarts,ExecStartPre"
+        text = _ask_program(["systemctl", "show", "--no-pager", f"--property={wanted}", name])
+        found = dict(line.split("=", 1) for line in (text or "").splitlines() if "=" in line)
+        if found.get("LoadState") in (None, "not-found"):
+            return None
+        checks = found.pop("ExecStartPre", "")
+        found["PreStartFailed"] = "yes" if re.search(r"status=[1-9]", checks) else "no"
+        return found
+
+    def program_version(self, program: str, flag: str) -> dict[str, str | None] | None:
+        """The version that a program says it has. It is run without privileges, once per installed file."""
+        import shutil  # noqa: PLC0415 - confined to hal/real
+
+        path = shutil.which(program)
+        if path is None:
+            return {"version": None}
+        try:
+            changed = os.stat(path).st_mtime
+        except OSError:
+            return {"version": ""}
+        if self._versions.get(path, (0.0, ""))[0] != changed:
+            found = re.search(r"[Vv]ersion\s+(\d+(?:\.\d+)+)", _ask_program([path, flag]) or "")
+            self._versions[path] = (changed, found.group(1) if found else "")
+        return {"version": self._versions[path][1]}
 
     def _cpu_temp(self) -> float | None:
         """Degrees, or None without a sensor: the disk must still be watched on a virtual machine."""

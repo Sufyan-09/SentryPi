@@ -18,6 +18,11 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - The console (Professional mode), `GET /api/v1/status` and `runtime.json` in the data folder say which release
   runs.
 - A database backup before an upgrade migrates it.
+- Engine states from observations (Professional: System, `GET /api/v1/services`): not installed, failed with its exit
+  status, log inaccessible, stalled, unsupported version and others. `SENTRYPI_SURICATA_SERVICE`,
+  `SENTRYPI_SNORT_SERVICE` and `SENTRYPI_ZEEK_SERVICE` name the units.
+- `consent.json`, and `deploy/engines/consent_guard.py`, an optional guard that lets an engine run only with
+  consent. See `docs/architecture/IDS_LIFECYCLE.md`.
 - `SENTRYPI_ANOMALY_DETECTION_ENABLED`, off by default: without it the Isolation Forest neither trains, loads
   nor scores a model. Rules, engines and recorded metrics do not depend on it.
 - `GET /api/v1/status` says under `bridge.enforcement` whether a block would do anything here. Where it

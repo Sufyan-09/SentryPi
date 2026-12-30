@@ -43,6 +43,9 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("./data")
     db_path: Path = Path("./data/sentrypi.db")
+    # Tells programs outside SentryPi whether there is consent to monitor, such as
+    # deploy/engines/consent_guard.py. Default: <data_dir>/consent.json
+    consent_file: Path | None = None
     config_dir: Path = REPO_ROOT / "config"
 
     cache_backend: Literal["auto", "memory", "redis"] = "auto"
@@ -118,10 +121,11 @@ class Settings(BaseSettings):
     # --- Snort 3 optional IDS integration (M34 / FR-11) ---
     # Snort 3 runs as its own systemd unit (deploy/snort/README.md). SentryPi never
     # starts it and only follows snort_alert_log; when disabled the adapter is a no-op.
-    # The other snort_* values are not used to run anything: they describe the
-    # installation and are shown in /api/v1/status. Resource limits live in the unit.
+    # The other snort_* values start nothing: they describe the installation and are shown in
+    # /api/v1/status. SentryPi asks the program for its version, and systemd about the service. Resource limits live in the unit.
     snort_enabled: bool = False
     snort_binary: str = "/usr/local/bin/snort"
+    snort_service: str = "snort"
     snort_config: str = "/usr/local/etc/snort/snort.lua"
     snort_rules_dir: str = "/usr/local/etc/snort/rules"
     snort_alert_log: str = "/var/log/snort/alert_json.txt"
@@ -140,9 +144,10 @@ class Settings(BaseSettings):
     # its eve.json (event_type "alert" records). When disabled the adapter is a no-op.
     suricata_enabled: bool = False
     suricata_eve_log: str = "/var/log/suricata/eve.json"
-    # Informational only (shown to operators / used in deploy examples); SentryPi
-    # never launches Suricata.
+    # SentryPi never starts Suricata. It asks this program for its version, and systemd for
+    # the state of this service, to say whether Suricata works.
     suricata_binary: str = "suricata"
+    suricata_service: str = "suricata"
     suricata_config: str = "/etc/suricata/suricata.yaml"
     suricata_interface: str | None = None        # e.g. "br0"; None = use config file
     # Where Suricata loads rules from (default-rule-path in config/suricata/sentrypi.yaml):
@@ -155,6 +160,8 @@ class Settings(BaseSettings):
     # become alerts, conn/dns/http/ssl become network events. Disabled by default.
     zeek_enabled: bool = False
     zeek_log_dir: str = "/opt/zeek/logs/current"   # default Zeek install log dir
+    zeek_binary: str = "/opt/zeek/bin/zeek"        # asked for its version only
+    zeek_service: str = "zeek"
     zeek_log_files: list[str] = dataclasses.field(
         # notice.log becomes alerts; the others become the SOC's network events.
         default_factory=lambda: ["notice.log", "conn.log", "dns.log", "http.log", "ssl.log"]

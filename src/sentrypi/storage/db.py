@@ -98,12 +98,13 @@ class Database:
                 return current
             script = ["BEGIN IMMEDIATE;", "CREATE TABLE IF NOT EXISTS schema_version "
                       "(version INTEGER NOT NULL, applied_ts REAL NOT NULL);"]
-            for version, path in pending:
+            for _version, path in pending:
                 log.info("applying migration %s", path.name)
-                script += [path.read_text(encoding="utf-8"), ";",
-                           f"INSERT INTO schema_version VALUES ({version}, strftime('%s','now'));"]
+                script += [path.read_text(encoding="utf-8"), ";"]
             try:
                 self._conn.executescript("\n".join(script))
+                self._conn.executemany("INSERT INTO schema_version VALUES (?, strftime('%s','now'))",
+                                       [(version,) for version, _path in pending])
                 self._conn.execute("COMMIT")
             except sqlite3.Error:
                 if self._conn.in_transaction:

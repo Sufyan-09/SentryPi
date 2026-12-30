@@ -21,9 +21,11 @@ the Isolation Forest scores the same window (step 4).
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from sentrypi.clock import Clock, resolve_timezone
@@ -71,6 +73,7 @@ from sentrypi.services.discovery.registry import (
     device_profile,
 )
 from sentrypi.services.dns_security.adapter import DnsSecurityAdapter
+from sentrypi.services.engines import Engine
 from sentrypi.services.feeds.manager import BlocklistManager, GeoIpResolver
 from sentrypi.services.geomap import simulated_country
 from sentrypi.services.health.monitor import HealthMonitor
@@ -80,13 +83,14 @@ from sentrypi.services.llm.worker import LlmWorker, build_backend
 from sentrypi.services.monitoring.adapter import MonitoringAdapter
 from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner, parse_scan_networks
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
-from sentrypi.services.onboarding.consent import ConsentLog
+from sentrypi.services.onboarding.consent import ConsentLog, ConsentNotice
 from sentrypi.services.overview import ProblemWatch
 from sentrypi.services.remediation.safeguards import TargetGuard, parse_targets
 from sentrypi.services.remediation.service import RemediationService
 from sentrypi.services.rules.engine import RuleEngine, load_rules
 from sentrypi.services.snort.adapter import SnortAdapter
 from sentrypi.services.soc.catalog import DetectionCatalog
+from sentrypi.services.soc.engine_state import KINDS, EngineWatch
 from sentrypi.services.suricata.adapter import SuricataAdapter
 from sentrypi.services.threatintel import ThreatIntelEnricher, ThreatIntelManager
 from sentrypi.services.vulnscan.scanner import CveClient, ScanScheduler, VulnerabilityScanner
@@ -352,6 +356,16 @@ class Application:
             settings, pipeline=self.pipeline, checkpoints=self.settings_repo
         )
 
+        # Each of the four behind a wrapper: what goes wrong with one stays with it.
+        self.engines = (
+            Engine("Snort", self.snort, lambda: self.snort.enabled),
+            Engine("Suricata", self.suricata, lambda: self.suricata.enabled),
+            Engine("Zeek", self.zeek, lambda: bool(self.zeek.settings.zeek_enabled)),
+            Engine("DNS filter", self.dns_security, lambda: bool(self.dns_security.settings.dns_security_enabled)),
+        )
+
+        self.engine_watch = EngineWatch(self.hal.health, settings)
+
         # --- optional monitoring -----------------------------------------
         self.monitoring = MonitoringAdapter(settings, pipeline=self.pipeline)
 
@@ -396,6 +410,13 @@ class Application:
             clock=self.clock.now,
         )
         self.consent = ConsentLog(self.settings_repo, self.audit)
+        self.consent_notice = ConsentNotice(settings.consent_file or settings.data_dir / "consent.json")
+        #: A withdrawal (by whom, when) that the database has not taken yet. It counts already.
+        self._unsaved_withdrawal: tuple[str, float] | None = None
+        #: Why the answer cannot be read, or None. Without an answer nobody listens.
+        self.consent_problem: str | None = None
+        #: What did not stop when it was told to.
+        self.not_stopped: list[str] = []
         self.target_guard = TargetGuard(
             self.devices,
             own=lambda: {*self.hal.identity.own_macs(), *self.hal.identity.own_ips()},
@@ -452,6 +473,8 @@ class Application:
         for event in (EV_ALERT_NEW, EV_ALERT_UPDATED):
             self.bus.subscribe(event, lambda _event, _payload: self._counts_changed.set())
         self._booted = False
+        self._stored_try = 0.0
+        self._stop_try = 0.0
         self._listening = False
         self._round = threading.RLock()  # one processing round, or one change of consent
 
@@ -536,7 +559,9 @@ class Application:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
         self.remediation.reconcile(self.clock.now())
-        if self.monitoring_allowed():
+        allowed = self.monitoring_allowed()
+        self._tell_engines()
+        if allowed:
             self._start_listening()
         else:
             log.warning("not monitoring: nobody has confirmed consent for this network in the console yet")
@@ -554,32 +579,92 @@ class Application:
 
         A scripted scenario shows nobody's traffic, so it plays without an answer. After a
         withdrawal it stops as well, so that the console never says one thing and does another.
+        An answer that cannot be read is no answer.
         """
-        return self.consent.given() or (not self.is_live and not self.consent.withdrawn())
+        if self._unsaved_withdrawal is not None:
+            return False
+        try:
+            allowed = self.consent.given() or (not self.is_live and not self.consent.withdrawn())
+        except sqlite3.Error as exc:
+            if self.consent_problem is None:
+                log.error("cannot read whether there is consent, so nothing is monitored: %s", exc)
+            self.consent_problem = str(exc)
+            return False
+        self.consent_problem = None
+        return allowed
 
     def give_consent(self, *, actor: str) -> bool:
         with self._round:
             changed = self.consent.give(actor=actor, now=self.clock.now())
+            self._unsaved_withdrawal = None  # an older answer than this one
             if self._booted:
                 self._follow_consent()
         self._tell_consent()
         return changed
 
     def withdraw_consent(self, *, actor: str) -> bool:
-        """Stop listening. When this returns, nothing reads the network or the engines' logs."""
+        """Stop listening. When this returns, nothing here reads the network or the engines' logs.
+
+        That also holds when the answer cannot be stored: ``sqlite3.Error`` is raised after
+        everything stopped, and storing it is tried again every minute. Suricata, Snort and
+        Zeek are programs of their own, which :meth:`engines_capturing` tells about.
+        """
         with self._round:
-            changed = self.consent.withdraw(actor=actor, now=self.clock.now())
+            now, failed = self.clock.now(), None
+            try:
+                changed = self.consent.withdraw(actor=actor, now=now)
+                self._unsaved_withdrawal = None
+            except sqlite3.Error as exc:
+                changed, failed = True, exc
+                self._unsaved_withdrawal = (actor, now)
+                log.error("the withdrawal of consent counts, but could not be stored: %s", exc)
             if self._booted:
                 self._follow_consent()
         self._tell_consent()
+        if failed is not None:
+            raise failed
         return changed
 
+    def engines_capturing(self) -> list[str]:
+        """Engines that are seen running by themselves, whatever SentryPi does with their logs."""
+        if self.sim_ids is not None:
+            return []
+        return [kind.title for name, kind in KINDS.items() if self.engine_watch.look(name)["process"]]
+
+    def _store_withdrawal(self, now: float) -> None:
+        """Try again to store a withdrawal. Until then a restart would find the older answer."""
+        if self._unsaved_withdrawal is None or abs(now - self._stored_try) < 60:
+            return
+        self._stored_try = now
+        actor, when = self._unsaved_withdrawal
+        try:
+            self.consent.withdraw(actor=actor, now=when)
+        except sqlite3.Error:
+            return
+        self._unsaved_withdrawal = None
+        log.warning("the withdrawal of consent is stored now")
+
+    def consent_given(self) -> bool:
+        """Whether there is an answer that counts now. False when it cannot be read."""
+        if self._unsaved_withdrawal is not None:
+            return False
+        try:
+            return self.consent.given()
+        except sqlite3.Error:
+            return False
+
+    def _tell_engines(self) -> None:
+        """Say it to programs outside this process (deploy/engines/consent_guard.py)."""
+        if self.settings.db_path != Path(":memory:"):
+            self.consent_notice.write(given=self.consent_given(), now=self.clock.now())
+
     def _tell_consent(self) -> None:
-        self.bus.publish(EV_SYSTEM, {"capture": self.capture_status(), "consent": self.consent.given()})
+        self.bus.publish(EV_SYSTEM, {"capture": self.capture_status(), "consent": self.consent_given()})
 
     def _follow_consent(self) -> None:
         """Start or stop listening when the answer has changed. Caller holds the round lock."""
         allowed = self.monitoring_allowed()
+        self._tell_engines()
         if allowed and not self._listening:
             # What the engines wrote before the answer was not agreed to: begin at the end.
             for key in self.settings_repo.all():
@@ -591,18 +676,24 @@ class Application:
         elif self._listening and not allowed:
             self._stop_listening()
             log.warning("monitoring stopped: there is no consent for this network")
+        elif self.not_stopped and not allowed and abs(self.clock.now() - self._stop_try) >= 60:
+            self._stop_listening()
 
     def _start_listening(self) -> None:
+        # Noted first: whatever fails from here on, a withdrawal finds something to stop.
+        self._listening, self.not_stopped = True, []
         self.hal.packet_source.start()
-        for engine in (self.snort, self.suricata, self.zeek, self.dns_security):
-            engine.start()
-        self._listening = True
+        for engine in self.engines:
+            engine.start(self.clock.now())
 
     def _stop_listening(self) -> None:
-        source = self.hal.packet_source
-        source.stop()
-        for engine in (self.snort, self.suricata, self.zeek, self.dns_security):
-            engine.stop()
+        source, self.not_stopped = self.hal.packet_source, []
+        try:
+            source.stop()
+        except Exception:  # noqa: BLE001 - the engines must be stopped too
+            log.exception("packet capture did not stop")
+            self.not_stopped.append("Packet capture")
+        self.not_stopped += [engine.name for engine in self.engines if not engine.stop()]
         # Frames that arrived and were not analysed yet are dropped, and half-counted windows
         # cannot raise an alert later.
         drain = getattr(source, "drain", None)
@@ -615,6 +706,7 @@ class Application:
         self.aggregator.reset()
         self.rules.forget_windows()
         self._listening = False
+        self._stop_try = self.clock.now()
 
     def _skip_scripted(self) -> None:
         """A scenario goes on while nobody listens; its frames of that time are not made up for."""
@@ -689,10 +781,8 @@ class Application:
         self.threat_enricher.stop()
         self.hal.packet_source.stop()
         self.llm.stop()
-        self.snort.stop()
-        self.suricata.stop()
-        self.zeek.stop()
-        self.dns_security.stop()
+        for engine in self.engines:
+            engine.stop()
         self.monitoring.stop()
         self.discovery.flush_activity(self.clock.now(), force=True)
         stop_notifier = getattr(self.notifier, "stop", None)
@@ -713,9 +803,10 @@ class Application:
     def _tick(self, now: float | None, *, packets: list[PacketMeta] | None) -> TickReport:
         now = now if now is not None else self.clock.now()
         report = TickReport()
-        self._follow_clock(now)
-        if self._booted:
+        if self._booted:  # first: nothing that fails below may keep it from being looked at
+            self._store_withdrawal(now)
             self._follow_consent()
+        self._follow_clock(now)
 
         # 1. capture
         paused = self._booted and not self.monitoring_allowed()
@@ -786,26 +877,23 @@ class Application:
 
         # 3b. Snort IDS (optional) — detection-only, flows through the same
         # pipeline as rule and anomaly detections.
-        snort_submitted = self.snort.poll(now=now)
-        report.detections += snort_submitted
+        snort, suricata, zeek, dns = self.engines
+        report.detections += snort.poll(now)
 
         # 3b'. Suricata IDS, the signature engine — eve.json alert records, detection-only.
         if self.sim_ids is not None:
             self.sim_ids.tick(now)
-        report.detections += self.suricata.poll(now=now)
+        report.detections += suricata.poll(now)
 
         # 3c. Zeek IDS (optional) — protocol-level detection, flows through the same
         # pipeline as rule and anomaly detections.
-        zeek_submitted = self.zeek.poll(now=now)
-        report.detections += zeek_submitted
+        report.detections += zeek.poll(now)
 
         # 3d. DNS security (optional) — DNS query observation, flows through same pipeline.
-        dns_submitted = self.dns_security.poll(now=now)
-        report.detections += dns_submitted
+        report.detections += dns.poll(now)
 
-        for name, adapter in (("suricata", self.suricata), ("snort", self.snort), ("zeek", self.zeek),
-                              ("dns", self.dns_security)):
-            self.problems.note(name, adapter.status(), now)
+        for name, engine in (("suricata", suricata), ("snort", snort), ("zeek", zeek), ("dns", dns)):
+            self.problems.note(name, engine.status(), now)
 
         # 3e. Monitoring (optional) — host/service health metrics, flows through pipeline.
         mon_submitted = self.monitoring.poll(now=now)
@@ -994,7 +1082,7 @@ class Application:
 
     def scan_blocked_reason(self) -> str | None:
         """Why active scanning is not allowed right now (FR-16), or None."""
-        if not self.consent.given():
+        if not self.consent_given():
             return ("Confirm that you own this network, or that everybody concerned agreed, "
                     "before scanning devices")
         return None
@@ -1287,7 +1375,7 @@ class Application:
                       "blocklists": self.rules.available_blocklists()},
             "bridge": self.bridge.status(),
             "capture": self.capture_status(),
-            "consent": {"given": self.consent.given(), "monitoring_allowed": self.monitoring_allowed()},
+            "consent": {"given": self.consent_given(), "monitoring_allowed": self.monitoring_allowed()},
             "hal_capabilities": self.hal.describe()["capabilities"],
             "devices": self.devices.count(),
             "alerts": self.alerts.count(),

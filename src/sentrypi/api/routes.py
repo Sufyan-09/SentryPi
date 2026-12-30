@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
@@ -1036,10 +1037,20 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/onboarding/consent/withdraw")
     def onboarding_consent_withdraw():
-        """Stop monitoring and scanning. What was recorded stays."""
-        if not ctx.withdraw_consent(actor=g.session.username):
+        """Stop monitoring and scanning. What was recorded stays.
+
+        ``still_capturing`` names programs outside SentryPi, such as Suricata, that go on running;
+        ``not_stopped`` names parts of SentryPi that did not stop when they were told to.
+        """
+        try:
+            changed = ctx.withdraw_consent(actor=g.session.username)
+        except sqlite3.Error:
+            return _error("not_stored", "SentryPi has stopped monitoring, but could not store that consent was "
+                          "withdrawn. It keeps trying. Until then, a restart would find the earlier answer", 500)
+        if not changed:
             return _error("not_given", "There is no consent to withdraw: SentryPi is not monitoring", 409)
-        return _ok({"ok": True, "state": ctx.consent.describe()})
+        return _ok({"ok": True, "state": ctx.consent.describe(), "still_capturing": ctx.engines_capturing(),
+                    "not_stopped": list(ctx.not_stopped)})
 
     @post("/api/v1/onboarding/complete")
     def onboarding_complete():

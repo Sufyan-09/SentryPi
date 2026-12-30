@@ -20,7 +20,7 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
-from sentrypi.services.capture.aggregator import LineTailer, parse_json
+from sentrypi.services.capture.aggregator import LineTailer, is_there, log_access, parse_json
 
 log = logging.getLogger(__name__)
 
@@ -75,17 +75,20 @@ class DnsSecurityAdapter:
         self._running = False
         self._tailer: LineTailer | None = None
         self._last_client: dict[str, str] = {}
+        # The log was missing when reading began: all of it is newer than that.
+        self._from_start = False
         self.stats = DnsSecurityStatus()
 
     @property
     def enabled(self) -> bool:
         return bool(
             getattr(self.settings, "dns_security_enabled", False)
-            and Path(getattr(self.settings, "dns_security_log_path", "")).exists()
+            and is_there(getattr(self.settings, "dns_security_log_path", ""))
         )
 
     def start(self) -> bool:
         if not self.enabled:
+            self._from_start = log_access(getattr(self.settings, "dns_security_log_path", "")) == "missing"
             log.info(
                 "DNS security adapter disabled (dns_security_enabled=False or log path missing)"
             )
@@ -104,7 +107,7 @@ class DnsSecurityAdapter:
         # re-notify about) every block already written.
         self._tailer = LineTailer(
             log_path,
-            from_start=False,
+            from_start=self._from_start,
             checkpoints=self.checkpoints,
             checkpoint_key=f"tailer:dns_security:{log_path}",
         )
@@ -124,8 +127,12 @@ class DnsSecurityAdapter:
 
     def stop(self) -> None:
         self._running = False
+        self._from_start = False
         self.stats.running = False
         log.info("DNS security adapter stopped ingesting")
+
+    def tailers(self) -> list[LineTailer]:
+        return [self._tailer] if self._tailer is not None and self._running else []
 
     def poll(self, now: float | None = None) -> int:
         if not self._running:
@@ -183,7 +190,9 @@ class DnsSecurityAdapter:
         try:
             lines = self._tailer.poll_lines()
         except OSError as exc:
-            log.warning("cannot read DNS security log: %s", exc)
+            if str(exc) != self.stats.last_error:  # once, not every second
+                log.warning("cannot read DNS security log: %s", exc)
+            self.stats.errors += 1
             self.stats.last_error = str(exc)
             return []
 

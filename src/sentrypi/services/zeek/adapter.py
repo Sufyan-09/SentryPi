@@ -40,7 +40,7 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Severity
-from sentrypi.services.capture.aggregator import LineTailer, parse_json
+from sentrypi.services.capture.aggregator import LineTailer, is_there, log_access, parse_json
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +116,8 @@ class ZeekAdapter:
         self.devices = devices
         self._running = False
         self._tailers: dict[str, LineTailer] = {}
+        # The folder was missing when reading began: all of it is newer than that.
+        self._from_start = False
         self.stats = ZeekStatus()
 
     @property
@@ -123,7 +125,7 @@ class ZeekAdapter:
         """True when Zeek ingestion is configured and the log directory exists."""
         return bool(
             getattr(self.settings, "zeek_enabled", False)
-            and Path(getattr(self.settings, "zeek_log_dir", "")).exists()
+            and is_there(getattr(self.settings, "zeek_log_dir", ""))
         )
 
     def start(self) -> bool:
@@ -133,6 +135,7 @@ class ZeekAdapter:
         log directory exists so polling can read it.
         """
         if not self.enabled:
+            self._from_start = log_access(getattr(self.settings, "zeek_log_dir", "")) == "missing"
             log.info(
                 "Zeek adapter disabled (zeek_enabled=False or log dir missing: %s)",
                 getattr(self.settings, "zeek_log_dir", ""),
@@ -153,7 +156,7 @@ class ZeekAdapter:
         self._tailers = {
             name: LineTailer(
                 log_dir / name,
-                from_start=False,
+                from_start=self._from_start,
                 checkpoints=self.checkpoints,
                 checkpoint_key=f"tailer:zeek:{log_dir / name}",
             )
@@ -169,8 +172,13 @@ class ZeekAdapter:
     def stop(self) -> None:
         """Stop ingesting. Does not stop an externally-managed Zeek process."""
         self._running = False
+        self._from_start = False
+        self._pending_events = []
         self.stats.running = False
         log.info("Zeek adapter stopped ingesting")
+
+    def tailers(self) -> list[LineTailer]:
+        return list(self._tailers.values()) if self._running else []
 
     def poll(self, now: float | None = None) -> int:
         """Read new Zeek log lines and submit them to the pipeline.
@@ -262,7 +270,9 @@ class ZeekAdapter:
         try:
             lines = tailer.poll_lines()
         except OSError as exc:
-            log.warning("cannot read Zeek log %s: %s", tailer.path, exc)
+            if str(exc) != self.stats.last_error:  # once, not every second
+                log.warning("cannot read Zeek log %s: %s", tailer.path, exc)
+            self.stats.errors += 1
             self.stats.last_error = str(exc)
             return []
 

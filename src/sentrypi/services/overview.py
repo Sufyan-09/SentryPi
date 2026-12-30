@@ -89,8 +89,8 @@ def services(ctx: Any, sensors: Iterable[dict[str, Any]], now: float) -> list[di
             if row["id"] == "zeek" and adapters["zeek"].settings.zeek_enabled and not status.running:
                 # The adapter calls itself disabled while the folder is missing.
                 row["state"] = UNAVAILABLE
-                row["detail"] = f"{adapters['zeek'].settings.zeek_log_dir} was not there when SentryPi started; " \
-                                "restart SentryPi once Zeek writes its logs there"
+                row["detail"] = f"{adapters['zeek'].settings.zeek_log_dir} cannot be followed yet; " \
+                                "SentryPi tries again every minute"
             elif sensor.get("simulated"):
                 row["state"] = SIMULATED if row["state"] == OPERATIONAL else row["state"]
             elif row["state"] == DEGRADED and _nothing_arrives(row["id"], status):
@@ -109,10 +109,37 @@ def services(ctx: Any, sensors: Iterable[dict[str, Any]], now: float) -> list[di
         for row in rows:
             if row["id"] != "anomaly" and row["state"] != DISABLED:
                 row["state"], row["detail"] = UNAVAILABLE, NO_CONSENT
+    _add_engines(ctx, rows, now)
     for row in rows:
         row["plain_name"], subject = _PLAIN[row["id"]]
         row["summary"] = _summary(row, subject)
     return rows
+
+
+#: The least that a part's state must admit when its engine is in this state.
+_AT_BEST = {
+    "not_installed": UNAVAILABLE, "configuration_invalid": UNAVAILABLE, "failed": UNAVAILABLE,
+    "log_inaccessible": UNAVAILABLE, "ingestion_stalled": UNAVAILABLE, "starting": UNVERIFIED,
+    "unsupported_version": DEGRADED, "degraded": DEGRADED,
+}
+_WORSE = (OPERATIONAL, UNVERIFIED, DEGRADED, UNAVAILABLE)
+
+
+def _add_engines(ctx: Any, rows: list[dict[str, Any]], now: float) -> None:
+    """What each engine itself is doing, next to what SentryPi gets from it."""
+    watch = getattr(ctx, "engine_watch", None)
+    engines = {"suricata": 1, "snort": 0, "zeek": 2}
+    if watch is None or ctx.sim_ids is not None:
+        return
+    for row in rows:
+        if row["id"] not in engines:
+            continue
+        troubles = (row["detail"],) if row["state"] == DEGRADED else ()
+        row["engine"] = found = watch.describe(
+            row["id"], engine=ctx.engines[engines[row["id"]]], consent=ctx.monitoring_allowed(), troubles=troubles)
+        least = _AT_BEST.get(found["state"])
+        if least and row["state"] in _WORSE and _WORSE.index(least) > _WORSE.index(row["state"]):
+            row["state"], row["detail"] = least, found["detail"]
 
 
 def for_home(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -161,7 +188,7 @@ def _dns(ctx: Any) -> dict[str, Any]:
     elif not Path(path).exists():
         state, detail = "crit", f"no query log at {path}"
     elif not status.running:
-        state, detail = "crit", f"{path} was not there when SentryPi started; restart SentryPi to read it"
+        state, detail = "crit", f"{path} cannot be read yet; SentryPi tries again every minute"
     else:
         state, detail = "ok", f"reading {path}"
     # Records that arrived show that the filter works; an empty log does not.
@@ -170,8 +197,13 @@ def _dns(ctx: Any) -> dict[str, Any]:
 
 
 def _summary(row: dict[str, Any], subject: str) -> str:
+    engine = row.get("engine") or {}
     if row["detail"] == NO_CONSENT:
-        return "Not listening, because nobody has confirmed that this network may be monitored."
+        said = "Not listening, because nobody has confirmed that this network may be monitored."
+        return said + (" The program behind it is still running, and SentryPi does not use what it records."
+                       if engine.get("capturing") else "")
+    if engine.get("state") == "starting":
+        return "Starting."
     if row["state"] == DEGRADED and row["id"] == "rules":
         return "Working. Some checks wait for a list that SentryPi has not downloaded yet."
     if row["state"] == DEGRADED and row["id"] == "capture":

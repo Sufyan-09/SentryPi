@@ -212,6 +212,15 @@ class SystemHealth(Protocol):
         """Whether a process with this command name runs; None where that cannot be seen."""
         ...
 
+    def service_state(self, name: str) -> dict[str, str] | None:
+        """What the service manager says about a service; None without one, or without the service."""
+        ...
+
+    def program_version(self, program: str, flag: str) -> dict[str, str | None] | None:
+        """``{"version": "8.0.3"}``; the version is None when the program is not installed, and
+        empty when it does not say. None where that cannot be seen."""
+        ...
+
 
 @runtime_checkable
 class Watchdog(Protocol):

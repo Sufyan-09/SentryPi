@@ -20,8 +20,9 @@ if str(SRC) not in sys.path:
 
 CONFIG = ROOT / "config"
 
-# deploy/release.py is for Debian: it uses file locks and accounts that Windows does not have.
-collect_ignore = ["unit/test_release_tool.py"] if sys.platform == "win32" else []
+# These programs in deploy/ are for Debian: they use file locks, accounts and signals that
+# Windows does not have.
+collect_ignore = ["unit/test_release_tool.py", "unit/test_consent_guard.py"] if sys.platform == "win32" else []
 
 
 @pytest.fixture(scope="session")

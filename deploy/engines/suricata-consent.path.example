@@ -1,0 +1,11 @@
+# Starts Suricata when SentryPi's consent notice changes (EXAMPLE, see suricata-consent.conf.example).
+# Without consent the guard ends at once with status 75, and nothing runs.
+[Unit]
+Description=Consent to monitor this network, for Suricata
+
+[Path]
+PathChanged=/var/lib/sentrypi/consent.json
+Unit=suricata.service
+
+[Install]
+WantedBy=multi-user.target
