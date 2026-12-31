@@ -164,3 +164,8 @@ class TestSystemd:
 def test_the_supported_versions_are_those_that_ci_runs():
     assert {name: kind.majors for name, kind in KINDS.items()} == {
         "suricata": (7, 8), "snort": (3,), "zeek": (6, 7, 8, 9)}
+
+
+def test_snort_3_is_seen_by_the_name_it_gives_itself():
+    """The real one is "snort3" in /proc (CI, engine_guard_check.sh); it was looked for as "snort" only."""
+    assert "snort3" in KINDS["snort"].processes

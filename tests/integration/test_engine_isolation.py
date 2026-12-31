@@ -229,6 +229,13 @@ class TestAnswersThatCannotBeStoredOrRead:
         answer = client.post("/api/v1/onboarding/consent/withdraw", json={}, headers=headers).get_json()
         assert answer["still_capturing"] == ["Suricata"] and answer["not_stopped"] == []
 
+    @pytest.mark.parametrize(("process", "title"), [("snort3", "Snort"), ("zeek", "Zeek")])
+    def test_so_are_the_others(self, box, monkeypatch, process, title):  # noqa: F811
+        _app, ctx = box
+        monkeypatch.setattr(ctx, "sim_ids", None)
+        monkeypatch.setattr(ctx.hal.health, "process_running", lambda name: name == process)
+        assert ctx.engines_capturing() == [title]
+
 
 class TestWhatTheConsolesShow:
     @pytest.fixture

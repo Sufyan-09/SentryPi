@@ -44,6 +44,7 @@ LOOK_AGAIN_S = 10.0
 @dataclass(frozen=True)
 class Kind:
     title: str
+    #: What /proc calls it. Suricata and Snort 3 name their main thread themselves.
     processes: tuple[str, ...]
     #: Major versions that SentryPi supports.
     majors: tuple[int, ...]
@@ -52,7 +53,7 @@ class Kind:
 
 KINDS = {
     "suricata": Kind("Suricata", ("Suricata-Main", "suricata"), (7, 8), "-V"),
-    "snort": Kind("Snort", ("snort",), (3,), "-V"),
+    "snort": Kind("Snort", ("snort3", "snort"), (3,), "-V"),
     "zeek": Kind("Zeek", ("zeek",), (6, 7, 8, 9), "--version"),
 }
 

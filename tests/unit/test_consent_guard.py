@@ -305,3 +305,15 @@ def test_a_stop_that_reaches_the_engine_first_is_no_failure(guard, notice):
     process.send_signal(signal.SIGTERM)
     process.communicate(timeout=20)
     assert process.returncode == 0
+
+
+@pytest.mark.parametrize("number", [signal.SIGUSR2, signal.SIGHUP])
+def test_a_reload_of_the_rules_reaches_the_engine(guard, notice, tmp_path, number):
+    notice.say(True)
+    told = tmp_path / "told"
+    process = guard(code="import pathlib, signal\n"
+                    f"signal.signal({int(number)}, lambda *_: pathlib.Path({str(told)!r}).touch())\n" + ENGINE)
+    until(guard.mark.exists)
+    process.send_signal(number)
+    until(told.exists)
+    assert process.poll() is None
