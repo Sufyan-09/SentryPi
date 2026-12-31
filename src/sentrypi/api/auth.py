@@ -87,6 +87,10 @@ class Session:
 def hash_password(password: str) -> str:
     if len(password) < 8:
         raise AuthError("password must be at least 8 characters", status=400, code="weak_password")
+    if len(password.encode("utf-8")) > 72 or "\0" in password:
+        # bcrypt reads 72 bytes. Taking the rest silently would protect less than it seems to.
+        raise AuthError("password must be at most 72 bytes long (72 plain letters)", status=400,
+                        code="weak_password")
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
 
 
@@ -587,7 +591,8 @@ class AuthService:
             mode: Any = self.mode_of(earlier, user_id)
             self.sessions.revoke(earlier)
         else:
-            mode = (self.settings_repo.get("onboarding") or {}).get("default_mode")
+            state = self.settings_repo.get("onboarding")
+            mode = state.get("default_mode") if isinstance(state, dict) else None
         self.sessions.forget_old_modes()
         self.settings_repo.set(f"{MODE_PREFIX}{session_id}", mode if mode in MODES else "layman")
 

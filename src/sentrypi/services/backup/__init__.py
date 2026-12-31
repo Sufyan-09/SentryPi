@@ -17,13 +17,14 @@ Design
   the same algorithm :class:`~sentrypi.storage.repos.RemediationRepo` writes, so a
   backup whose audit trail was edited is refused.
 * **Safe restore.** ``restore(confirm=False)`` is a side-effect-free preview. With
-  ``confirm=True`` the archive is verified, a pre-restore safety backup of the current
-  database is taken, the archive is staged and verified again, and only then copied
-  into the live database in place (:meth:`Database.restore_from`). Older schemas are
-  migrated forward; newer ones are refused. The restore itself is appended to the
-  audit log.
-
-This module is a library: it is not exposed through the HTTP API or the dashboard.
+  ``confirm=True`` the archive is verified and a pre-restore safety backup of the current
+  database is taken. Everything else happens to a staged copy: an older schema is migrated
+  forward, what must not come back from the past is taken out (:func:`without_the_past`),
+  and the restore is written to its audit log. Only a copy that passed every check is put in
+  place, in one transaction (:meth:`Database.restore_from`), so a failure at any point leaves
+  the live database as it was. Archives of a newer schema are refused.
+* **Upgrades.** :func:`upgrade` takes a backup before it migrates an existing database, and
+  does not migrate when that backup cannot be made.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ import sqlite3
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,7 +46,7 @@ from typing import Any
 
 from sentrypi.core.ids import new_id
 from sentrypi.storage.db import Database
-from sentrypi.storage.repos import RemediationRepo
+from sentrypi.storage.repos import RemediationRepo, SettingsRepo
 
 __all__ = [
     "BackupError",
@@ -53,8 +54,11 @@ __all__ = [
     "BackupResult",
     "BackupService",
     "RestoreResult",
+    "UpgradeRefused",
     "build_backup_service",
+    "upgrade",
     "verify_audit_chain",
+    "without_the_past",
 ]
 
 log = logging.getLogger(__name__)
@@ -66,10 +70,18 @@ NONCE_LEN = 12
 # format version so old archives stay decryptable.
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
 BACKUP_ENV_KEY = "SENTRYPI_BACKUP_KEY"
+#: Kept free on the disk besides the copies themselves.
+SPACE_MARGIN = 16 * 1024 * 1024
+#: A staged copy this old was left behind by a crash. A running backup is much younger.
+LEFTOVER_S = 3600
 
 
 class BackupError(Exception):
     """A backup could not be created, read or verified."""
+
+
+class UpgradeRefused(BackupError):
+    """The database was not migrated, and is still what the previous version left."""
 
 
 @dataclass(slots=True)
@@ -180,6 +192,39 @@ def _decrypt(blob: bytes, passphrase: str, backup_id: str) -> bytes:
         raise BackupError("decryption failed: wrong passphrase or tampered archive") from exc
 
 
+def _free_bytes(folder: Path) -> int | None:
+    """Space an unprivileged process can still use there, or None where that is not known."""
+    ask = getattr(os, "statvfs", None)
+    if ask is None:  # Windows, for development only
+        return None
+    found = ask(folder)
+    return int(found.f_bavail * found.f_frsize)
+
+
+def _require_space(folder: Path, needed: int) -> None:
+    free = _free_bytes(folder)
+    if free is not None and free < needed + SPACE_MARGIN:
+        raise BackupError(
+            f"not enough free space in {folder}: {(needed + SPACE_MARGIN) // 1024} KiB are needed "
+            f"and {free // 1024} KiB are free")
+
+
+def without_the_past(db: Database, *, keep_session: str = "", now: float | None = None) -> None:
+    """Take out of an older database what must not become valid again by going back to it.
+
+    A session that has ended since, and a confirmation that was already used, would otherwise
+    work once more. The places in the engines' logs are older than what was read since.
+    """
+    now = time.time() if now is None else now
+    db.execute("UPDATE sessions SET revoked=1 WHERE session_id<>?", (keep_session,))
+    db.execute("UPDATE pending_actions SET status='expired', error='the database was restored' "
+               "WHERE status='pending'")
+    settings = SettingsRepo(db)
+    for key in settings.all():
+        if key.startswith("tailer:"):
+            settings.set(key, None)
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as fh:
@@ -229,7 +274,18 @@ class BackupService:
         self.encryption_key = encryption_key or os.environ.get(BACKUP_ENV_KEY, "") or ""
         self.require_encryption = require_encryption
         self.backup_dir = Path(backup_dir) if backup_dir else Path(db.path).parent / "backups"
-        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        # Holds password hashes and every device in the home: for this user only.
+        self.backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._forget_leftovers()
+
+    def _forget_leftovers(self) -> None:
+        """Remove staged copies that a crash or a power cut left behind."""
+        for pattern in (".stage-*", ".snap-*", ".bk-*.tmp"):
+            for path in self.backup_dir.glob(pattern):
+                with contextlib.suppress(OSError):
+                    if time.time() - path.stat().st_mtime > LEFTOVER_S:
+                        path.unlink()
+                        log.info("removed the leftover %s", path.name)
 
     # ------------------------------------------------------------------ paths
     def _sidecar(self, backup_id: str) -> Path:
@@ -270,7 +326,13 @@ class BackupService:
         backup_id = f"bk-{stamp}-{uuid.uuid4().hex[:8]}"
         encrypted = bool(self.encryption_key)
         archive = self.backup_dir / f"{backup_id}.db{'.enc' if encrypted else ''}"
-        fd, snap = tempfile.mkstemp(dir=self.backup_dir, prefix=".snap-", suffix=".db")
+        try:
+            # The copy and the archive exist at the same time.
+            _require_space(self.backup_dir, 2 * self._live_size())
+            fd, snap = tempfile.mkstemp(dir=self.backup_dir, prefix=".snap-", suffix=".db")
+        except (BackupError, OSError) as exc:
+            log.error("no backup was made: %s", exc)
+            return BackupResult(success=False, error=f"no backup was made: {exc}")
         os.close(fd)
         try:
             dst = sqlite3.connect(snap)
@@ -312,6 +374,10 @@ class BackupService:
         self._enforce_retention(keep=protect | {backup_id}, now=now)
         log.info("backup %s written (%d bytes, encrypted=%s)", backup_id, metadata.total_size, encrypted)
         return BackupResult(success=True, metadata=metadata)
+
+    def _live_size(self) -> int:
+        """Bytes of the live database with everything that is still in its write-ahead log."""
+        return int(self.db.scalar("PRAGMA page_count") or 0) * int(self.db.scalar("PRAGMA page_size") or 0)
 
     def _enforce_retention(self, *, keep: frozenset[str], now: float) -> list[str]:
         """Delete backups older than ``retention_days``, except those in ``keep``."""
@@ -363,6 +429,9 @@ class BackupService:
             try:
                 if not snap.integrity_check():
                     errors.append("SQLite integrity check failed")
+                orphans = snap.foreign_key_violations()
+                if orphans:
+                    errors.append(f"{len(orphans)} record(s) have lost their parent record")
             except sqlite3.DatabaseError as exc:
                 return [f"archive is not a readable SQLite database: {exc}"], 0
             version = snap.schema_version()
@@ -396,9 +465,13 @@ class BackupService:
 
     # ------------------------------------------------------------------ restore
     def restore(
-        self, metadata: BackupMetadata, *, confirm: bool = False, actor: str = "operator"
+        self, metadata: BackupMetadata, *, confirm: bool = False, actor: str = "operator",
+        prepare: Callable[[Database], None] = without_the_past,
     ) -> RestoreResult:
         """Restore the live database from ``metadata``'s archive.
+
+        ``prepare`` is given the staged copy before it is put in place. What it raises, or
+        any other failure up to that point, leaves the live database as it was.
 
         ``confirm=False`` verifies the archive and returns ``pending_confirmation`` without
         touching anything, so a UI can show what would happen. ``confirm=True`` performs
@@ -430,6 +503,7 @@ class BackupService:
                 error=f"could not create the pre-restore safety backup: {safety.error}",
             )
 
+        warnings: list[str] = []
         try:
             with self._plain_copy(metadata) as plain:
                 # Verify the exact bytes that will be copied, not just the archive.
@@ -441,48 +515,74 @@ class BackupService:
                         error="staged copy failed verification: " + "; ".join(errors),
                         pre_restore_backup=safety.metadata,
                     )
+                _require_space(Path(self.db.path).parent, plain.stat().st_size)
+                staged = Database(plain)
+                try:
+                    migrated_to = staged.migrate()  # bring an older schema forward
+                    if migrated_to != version:
+                        warnings.append(f"schema migrated from v{version} to v{migrated_to}")
+                    prepare(staged)
+                    RemediationRepo(staged).append(
+                        action_id=new_id("rst-"),
+                        action="restore_backup",
+                        target=metadata.backup_id,
+                        actor=actor,
+                        status="completed",
+                        params={
+                            "backup_id": metadata.backup_id,
+                            "backup_timestamp": metadata.timestamp,
+                            "schema_version": version,
+                            "safety_backup": safety.metadata.backup_id if safety.metadata else None,
+                        },
+                        result="; ".join(warnings) or "ok",
+                    )
+                finally:
+                    staged.close()
+                errors, _version = self._verify_plain(plain)
+                if errors:
+                    raise BackupError("the prepared copy failed verification: " + "; ".join(errors))
                 src = sqlite3.connect(plain)
                 try:
                     self.db.restore_from(src)
                 finally:
                     src.close()
-        except (BackupError, sqlite3.Error, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001 - reported; the live database is as it was
             log.exception("restore of %s failed", metadata.backup_id)
             return RestoreResult(
                 success=False,
                 metadata=metadata,
-                error=f"restore failed: {exc}; safety backup {safety.metadata.backup_id if safety.metadata else '?'} is available",
+                error=f"restore failed, nothing was replaced: {exc}; safety backup "
+                      f"{safety.metadata.backup_id if safety.metadata else '?'} is available",
                 pre_restore_backup=safety.metadata,
             )
-
-        warnings: list[str] = []
-        migrated_to = self.db.migrate()  # bring an older schema forward
-        if migrated_to != version:
-            warnings.append(f"schema migrated from v{version} to v{migrated_to}")
         if not self.db.integrity_check():
             warnings.append("post-restore integrity check failed; restore the safety backup")
-        chain_ok, chain_errors = verify_audit_chain(self.db)
-        if not chain_ok:
-            warnings.extend(chain_errors)
-
-        RemediationRepo(self.db).append(
-            action_id=new_id("rst-"),
-            action="restore_backup",
-            target=metadata.backup_id,
-            actor=actor,
-            status="completed" if not warnings else "completed_with_warnings",
-            params={
-                "backup_id": metadata.backup_id,
-                "backup_timestamp": metadata.timestamp,
-                "schema_version": version,
-                "safety_backup": safety.metadata.backup_id if safety.metadata else None,
-            },
-            result="; ".join(warnings) or "ok",
-        )
         log.warning("database restored from backup %s by %s", metadata.backup_id, actor)
         return RestoreResult(
             success=True, metadata=metadata, pre_restore_backup=safety.metadata, warnings=warnings
         )
+
+
+def upgrade(db: Database, backups: BackupService | None) -> int:
+    """Migrate ``db`` to this version's schema, after a backup if it holds anything.
+
+    Raises ``SchemaTooNew`` for a database of a newer version and ``UpgradeRefused`` when it is
+    damaged or cannot be backed up. In both cases, and when a migration fails, it is unchanged.
+    """
+    db.refuse_newer()
+    found, latest = db.schema_version(), Database.latest_schema_version()
+    if 0 < found < latest and backups is not None:
+        if not db.integrity_check():
+            raise UpgradeRefused(
+                f"the database {db.path} is damaged, so it was not migrated. Restore a backup of it")
+        result = backups.create_backup(notes=f"before the upgrade from schema {found} to {latest}")
+        if not result.success:
+            raise UpgradeRefused(
+                f"the database {db.path} was not migrated from schema {found} to {latest}, because "
+                f"there would be no way back: {result.error}")
+        log.warning("schema %d will be migrated to %d; backup %s holds the database as it was", found, latest,
+                    result.metadata.backup_id if result.metadata else "?")
+    return db.migrate()
 
 
 def build_backup_service(

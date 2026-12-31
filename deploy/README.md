@@ -24,11 +24,15 @@ sudo bash deploy/install.sh
 journalctl -u sentrypi -f        # first-run credentials are printed once, here
 ```
 
-The installer creates the `sentrypi` user, installs the code and a virtualenv to
-`/opt/sentrypi`, puts data in `/var/lib/sentrypi`, generates
+The installer creates the `sentrypi` user, builds this version with a virtualenv of its own in
+`/opt/sentrypi/releases/<version>-<commit>`, puts data in `/var/lib/sentrypi`, generates
 `/etc/sentrypi.env` (0640, `root:sentrypi`) with a real `SENTRYPI_SECRET_KEY`,
 and enables both units. Nothing else on the box is modified; nftables is only
 touched at runtime, through the helper.
+
+Run it again from a newer checkout to upgrade. The version that ran before stays, the database is
+backed up, and a version that does not start is taken back by itself:
+[Releases](../docs/deployment/RELEASES.md) describes this, going back, and other layouts.
 
 Two details of that install are deliberate and worth not undoing:
 
@@ -127,7 +131,10 @@ the ruleset on disk is always the ruleset you reviewed.
 
 ```bash
 # protocol + unit tests (no root needed)
-/opt/sentrypi/.venv/bin/python -m pytest tests/ -q
+python -m pytest tests/ -q               # in a development checkout; tests are not installed
+
+# the release that really runs
+sudo python3 deploy/release.py status
 
 # helper is up and answering
 sudo systemctl status sentrypi-helper

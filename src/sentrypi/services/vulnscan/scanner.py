@@ -37,7 +37,7 @@ import requests
 
 from sentrypi.core.ids import new_id
 from sentrypi.core.models import Alert, Detection, Device, Severity, TrustState
-from sentrypi.hal.errors import HalError
+from sentrypi.hal.errors import HalCancelled, HalError
 from sentrypi.hal.interfaces import NetworkScanner
 from sentrypi.services.nmap import Networks, scope_refusal
 
@@ -85,7 +85,7 @@ class ScanReport:
     credentials: list[dict[str, Any]] = field(default_factory=list)
     skipped_reason: str = ""
     duration_s: float = 0.0
-    status: str = "completed"    # completed | refused | failed
+    status: str = "completed"    # completed | refused | cancelled | failed
     # Why the CVE lookup is incomplete. Empty findings then do not mean "no known issues".
     cve_error: str = ""
 
@@ -344,6 +344,9 @@ class VulnerabilityScanner:
         started = time.monotonic()
         try:
             services = self._scan_services(device.ip or "")
+        except HalCancelled as exc:
+            log.info("scan of %s cancelled: %s", device.display_name, exc)
+            return self._cancelled(device, exc.args[0], started)
         except Exception as exc:  # noqa: BLE001 - any failure is this device's result, not a crash
             log.warning("scan of %s failed: %s", device.display_name, exc, exc_info=not isinstance(exc, HalError))
             return ScanReport(
@@ -356,16 +359,21 @@ class VulnerabilityScanner:
         # A scan takes minutes. What was allowed when it began may have been withdrawn since.
         refusal = self.refusal(device, now)
         if refusal is not None:
-            return ScanReport(
-                device_id=device.device_id, scanned=False, status="refused", skipped_reason=refusal,
-                duration_s=round(time.monotonic() - started, 3),
-            )
+            return self._cancelled(device, refusal, started)
 
         findings: list[CveFinding] = []
         cve_error = ""
+        known: list[tuple[dict[str, Any], list[CveFinding]]] = []
         for service in services:
+            # Each lookup can take long and tells a service outside what runs here. What was
+            # found is kept only if the scan is still allowed after the last one.
             found, error = self._lookup(service["product"], service["version"])
             cve_error = cve_error or error
+            known.append((service, found))
+            refusal = self.refusal(device, now)
+            if refusal is not None:
+                return self._cancelled(device, refusal, started)
+        for service, found in known:
             findings.extend(found)
             if self.cve_repo is not None:
                 for finding in found:
@@ -404,6 +412,14 @@ class VulnerabilityScanner:
             credentials=credential_attempts,
             duration_s=round(time.monotonic() - started, 3),
             cve_error=cve_error,
+        )
+
+    @staticmethod
+    def _cancelled(device: Device, why: str, started: float) -> ScanReport:
+        """The device was probed, and nothing of the answer is kept."""
+        return ScanReport(
+            device_id=device.device_id, scanned=False, status="cancelled", skipped_reason=why,
+            duration_s=round(time.monotonic() - started, 3),
         )
 
     def _scan_services(self, ip: str) -> list[dict[str, Any]]:

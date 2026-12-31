@@ -34,12 +34,19 @@ from sentrypi.api.auth import (
 )
 from sentrypi.api.plain import home_status, plain_name, plain_text
 from sentrypi.api.soc import engine_services, pro_only, register_soc_routes
+from sentrypi.context import OperationBusy, OperationRefused
 from sentrypi.core.events import EV_ALERT_UPDATED, EV_SESSION
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES, OWNER_ALERT_STATUSES
 from sentrypi.services.backup import BackupError
 from sentrypi.services.geomap import build_map
 from sentrypi.services.nmap import PortScanRefused
-from sentrypi.services.onboarding.consent import CONSENT_DETAILS, CONSENT_TEXT
+from sentrypi.services.onboarding.consent import (
+    CONSENT_DETAILS,
+    CONSENT_DETAILS_PRO,
+    CONSENT_TEXT,
+    CONSENT_VERSION,
+)
+from sentrypi.services.onboarding.permits import STORE_ERRORS, NotStored
 from sentrypi.services.overview import for_home
 from sentrypi.services.remediation.service import (
     ConfirmationRequired,
@@ -48,6 +55,12 @@ from sentrypi.services.remediation.service import (
     RemediationError,
 )
 from sentrypi.services.threatintel import is_public_ip
+from sentrypi.services.vulnscan.permission import (
+    DEFAULT_DAYS,
+    MAX_DAYS,
+    PERMISSION_DETAILS,
+    PERMISSION_TEXT,
+)
 
 log = logging.getLogger(__name__)
 
@@ -154,6 +167,20 @@ def _json_object(allowed: set[str] | None = None) -> dict[str, Any]:
     unknown = set(body) - allowed if allowed is not None else set()
     if unknown:
         raise ValueError(f"unknown field(s): {', '.join(sorted(unknown))}")
+    return body
+
+
+class BadBody(ValueError):
+    """The body is JSON, but not an object. Answered with 400 for every route."""
+
+
+def _sent() -> dict[str, Any]:
+    """The JSON object sent; ``{}`` when nothing readable was. For routes that check each field."""
+    body = request.get_json(silent=True)
+    if body is None:
+        return {}
+    if not isinstance(body, dict):
+        raise BadBody("the request body must be a JSON object")
     return body
 
 
@@ -374,6 +401,10 @@ def _same_origin() -> bool:
 def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any = None) -> None:
     bp = Blueprint("sentrypi", __name__)
 
+    @bp.errorhandler(BadBody)
+    def bad_body(exc: BadBody):
+        return _bad_request(str(exc))
+
     def limit(spec: str):
         if limiter is None:
             def decorator(fn):
@@ -458,7 +489,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/auth/login")
     @limit(LIMIT_LOGIN)
     def login():
-        body = request.get_json(silent=True) or {}
+        body = _sent()
         try:
             token, session = auth.login(
                 str(body.get("username", "")),
@@ -587,7 +618,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/auth/change-password")
     def change_password():
-        body = request.get_json(silent=True) or {}
+        body = _sent()
         try:
             auth.change_password(g.session, str(body.get("current", "")), str(body.get("new", "")))
         except AuthError as exc:
@@ -624,7 +655,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/auth/totp/confirm")
     def totp_confirm():
         try:
-            auth.confirm_totp(g.session, str((request.get_json(silent=True) or {}).get("code", "")))
+            auth.confirm_totp(g.session, str(_sent().get("code", "")))
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
         return _ok({"ok": True, "totp_enabled": True})
@@ -632,7 +663,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @post("/api/v1/auth/totp/disable")
     def totp_disable():
         try:
-            auth.disable_totp(g.session, str((request.get_json(silent=True) or {}).get("password", "")))
+            auth.disable_totp(g.session, str(_sent().get("password", "")))
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
         return _ok({"ok": True, "totp_enabled": False})
@@ -641,7 +672,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @limit(LIMIT_LOGIN)
     def recovery():
         """Unauthenticated by design: this is the way back in when MFA is lost."""
-        key = str((request.get_json(silent=True) or {}).get("key", ""))
+        key = str(_sent().get("key", ""))
         try:
             temporary = auth.use_recovery_key(key)
         except AuthError as exc:
@@ -652,7 +683,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     def regenerate_recovery():
         try:
             key = auth.regenerate_recovery_key(
-                g.session, str((request.get_json(silent=True) or {}).get("password", ""))
+                g.session, str(_sent().get("password", ""))
             )
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
@@ -747,6 +778,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                     "traffic": _device_traffic(ctx, device_id, now),
                     "live": ctx.traffic.device(device_id, now),
                     "is_appliance": device_id in ctx.appliance_ids,
+                    "scan_permission": ctx.scan_permissions.describe(device, now),
                 },
                 g.mode,
                 _DEVICE_KEYS,
@@ -772,7 +804,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/devices/<device_id>/verify")
     def verify_device(device_id: str):
-        body = request.get_json(silent=True) or {}
+        body = _sent()
         try:
             device = ctx.discovery.verify_device(
                 device_id, trusted=_as_bool(body.get("trusted"), True)
@@ -815,7 +847,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         if ctx.alerts.get(alert_id) is None:
             return _error("not_found", "No such alert", 404)
         ctx.alerts.acknowledge(
-            alert_id, _as_bool((request.get_json(silent=True) or {}).get("value"), True),
+            alert_id, _as_bool(_sent().get("value"), True),
             actor=g.session.username, ts=ctx.clock.now(),
         )
         _publish_alert(alert_id)
@@ -1005,7 +1037,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     # --------------------------------------------------------------- onboarding
     @get("/api/v1/onboarding/state")
     def onboarding_state():
-        state = ctx.settings_repo.get("onboarding", {"completed": False})
+        state = ctx.consent.setup()
         consent = ctx.consent.describe()
         wording = {"requires_consent": True, "consent_text": CONSENT_TEXT}
         if g.session is None:
@@ -1014,10 +1046,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             return _ok({"consent": consent["consent"], "completed": bool(state.get("completed")), **wording})
         return _ok(
             {
-                **state,
+                **_without_grant(state),
                 **consent,
+                "consent_wording": CONSENT_VERSION,
                 **wording,
-                "consent_details": list(CONSENT_DETAILS),
+                "consent_details": list(CONSENT_DETAILS_PRO if g.mode == "pro" else CONSENT_DETAILS),
                 "monitoring_allowed": ctx.monitoring_allowed(),
                 "steps": ["consent", "account", "network", "review"],
                 "topology": ctx.settings.topology,
@@ -1031,28 +1064,50 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         if not isinstance(body, dict) or body.get("accepted") is not True:
             # FR-29 / T-OB-01: monitoring never starts without this.
             return _error("consent_required", "Ownership consent is required to monitor a network", 403)
-        ctx.give_consent(actor=g.session.username)
+        try:
+            ctx.give_consent(actor=g.session.username)
+        except STORE_ERRORS:
+            log.exception("consent could not be stored")
+            return _error("not_stored", "Consent could not be stored, so SentryPi does not monitor. Check the "
+                          "disk of this SentryPi and try again", 500)
         return _ok({"ok": True, "state": ctx.consent.describe()})
 
     @post("/api/v1/onboarding/consent/withdraw")
     def onboarding_consent_withdraw():
-        """Stop monitoring and scanning. What was recorded stays."""
-        if not ctx.withdraw_consent(actor=g.session.username):
+        """Stop monitoring and scanning, and end every permission to scan a device. What was recorded stays.
+
+        ``still_capturing`` names programs outside SentryPi, such as Suricata, that go on running;
+        ``not_stopped`` names parts of SentryPi that did not stop when they were told to.
+        """
+        try:
+            changed = ctx.withdraw_consent(actor=g.session.username)
+        except NotStored as exc:
+            return _error("not_stored", "SentryPi has stopped monitoring. The database could not record that consent "
+                          "was withdrawn; SentryPi keeps trying. " + (
+                              "A restart does not bring monitoring back" if exc.survives_restart else
+                              "Nothing could be stored, so a restart might find the earlier answer: do not restart "
+                              "SentryPi before the warning about this is gone"), 500)
+        if not changed:
             return _error("not_given", "There is no consent to withdraw: SentryPi is not monitoring", 409)
-        return _ok({"ok": True, "state": ctx.consent.describe()})
+        return _ok({"ok": True, "state": ctx.consent.describe(), "still_capturing": ctx.engines_capturing(),
+                    "not_stopped": list(ctx.not_stopped)})
 
     @post("/api/v1/onboarding/complete")
     def onboarding_complete():
-        state = ctx.settings_repo.get("onboarding", {})
-        if not ctx.consent.given():
+        if not ctx.consent_given():
             return _error("consent_required", "Consent must be recorded first", 403)
-        body = request.get_json(silent=True) or {}
+        body = _sent()
         mode = str(body.get("mode", "layman"))
-        auth.set_mode(g.session, mode)
+        try:
+            auth.set_mode(g.session, mode)
+        except AuthError as exc:
+            return _error(exc.code, exc.message, exc.status)
         ctx.bus.publish(EV_SESSION, {})
-        state.update({"completed": True, "completed_at": ctx.clock.now(), "default_mode": mode})
-        ctx.settings_repo.set("onboarding", state)
-        return _ok({"ok": True, "state": state, "mode": mode})
+        with ctx.db.transaction():  # the consent is stored in the same place, and may be withdrawn right now
+            state = {**ctx.consent.setup(), "completed": True,
+                     "completed_at": ctx.clock.now(), "default_mode": mode}
+            ctx.settings_repo.set("onboarding", state)
+        return _ok({"ok": True, "state": _without_grant(state), "mode": mode})
 
     # --------------------------------------------------------------- misc ops
     @get("/api/v1/bridge")
@@ -1060,34 +1115,46 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         status = ctx.bridge.status()
         return _ok(status if g.mode == "pro" else _filter_for_mode(_plain_json(home_status(status)), g.mode))
 
-    @post("/api/v1/bridge/activate")
-    def bridge_activate():
-        # Load the reviewed ruleset here too: activating without it left every
-        # later MAC/IP block silently applying to tables that did not exist.
-        from sentrypi.services.bridge.manager import BRIDGE_RULESET_PATH
-
+    def _switch_bridge(on: bool):
+        """Every device behind an inline appliance loses its connection for a moment, or for good."""
         if ctx.settings.topology == "passive":
-            return _error("unavailable", "SentryPi is placed passively and does not bridge traffic", 409)
-        report = ctx.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
-        return _ok(report.to_dict())
-
-    @post("/api/v1/bridge/deactivate")
-    def bridge_deactivate():
-        if ctx.settings.topology == "passive":
-            return _error("unavailable", "SentryPi is placed passively and has no bridge", 409)
-        error = ctx.bridge.deactivate()
+            return _error("unavailable", "SentryPi is placed passively and does not bridge traffic" if on
+                          else "SentryPi is placed passively and has no bridge", 409)
+        try:
+            body = _json_object({"confirm"})
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        if body.get("confirm") is not True:
+            return _error("confirmation_required", "This changes how the whole network is connected. "
+                          'Send {"confirm": true} to go on', 409)
+        try:
+            report, error = ctx.switch_bridge(on, actor=g.session.username)
+        except OperationBusy as exc:
+            return _error("busy", str(exc), 409)
+        if report is not None:
+            return _ok(report.to_dict())
         if error is not None:
             return _error("bridge_failed", f"The bridge could not be removed: {error}", 409)
         return _ok({"ok": True, "state": ctx.bridge.state.value})
+
+    @post("/api/v1/bridge/activate")
+    @limit(LIMIT_REMEDIATION)
+    def bridge_activate():
+        return _switch_bridge(True)
+
+    @post("/api/v1/bridge/deactivate")
+    @limit(LIMIT_REMEDIATION)
+    def bridge_deactivate():
+        return _switch_bridge(False)
 
     @get("/api/v1/feeds")
     def feeds():
         return _ok(ctx.feeds.summary())
 
     @post("/api/v1/feeds/refresh")
+    @limit(LIMIT_REMEDIATION)
     def feeds_refresh():
-        reports = [r.to_dict() for r in ctx.feeds.refresh_due(ctx.clock.now(), force=True)]
-        ctx.rules.load_blocklists(ctx.feeds.for_rules())
+        reports = [r.to_dict() for r in ctx.refresh_feeds(actor=g.session.username)]
         return _ok({"refreshed": reports, "loaded": ctx.rules.available_blocklists()})
 
     @post("/api/v1/scan/run")
@@ -1101,17 +1168,30 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             return _bad_request(str(exc))
         blocked = ctx.scan_blocked_reason()
         if blocked:
+            ctx.record_operation("vulnerability_scan", "refused", actor=g.session.username, error=blocked)
             return _error("consent_required", blocked, 403)
         targets = ctx.devices.list(limit=5000)
         if "device_id" in body:
             targets = [d for d in targets if d.device_id == body["device_id"]]
             if not targets:
                 return _error("not_found", "No such device", 404)
+        # Consent to monitoring is not a permission to scan. With several devices, those without
+        # one are refused one by one, and the answer says so for each.
+        refusals = [ctx.scan_permissions.refusal(d, ctx.clock.now()) for d in targets]
+        if targets and all(refusals):
+            why = f"SentryPi may not check this device: {refusals[0]}" if len(targets) == 1 else (
+                "None of these devices may be checked. Give permission for each device first")
+            ctx.record_operation("vulnerability_scan", "refused", actor=g.session.username, error=why,
+                                 device_id=targets[0].device_id if len(targets) == 1 else None)
+            return _error("scan_permission_required", why, 403)
+        try:
+            found = ctx.run_scan(targets, actor=g.session.username)
+        except OperationBusy as exc:
+            return _error("busy", str(exc), 409)
+        except OperationRefused as exc:
+            return _error("consent_required", str(exc), 403)
         reports = []
-        for device in targets:
-            report = ctx.scanner.scan_device(device, now=ctx.clock.now())
-            for detection in ctx.scanner.detections_for(report, device, now=ctx.clock.now()):
-                ctx.pipeline.submit(detection, now=ctx.clock.now())
+        for report in found:
             reports.append(
                 {
                     "device_id": report.device_id,
@@ -1126,6 +1206,54 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             )
         return _ok(_filter_for_mode({"reports": reports, "cve": ctx.scanner.cve.stats()}, g.mode, _SCAN_KEYS))
 
+    # --------------------------------------------------------------- permission to scan one device
+    @get("/api/v1/scan/permissions")
+    def scan_permissions():
+        """Which devices may be checked actively, by whose permission and until when."""
+        now = ctx.clock.now()
+        devices = [{"device_id": d.device_id, "device_name": d.display_name, **ctx.scan_permissions.describe(d, now)}
+                   for d in ctx.devices.list(limit=5000)]
+        return _ok(_filter_for_mode(
+            {"text": PERMISSION_TEXT, "details": list(PERMISSION_DETAILS), "default_days": DEFAULT_DAYS,
+             "max_days": MAX_DAYS, "devices": devices}, g.mode, _SCAN_KEYS))
+
+    @post("/api/v1/devices/<device_id>/scan-permission")
+    @limit(LIMIT_REMEDIATION)
+    def scan_permission_give(device_id: str):
+        """Permit active scans of one device for a limited time. It starts no scan."""
+        device = ctx.devices.get(device_id)
+        if device is None:
+            return _error("not_found", "No such device", 404)
+        try:
+            body = _json_object({"accepted", "days", "nightly"})
+            if body.get("accepted") is not True:
+                return _error("permission_required", 'Send {"accepted": true} to give this permission', 403)
+            permission = ctx.allow_scans(device, actor=g.session.username, days=body.get("days", DEFAULT_DAYS),
+                                         nightly=body.get("nightly", False))
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        except OperationRefused as exc:
+            return _error("scan_refused", str(exc), 409)
+        except STORE_ERRORS:
+            log.exception("a permission to scan could not be stored")
+            return _error("not_stored", "The permission could not be stored, so it does not count", 500)
+        return _ok({"ok": True, "scan_permission": permission}, 201)
+
+    @post("/api/v1/devices/<device_id>/scan-permission/withdraw")
+    def scan_permission_withdraw(device_id: str):
+        """End the permission for one device. A scan of it that is running is cancelled."""
+        try:
+            changed = ctx.scan_permissions.withdraw(device_id, actor=g.session.username, now=ctx.clock.now())
+        except STORE_ERRORS:
+            log.exception("the end of a permission to scan could not be stored")
+            return _error("not_stored", "The permission has ended, but that could not be stored; SentryPi keeps "
+                          "trying. " + ("A restart does not bring it back" if
+                                        ctx.scan_permissions.survives_restart(device_id) else
+                                        "A restart before that might bring it back"), 500)
+        if not changed:
+            return _error("not_given", "There is no permission for this device", 409)
+        return _ok({"ok": True})
+
     # --------------------------------------------------------------- port scans (M06)
     @post("/api/v1/devices/<device_id>/portscan")
     @limit(LIMIT_REMEDIATION)
@@ -1134,8 +1262,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         device = ctx.devices.get(device_id)
         if device is None:
             return _error("not_found", "No such device", 404)
-        body = request.get_json(silent=True) or {}
         try:
+            body = _json_object({"ports"})  # what cannot be read must not become "the usual ports"
             ports = _parse_ports(body.get("ports"))
         except ValueError as exc:
             return _bad_request(str(exc))
@@ -1151,7 +1279,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     @limit(LIMIT_REMEDIATION)
     def portscan_confirm(scan_id: str):
         """Confirm a requested port scan; it runs in the background."""
-        body = request.get_json(silent=True) or {}
+        body = _sent()
         try:
             run = ctx.port_scans.confirm(
                 scan_id, str(body.get("confirm_token", "")), actor=g.session.username,
@@ -1200,14 +1328,16 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         """Take a backup of the database now."""
         if ctx.backups is None:
             return _error("unavailable", "Backups need a database on disk", 409)
-        raw_notes = (request.get_json(silent=True) or {}).get("notes")
+        raw_notes = _sent().get("notes")
         try:
             notes = _clean_text(raw_notes, "notes", 200) if raw_notes is not None else ""
         except ValueError as exc:
             return _bad_request(str(exc))
         result = ctx.backups.create_backup(notes=notes or f"manual backup by {g.session.username}")
         if not result.success or result.metadata is None:
+            ctx.record_operation("backup", "failed", actor=g.session.username, error=result.error)
             return _error("backup_failed", result.error or "backup failed", 500)
+        ctx.record_operation("backup", "completed", actor=g.session.username, result=result.metadata.backup_id)
         return _ok(_backup_view(result.metadata), 201)
 
     @post("/api/v1/backups/<backup_id>/verify")
@@ -1229,7 +1359,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         metadata = ctx.backups.get(backup_id) if ctx.backups else None
         if metadata is None or ctx.backups is None:
             return _error("not_found", "No such backup", 404)
-        body = request.get_json(silent=True) or {}
+        body = _sent()
         if not _as_bool(body.get("confirm"), False):
             preview = ctx.backups.restore(metadata, confirm=False)
             return _ok(
@@ -1245,7 +1375,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
         try:
-            result = ctx.restore_backup(backup_id, actor=g.session.username)
+            result = ctx.restore_backup(
+                backup_id, actor=g.session.username, session=g.session.session_id)
         except BackupError as exc:
             return _error("restore_failed", str(exc), 409)
         if not result.success:
@@ -1256,7 +1387,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 "backup": _backup_view(metadata),
                 "safety_backup": _backup_view(result.pre_restore_backup) if result.pre_restore_backup else None,
                 "warnings": result.warnings,
-                "note": "Sessions from the restored database apply; you may need to sign in again.",
+                "note": "Everybody else was signed out. You may need to sign in again too.",
             }
         )
 
@@ -1296,7 +1427,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/settings/mode")
     def set_mode():
-        mode = str((request.get_json(silent=True) or {}).get("mode", ""))
+        mode = str(_sent().get("mode", ""))
         try:
             applied = auth.set_mode(g.session, mode)
         except AuthError as exc:
@@ -1306,8 +1437,8 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/settings/llm")
     def set_llm():
-        body = request.get_json(silent=True) or {}
-        ctx.llm.set_enabled(bool(body.get("enabled", True)))
+        body = _sent()
+        ctx.llm.set_enabled(_as_bool(body.get("enabled"), True))
         return _ok({"enabled": ctx.llm.enabled, "note": "templates are always available"})
 
     @get("/api/v1/diagnostics")
@@ -1325,9 +1456,18 @@ def _device_traffic(ctx: Any, device_id: str, now: float, hours: int = 24) -> di
     return {"series": series, "contaminated_pct": round(ctx.metrics.contaminated_fraction(device_id) * 100, 2)}
 
 
+def _without_grant(state: dict[str, Any]) -> dict[str, Any]:
+    """The stored setup without the number that ties the consent to its permit."""
+    return {key: value for key, value in state.items() if key != "consent_grant"}
+
+
 def _onboarding_warnings(ctx: Any) -> list[dict[str, str]]:
     """OQ-01/OQ-02/OQ-04 surfaced in the UI instead of only in the report."""
     warnings = []
+    consent = ctx.consent_state()
+    if consent["problem"]:
+        warnings.append({"id": "CONSENT", "level": "critical", "title": "Consent could not be stored or read",
+                         "detail": consent["problem"]})
     if ctx.settings.topology == "behind_router":
         warnings.append(
             {
@@ -1401,6 +1541,7 @@ def _diagnostics(ctx: Any) -> dict[str, Any]:
     return {
         "python": sys.version.split()[0],
         "platform": platform.platform(),
+        "release": dict(ctx.release),
         "settings": {
             "env": ctx.settings.env,
             "hal": ctx.hal.mode,

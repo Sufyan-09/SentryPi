@@ -108,14 +108,10 @@ def main() -> int:
             # 401 is the expected "not signed in" answer, so only it is tolerated.
             expected_401 = {f"{base}/api/v1/auth/session"}
             seen_401: set[str] = set()
-            # A port scan of a scan-sensitive device is refused with 409 on purpose.
-            unexpected_409: list[str] = []
 
             def on_response(r) -> None:
                 if r.status == 401:
                     seen_401.add(r.url)
-                if r.status == 409 and not r.url.endswith("/portscan"):
-                    unexpected_409.append(r.url)
                 if r.status >= 500:
                     problems.append(f"HTTP {r.status}: {r.url}")
 
@@ -123,8 +119,6 @@ def main() -> int:
                 if m.type != "error":
                     return
                 if "status of 401" in m.text and seen_401 <= expected_401:
-                    return
-                if "status of 409" in m.text and not unexpected_409:
                     return
                 problems.append(f"console: {m.text}")
 
@@ -311,10 +305,10 @@ def main() -> int:
             card.click()
             expect(page.locator("#device-drawer")).to_be_visible(timeout=10_000)
 
-            print("==> a port scan of a scan-sensitive device is refused, with the reason")
-            page.click("#drawer-body button:has-text('Check open ports')")
-            expect(page.locator("#scan-status")).to_contain_text("will not be scanned", timeout=10_000)
-            expect(page.locator("#modal")).to_be_hidden()
+            print("==> a scan-sensitive device is never scanned: neither a scan nor its permission is offered")
+            expect(page.locator("#drawer-body")).to_contain_text("so it is never scanned", timeout=10_000)
+            expect(page.locator("#drawer-body button", has_text="Check open ports")).to_have_count(0)
+            expect(page.locator("#drawer-body button", has_text="Allow checks")).to_have_count(0)
 
             print("==> the owner renames the device and marks it fragile")
             page.fill("#drawer-body input[name=name]", "E2E renamed")

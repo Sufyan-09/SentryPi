@@ -10,8 +10,9 @@
 #   2. installs config/zeek/sentrypi.zeek into Zeek's site directory and loads it from
 #      local.zeek (JSON logs, home networks as local, the notices SentryPi alerts on);
 #   3. checks that Zeek accepts the policy, and puts the previous files back if not;
-#   4. points zeekctl at your interface, deploys it, and installs a systemd unit plus a
-#      5-minute timer for `zeekctl cron` (log rotation, restart after a crash);
+#   4. points zeekctl at your interface and installs a systemd unit plus a 5-minute timer for
+#      `zeekctl cron` (log rotation, restart after a crash). Both run Zeek only while somebody
+#      has given consent to monitor the network (deploy/engines);
 #   5. turns on Zeek ingestion in /etc/sentrypi.env and restarts SentryPi.
 #
 # Safe to run again after changing config/zeek/sentrypi.zeek.
@@ -37,6 +38,9 @@ NO_SYSTEMD="${NO_SYSTEMD:-0}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SITE="$ZEEK_PREFIX/share/zeek/site"
 LOAD_LINE="@load sentrypi  # SentryPi: JSON logs and notices (deploy/zeek/setup-zeek.sh)"
+
+# shellcheck source=deploy/engines/guard.sh
+. "$REPO/deploy/engines/guard.sh"
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'setup-zeek: %s\n' "$*" >&2; exit 1; }
@@ -119,18 +123,20 @@ if grep -q '^interface=' "$node"; then
 else
     printf '[zeek]\ntype=standalone\nhost=localhost\ninterface=%s\n' "$SNIFF_IFACE" >"$node"
 fi
-if ! zeekctl deploy; then
+# Not `zeekctl deploy`: that would start Zeek whether there is consent or not.
+if ! zeekctl check || ! zeekctl install; then
     cp -p "$backup/node.cfg" "$node"
     restore
-    die "zeekctl deploy failed; the previous files were put back"
+    die "zeekctl did not accept the configuration; the previous files were put back"
 fi
 
 say "Installing the systemd unit and the zeekctl cron timer"
-sed "s#/opt/zeek#$ZEEK_PREFIX#g" "$REPO/deploy/systemd/zeek.service.example" >/etc/systemd/system/zeek.service
-sed "s#/opt/zeek#$ZEEK_PREFIX#g" "$REPO/deploy/systemd/zeek-cron.service.example" >/etc/systemd/system/zeek-cron.service
+sed "s#/opt/zeek#$ZEEK_PREFIX#g" "$REPO/deploy/systemd/zeek.service.example" | guarded >/etc/systemd/system/zeek.service
+sed "s#/opt/zeek#$ZEEK_PREFIX#g" "$REPO/deploy/systemd/zeek-cron.service.example" | guarded >/etc/systemd/system/zeek-cron.service
 install -m 0644 "$REPO/deploy/systemd/zeek-cron.timer.example" /etc/systemd/system/zeek-cron.timer
+install_guard zeek
 systemctl daemon-reload
-systemctl enable zeek.service
+start_guarded zeek 10
 systemctl enable --now zeek-cron.timer
 
 # SentryPi only reads the logs: let its user into the log directory.

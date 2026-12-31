@@ -49,8 +49,10 @@ def _alert(ctx) -> Alert:
 
 
 def _seed(ctx) -> Alert:
-    ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "completed": True})
+    ctx.consent.permits.write("monitoring", "g")
+    ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "consent_grant": "g", "completed": True})
     _device(ctx)
+    ctx.scan_permissions.give(ctx.devices.get("dev-x"), actor="owner", now=ctx.clock.now())
     ctx.cve_repo.add_finding("dev-x", port=80, product="webcam", version="1", cve_id="CVE-2024-1111", severity="high", summary="s")
     alert = _alert(ctx)
     ctx.alerts.add_history("al-x", action="note", actor="admin", detail=f"{IP} looked at SR-04")

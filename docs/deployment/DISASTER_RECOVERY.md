@@ -102,15 +102,10 @@ requires actual hardware and is not covered by this guide.
 
 **Recovery**:
 
-1. The restore workflow checks schema compatibility via `migrate()`:
-   - If `migrate()` returns `>= 0`, the schema is compatible
-   - If `migrate()` returns `< 0`, the schema is not compatible
-
-2. If the schema is incompatible:
-
-   - The restore is rejected
-   - Error message: `"Restored database schema is not compatible with this SentryPi version"`
-   - Use a backup created with the same SentryPi version, or upgrade the source database first
+1. A backup of an **older** schema is migrated forward on a copy before it replaces anything.
+2. A backup of a **newer** schema is rejected, and nothing is changed. Install the version that made it, or go
+   back with a recovery point: [Releases](RELEASES.md).
+3. SentryPi itself also refuses to start on a newer database, and leaves it as it is.
 
 ### 5. Invalid Audit Chain
 

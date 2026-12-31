@@ -105,7 +105,8 @@ jobs:
         run: |
           set -euo pipefail
           shellcheck --version | head -2
-          files=(deploy/install.sh deploy/snort/*.sh deploy/suricata/*.sh deploy/zeek/*.sh scripts/*.sh scripts/lab/*.sh)
+          files=(deploy/install.sh deploy/engines/*.sh deploy/snort/*.sh deploy/suricata/*.sh deploy/zeek/*.sh scripts/*.sh scripts/lab/*.sh
+            .github/scripts/*.sh)
           for f in "${files[@]}"; do bash -n "$f"; done
           shellcheck --severity=warning "${files[@]}"
 
@@ -403,14 +404,20 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # Suricata is the signature engine (decided 2026-12-20). Install it from Ubuntu (7.0),
-  # and run the real-Suricata tests: SentryPi's include file and rules must load, every
+  # Suricata is the signature engine (decided 2026-12-20). Both major versions are supported
+  # (Stage 19C.1, D07): 7 from Ubuntu, and the current 8.0 release from OISF's own packages, so
+  # that a new 8.0 release is noticed here first. The versions that passed are in the log.
+  # Run the real-Suricata tests: SentryPi's include file and rules must load, every
   # signature must fire on its attack capture and normal traffic on none, and the EVE
   # records must become the expected alerts. Zero skips are allowed here.
   suricata:
-    name: Real Suricata (config, rules, alerts end to end)
+    name: Real Suricata ${{ matrix.major }} (config, rules, alerts end to end)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ["7", "8"]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -424,12 +431,20 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Install Suricata
+      - name: Install Suricata ${{ matrix.major }}
+        env:
+          MAJOR: ${{ matrix.major }}
         run: |
           set -euo pipefail
+          if [[ "$MAJOR" == 8 ]]; then
+            sudo add-apt-repository -y ppa:oisf/suricata-8.0
+          fi
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q suricata
-          suricata -V
+          # OISF's package lets only root read its settings; the tests run as an ordinary user.
+          sudo chmod -R o+rX /etc/suricata
+          suricata -V | tee "$RUNNER_TEMP/version"
+          grep -q "version $MAJOR\." "$RUNNER_TEMP/version"
 
       - name: Install project
         run: python -m pip install -e ".[dev]"
@@ -442,11 +457,16 @@ jobs:
       - name: setup-suricata.sh installs and validates (no systemd)
         run: sudo NO_SYSTEMD=1 ET_OPEN=0 bash deploy/suricata/setup-suricata.sh
 
+      - name: Suricata runs under systemd with consent only
+        run: >-
+          sudo -E PYTHON="$(command -v python)" bash .github/scripts/engine_guard_check.sh
+          suricata /usr/bin/suricata deploy/suricata/setup-suricata.sh
+
       - name: Suricata test report (no skips allowed)
         if: ${{ !cancelled() }}
         run: >-
           python .github/scripts/junit_report.py reports/junit-suricata.xml
-          --title "Real Suricata" --max-skips 0
+          --title "Real Suricata ${{ matrix.major }}" --max-skips 0
 
   # Zeek is SentryPi's record of traffic. Install it from the Zeek project's packages,
   # check that SentryPi's policy loads, and that the logs Zeek writes for each attack
@@ -481,6 +501,11 @@ jobs:
         run: >-
           python -m pytest -m zeek -ra -o addopts=""
           --junitxml=reports/junit-zeek.xml
+
+      - name: Zeek runs under systemd with consent only
+        run: >-
+          sudo -E PYTHON="$(command -v python)" bash .github/scripts/engine_guard_check.sh
+          zeek /opt/zeek/bin/zeek deploy/zeek/setup-zeek.sh
 
       - name: Zeek test report (no skips allowed)
         if: ${{ !cancelled() }}
@@ -549,6 +574,17 @@ jobs:
 
       - name: setup-snort.sh installs and validates (no systemd)
         run: NO_SYSTEMD=1 PREFIX="$SNORT_PREFIX" bash deploy/snort/setup-snort.sh
+
+      # The unit cannot see /home, so the build is shown to it where an installation has it.
+      - name: Snort runs under systemd with consent only
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/snort3
+          sudo mount --bind "$SNORT_PREFIX" /opt/snort3
+          echo /opt/snort3/lib | sudo tee /etc/ld.so.conf.d/snort3.conf
+          sudo ldconfig
+          sudo -E PREFIX=/opt/snort3 PYTHON="$(command -v python)" \
+            bash .github/scripts/engine_guard_check.sh snort /opt/snort3/bin/snort deploy/snort/setup-snort.sh
 
       - name: Snort test report (no skips allowed)
         if: ${{ !cancelled() }}

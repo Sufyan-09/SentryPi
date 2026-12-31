@@ -37,6 +37,9 @@ RULES="$ETC/rules"
 LOG_DIR=/var/log/snort
 UNIT=/etc/systemd/system/snort.service
 
+# shellcheck source=deploy/engines/guard.sh
+. "$REPO/deploy/engines/guard.sh"
+
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'setup-snort: %s\n' "$*" >&2; exit 1; }
 
@@ -102,7 +105,8 @@ tmp_unit="$backup/snort.service"
 sed -e "s#/usr/local/bin/snort#$SNORT_BIN#" \
     -e "s#/usr/local/etc/snort/snort.lua#$ETC/snort.lua#" \
     -e "s#-i br0 #-i $SNORT_IFACE #" \
-    "$REPO/deploy/systemd/snort.service.example" >"$tmp_unit"
+    "$REPO/deploy/systemd/snort.service.example" | guarded >"$tmp_unit"
+install_guard snort
 install -m 0644 "$tmp_unit" "$UNIT"
 dropin=/etc/systemd/system/snort.service.d
 install -d -m 0755 "$dropin"
@@ -117,13 +121,7 @@ if command -v systemd-analyze >/dev/null; then
     systemd-analyze verify "$UNIT" || die "systemd-analyze rejected $UNIT"
 fi
 systemctl daemon-reload
-if systemctl is-active --quiet snort; then
-    systemctl restart snort
-else
-    systemctl enable --now snort
-fi
-sleep 2
-systemctl is-active --quiet snort || { journalctl -u snort -n 30 --no-pager >&2 || true; die "Snort did not start"; }
+start_guarded snort 3
 
 say "Turning on Snort ingestion in $ENV_FILE"
 touch "$ENV_FILE"
@@ -144,5 +142,5 @@ if systemctl list-unit-files sentrypi.service >/dev/null 2>&1 && systemctl is-en
     say "SentryPi restarted"
 fi
 
-say "Done. Snort is inspecting $SNORT_IFACE and SentryPi follows $LOG_DIR/alert_json.txt."
+say "Done. With consent, Snort inspects $SNORT_IFACE and SentryPi follows $LOG_DIR/alert_json.txt."
 say "Test it from a LAN device: nc -vz 203.0.113.1 23  (SOC view: Telnet connection attempt)"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from sentrypi.services.onboarding.consent import CONSENT_VERSION
+
 
 def give(t):
     t.page.wait_for_selector("#consent-banner:not([hidden])")
@@ -51,9 +53,9 @@ def test_other_tabs_are_told(tab, box):
 def test_an_earlier_answer_is_asked_again_and_says_why(tab, box):
     box.ctx.settings_repo.set("onboarding", {"consent": True, "consent_by": "admin", "consent_at": 1.0, "completed": True})
     t = tab()
-    assert "earlier wording" in t.text("#consent-banner")
+    assert "earlier explanation" in t.text("#consent-banner")
     give(t)
-    assert [h["version"] for h in box.ctx.consent.describe()["consent_history"]] == [1, 2]
+    assert [h["version"] for h in box.ctx.consent.describe()["consent_history"]] == [1, CONSENT_VERSION]
 
 
 def test_the_activity_log_shows_it(tab, box):

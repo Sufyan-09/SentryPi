@@ -34,11 +34,16 @@ from sentrypi.api.events import init_socketio, register_events
 from sentrypi.api.routes import SESSION_COOKIE_NAME, register_routes
 from sentrypi.clock import Clock, FrozenClock
 from sentrypi.context import Application
+from sentrypi.services.backup import UpgradeRefused
 from sentrypi.settings import Settings, get_settings
+from sentrypi.storage.db import SchemaTooNew
 
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "web" / "static"
+#: The process ends with this when starting again cannot help (sysexits.h, EX_CONFIG). The
+#: units name it in RestartPreventExitStatus, so systemd does not try for ever.
+EXIT_NOT_STARTABLE = 78
 STREAM_PATHS = ("/api/v1/events/stream",)
 
 # Production mode is active when SENTRYPI_PRODUCTION=1 or SENTRYPI_ENV=prod.
@@ -345,16 +350,20 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = get_settings()
     production = args.production or settings.production
-    app = create_app(
-        settings,
-        scenario=args.scenario,
-        simulate=args.simulate,
-        speed=args.speed,
-        activate_bridge=args.activate_bridge,
-        initial_password=args.password,
-        production=production,
-        sim_ids=_sim_ids_default(args.sim_ids, settings),
-    )
+    try:
+        app = create_app(
+            settings,
+            scenario=args.scenario,
+            simulate=args.simulate,
+            speed=args.speed,
+            activate_bridge=args.activate_bridge,
+            initial_password=args.password,
+            production=production,
+            sim_ids=_sim_ids_default(args.sim_ids, settings),
+        )
+    except (SchemaTooNew, UpgradeRefused) as exc:
+        log.error("SentryPi did not start: %s", exc)
+        return EXIT_NOT_STARTABLE
 
     # Production mode: never start the Werkzeug development server. Operators
     # must use waitress, gunicorn, or another production WSGI server via the

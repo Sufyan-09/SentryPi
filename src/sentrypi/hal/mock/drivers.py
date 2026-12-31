@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from sentrypi.core.ids import normalise_ip, normalise_mac
-from sentrypi.hal.errors import HalError, HalUnavailable
+from sentrypi.hal.errors import HalCancelled, HalError, HalUnavailable
 from sentrypi.hal.interfaces import (
     BridgeState,
     HealthReading,
@@ -289,6 +289,13 @@ class MockHealth:
             return None
         return self.faults.enabled(key)
 
+    def service_state(self, name: str) -> dict[str, str] | None:
+        """There is no service manager to ask in a simulation."""
+        return None
+
+    def program_version(self, program: str, flag: str) -> dict[str, str | None] | None:
+        return None
+
 
 class MockWatchdog:
     """Real in-process timer standing in for systemd's ``WatchdogSec``."""
@@ -349,8 +356,12 @@ class MockScanner:
     def __init__(self, faults: Faults | None = None) -> None:
         self.calls: list[str] = []
         self.faults = faults or Faults()
+        self.stop_when: Callable[[str], str | None] = lambda ip: None
 
     def syn_scan(self, ip: str, ports: list[int], timeout_s: float = 30) -> dict[str, Any]:
+        why = self.stop_when(ip)
+        if why:
+            raise HalCancelled(why, operation="scanner.syn_scan")
         self.calls.append(ip)
         if self.faults.enabled("scan.timeout"):
             raise HalUnavailable("scan timed out (injected)", operation="scanner.syn_scan")

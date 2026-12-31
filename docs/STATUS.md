@@ -6,13 +6,13 @@ what the table does not say, the open decisions, and the plan. Older status repo
 roadmaps and session hand-offs are in [`history/`](history/README.md) and are **not**
 current.
 
-Last checked: **2026-12-30**, branch of pull request 43, version `0.2.0` (untagged).
+Last checked: **2026-12-31**, branch of Stage 19, on top of pull request 43, version `0.2.0` (untagged).
 
 ## Verified now
 
 How each line was checked is given in brackets. Re-run these after any change.
 
-* **2029 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
+* **2517 tests pass** on Linux (Python 3.13 locally, 3.11 to 3.14 in CI) [`pytest`]. 80
   more run the real engines and are deselected by default: 27 `suricata`
   [`pytest -m suricata`], 26 `zeek` [`pytest -m zeek`] and 27 `snort` [`pytest -m snort`,
   after `deploy/snort/build-snort3.sh`].
@@ -23,6 +23,11 @@ How each line was checked is given in brackets. Re-run these after any change.
 * **Blocks work on a real kernel bridge** with the shipped ruleset and helper, inside network
   namespaces; never on a Raspberry Pi. Needs root and is not run in CI
   [`sudo unshare -n python -m pytest -m lab`].
+* **Suricata 7 and 8** both pass the 27 tests on every CI run; 8 is the current release of OISF's packages there, and 8.0.3 by hand.
+* **An engine runs with consent only.** CI installs Suricata 7 and 8, Snort 3 and Zeek with their setup scripts on a machine with systemd,
+  and gives, withdraws and removes the consent [`.github/scripts/engine_guard_check.sh`]. Never tried in the laboratory or on a Raspberry Pi.
+* **Versions can be activated and taken back** under a real systemd in a container
+  ([`deployment/RELEASES.md`](deployment/RELEASES.md)); never in the laboratory or on a Raspberry Pi.
 * **ruff and mypy are clean**, with zero findings allowed [`ruff check .`, `mypy src`, CI].
 * **A clean install works**: `cryptography` is declared in `pyproject.toml` and pinned in
   `requirements.lock` [`pip install -r requirements.lock`, then `pytest`].
@@ -37,6 +42,11 @@ How each line was checked is given in brackets. Re-run these after any change.
   `tests/unit/test_runner.py`].
 
 ## Gaps the feature table does not spell out
+
+* **One person answers for everybody.** There are no accounts for co-owners and co-users. Consent, permissions and blocks carry the name of
+  the account that was signed in, and that the others agreed is stated, not checked (OBS-19C-01, deferred).
+* **The console is served by Flask's development server without TLS** (OBS-16D-05, deferred). Before use outside a laboratory it needs a production
+  server and TLS; `deployment/CADDY.md` describes a proxy in front of it. Until then keep it on 127.0.0.1 or a separate management network.
 
 * **Nothing has ever run on a Raspberry Pi.** Every hardware claim is a plan, not a result
   ([`testing/HARDWARE_VALIDATION_PLAN.md`](testing/HARDWARE_VALIDATION_PLAN.md)).

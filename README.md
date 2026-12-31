@@ -82,7 +82,8 @@ Status legend:
 | Alert pipeline: deduplication, cooldowns, Layman/Pro filtering | Verified | `services/alerts`, `api/routes.py` |
 | Alert lifecycle: acknowledge, resolve, dismiss, reopen, and time-limited mutes | Verified | Every change is recorded with who, when and an optional note. Muted alerts are still stored, arrive closed and send no notification |
 | Network map: internet traffic by country (last 24 h) | Verified (simulated locations on the mock HAL) | Needs `GeoLite2-Country.mmdb` in `SENTRYPI_DATA_DIR` on a real install; without it traffic shows as "location unknown". Never looked up online |
-| Consent to monitoring: asked before anything is captured or scanned, can be withdrawn, every answer kept | Verified | One answer for the appliance, in the wording of the report. Earlier installations are asked again |
+| Consent to monitoring: asked before anything is captured or scanned, can be withdrawn, every answer kept | Verified | One answer for the appliance, in the wording of the report. A withdrawal lasts, also when the database could not store it. Earlier installations are asked again |
+| Permission to scan: for each device, denied by default, with an end | Verified | Separate from the consent to monitoring. Ending it cancels a running scan |
 | Authentication | Verified | One account; bcrypt; JWT sessions; idle timeout; TOTP; single-use recovery key; login rate limit; CSRF; forced first-login password change |
 | Two-phase remediation with hash-chained audit log and rollback | Verified | `services/remediation`. The audit log is append-only by SQLite trigger |
 | Device discovery, onboarding grace periods, owner verification, fragile-device guard | Verified | `services/discovery`. Fragile devices are never actively scanned. The owner can rename a device, label it and set or clear its fragile flag. Names and kinds come from DHCP, mDNS, SSDP and observed behaviour, read passively |
@@ -90,7 +91,7 @@ Status legend:
 | Live events over SSE and Socket.IO | Verified | The opt-in SSE ticket flow was fixed in 0.2.0 |
 | Snort IDS ingestion (JSON alert log) | Verified | Opt-in; Snort runs as its own service. 23 SentryPi signatures, each tested against the real Snort 3 binary in CI |
 | SOC view: live alerts, timeline, filters, alert evidence, detection-rule catalogue with hit counts | Verified | Professional mode only ([doc](docs/architecture/SOC.md)). Every signature and behaviour rule carries a kind and MITRE techniques; offline MITRE ATT&CK library (Enterprise + ICS) with a coverage matrix |
-| Suricata IDS: SentryPi's signature engine | Verified (real Suricata 7 in CI) | Opt-in (`SENTRYPI_SURICATA_ENABLED`); set up with `deploy/suricata/setup-suricata.sh` |
+| Suricata IDS: SentryPi's signature engine | Verified (real Suricata 7 and 8 in CI) | Opt-in (`SENTRYPI_SURICATA_ENABLED`); set up with `deploy/suricata/setup-suricata.sh` |
 | Zeek: network activity and alert evidence | Verified (real Zeek in CI) | Opt-in (`SENTRYPI_ZEEK_ENABLED`); set up with `deploy/zeek/setup-zeek.sh` |
 | DNS-security log ingestion (Pi-hole / AdGuard Home) | Partial | Opt-in; 62% coverage |
 | Operational monitoring (Netdata / Uptime Kuma) | Partial | Opt-in; 33% coverage |

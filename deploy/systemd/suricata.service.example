@@ -5,6 +5,10 @@
 # Suricata is SentryPi's signature engine. SentryPi never starts or stops it: it only
 # follows /var/log/suricata/eve.json (SENTRYPI_SURICATA_ENABLED=1).
 #
+# It runs only while SentryPi's consent notice says yes: the consent guard starts it, and ends it
+# within seconds of a withdrawal (docs/architecture/IDS_LIFECYCLE.md). The guard has the rights of
+# this unit and no others.
+#
 # Suricata starts as root to open the capture socket, then drops to the unprivileged
 # "suricata" user (--user/--group). eve.json is group-readable so the sentrypi user,
 # a member of the suricata group, can read it and nobody else can.
@@ -28,7 +32,9 @@ LogsDirectoryMode=0750
 RuntimeDirectory=suricata
 # -k none: checksums are often wrong on a bridge with NIC offloading; do not drop such
 # packets from inspection.
-ExecStart=/usr/bin/suricata -c /etc/suricata/suricata.yaml \
+ExecStart=/usr/bin/python3 /usr/local/lib/sentrypi/consent_guard.py \
+    --notice /run/sentrypi-consent/consent.json --owner sentrypi --max-age 600 -- \
+    /usr/bin/suricata -c /etc/suricata/suricata.yaml \
     --include /etc/suricata/sentrypi.yaml \
     --af-packet=SNIFF_IFACE \
     --user suricata --group suricata \
@@ -37,6 +43,10 @@ ExecStart=/usr/bin/suricata -c /etc/suricata/suricata.yaml \
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
 RestartSec=5
+# 75, 76, 79: no consent, or SentryPi is not there to hear a withdrawal. That is no failure, and systemd
+# does not try again; the engine's -consent.path unit starts it when the notice changes.
+RestartPreventExitStatus=64 69 70 75 76 77 78 79
+SuccessExitStatus=75 76 79
 
 # Raspberry Pi 5 limits.
 CPUQuota=60%

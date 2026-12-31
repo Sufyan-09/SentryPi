@@ -864,7 +864,9 @@ class TestPortScanApi:
         client, ctx = api
         headers = full_access(client)
         _scan_target(ctx)
-        ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION})
+        ctx.consent.permits.write("monitoring", "g")
+        ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "consent_grant": "g"})
+        ctx.scan_permissions.give(ctx.devices.get("dev-nas"), actor="owner", now=ctx.clock.now())
 
         requested = client.post("/api/v1/devices/dev-nas/portscan", json={"ports": [80, 443, 23]}, headers=headers)
         assert requested.status_code == 201, requested.get_json()

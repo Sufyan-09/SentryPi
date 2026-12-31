@@ -24,7 +24,7 @@ in place with its justification, like the three `# nosec B608` lines.
 | `push` to `main` or `development` | CI | Never cancelled, so each merged commit gets a complete result. `development` is the repository's **default branch**. |
 | `workflow_dispatch` | CI | Actions tab, then "CI", then "Run workflow". |
 | `push` of a tag `v*` | Release | See [Releases](#releases). |
-| `pull_request_target` | Labeler only | It never checks out PR code; it reads the changed-file list through the API. |
+| `pull_request` | Labeler too | It never checks out PR code; it reads the changed-file list through the API. Pull requests from forks and Dependabot get a read-only token and are skipped. |
 
 ## Jobs (`ci.yml`)
 
@@ -36,7 +36,9 @@ in place with its justification, like the three `# nosec B608` lines.
 | `test` | matrix (below) | Full `pytest` with JUnit, coverage (term/XML/HTML) and a **78% coverage floor**. Per-platform skip budget. The primary cell (Python 3.11) installs with `-c requirements.lock`, so it tests the exact versions pip-audit and the SBOM vouch for; the other cells take the newest versions `pyproject.toml` allows, to catch upstream breakage early. On the primary cell it also runs all 8 scenarios (`scripts/run_all_scenarios.sh`) and counts `lab`/`pi` tests. |
 | `package` | ubuntu-24.04, Python 3.11 | `python -m build`, `twine check --strict` and `check_dist.py`. Then it installs the wheel into a **clean venv**, runs `pip check` and the smoke test: `sentrypi --help`, `python -m sentrypi.settings`, scenario `bulb_exfil`, and booting the server to probe `/api/v1/health`, `/` and an authenticated endpoint. |
 | `e2e` | ubuntu-24.04, Python 3.11 | `scripts/e2e_dashboard_smoke.py` drives the real dashboard in headless Chrome (the runner's own; Playwright pinned). It covers a refused wrong password, login, the forced password change, live alerts, Layman hiding / Pro showing rule IDs, recording monitoring consent, acknowledging an alert, the device drawer, a block request that does nothing when cancelled and is executed and audited (verified chain) when confirmed, the System tab, map markers, and sign-out surviving a reload. Any console error, failed request, 5xx or CSP violation fails the job. A screenshot is uploaded. Then `pytest -m browser` runs `tests/browser/`: both dashboards with server faults, reconnection, session expiry, several tabs, desktop and phone screens. **No skips allowed.** |
-| `snort` | ubuntu-24.04, Python 3.11 | Builds LibDAQ and Snort 3 with `deploy/snort/build-snort3.sh` (sources pinned to reviewed commits) into `~/snort3`, cached by the script's hash, so only a version change rebuilds (about 15 minutes; a cache hit takes seconds). Runs `pytest -m snort`: SentryPi's Snort config and rules must load, and Snort's alerts for a generated pcap must reach the adapter as expected. **No skips allowed.** |
+| `suricata` | ubuntu-24.04, Python 3.11, twice | Suricata 7 from Ubuntu and the current Suricata 8.0 from `ppa:oisf/suricata-8.0`. `pytest -m suricata`, then `setup-suricata.sh` with and without systemd: `.github/scripts/engine_guard_check.sh` gives, withdraws and removes the consent and expects the engine to follow. **No skips allowed.** |
+| `zeek` | ubuntu-24.04, Python 3.11 | Zeek from the Zeek project's packages, `pytest -m zeek`, and the same check under systemd. **No skips allowed.** |
+| `snort` | ubuntu-24.04, Python 3.11 | Builds LibDAQ and Snort 3 with `deploy/snort/build-snort3.sh` (sources pinned to reviewed commits) into `~/snort3`, cached by the script's hash, so only a version change rebuilds (about 15 minutes; a cache hit takes seconds). Runs `pytest -m snort`: SentryPi's Snort config and rules must load, and Snort's alerts for a generated pcap must reach the adapter as expected. Then the same check under systemd. **No skips allowed.** |
 | `security` | ubuntu-24.04, Python 3.11 | **pip-audit** over the full locked dependency closure (any known vulnerability fails). **Bandit** at medium severity and above. **Gitleaks** over the entire git history (pinned v8.24.3, checksum-verified), plus a negative control proving it catches a planted token. **CycloneDX SBOM** from the lock, uploaded as an artifact. |
 | `ci-ok` ("CI result") | ubuntu-24.04 | Runs even if earlier jobs failed or were skipped, and fails unless every job above succeeded. **This is the one check to mark as required.** |
 
@@ -286,44 +288,25 @@ removed in 0.2.0. **Do not enable OTA until release signing exists.**
 ## Manual deployment
 
 The automation stops at a draft release. Installing on an appliance is a manual,
-reversible procedure run on the Pi itself. It assumes the layout created by
-`deploy/install.sh` and `deploy/systemd/sentrypi.service`: code in `/opt/sentrypi`, data in
-`/var/lib/sentrypi`, and the secret in `/etc/sentrypi.env`.
-
-`install.sh` keeps no copy of the previous version (it `rsync --delete`s over `/opt/sentrypi`),
-so take the backup first.
+reversible procedure run on the Pi itself. `deploy/install.sh` prepares
+the new version beside the old one, tries the migration on a copy, makes a recovery point, switches, and goes back
+by itself when the new version does not work. [Releases](../deployment/RELEASES.md) describes each step.
 
 ```bash
 VER=0.2.0
 # 1. fetch and verify (download the release assets into ~/sentrypi-$VER first)
 cd ~/sentrypi-$VER && sha256sum -c SHA256SUMS
-tar -xzf sentrypi-$VER-appliance.tar.gz
+tar -xzf sentrypi-$VER-appliance.tar.gz && cd sentrypi-$VER
 
-# 2. stop the services and back up code + data (stopping also flushes the SQLite WAL)
-sudo systemctl stop sentrypi sentrypi-helper
-STAMP=$(date +%Y%m%d-%H%M%S)
-sudo cp -a /opt/sentrypi /opt/sentrypi.bak-$STAMP
-sudo tar -C /var/lib -czf /var/backups/sentrypi-data-$STAMP.tar.gz sentrypi
+# 2. install and switch (keeps /etc/sentrypi.env)
+sudo bash deploy/install.sh
 
-# 3. install (keeps /etc/sentrypi.env; `enable --now` does not restart running units)
-cd sentrypi-$VER && sudo bash deploy/install.sh
-sudo systemctl restart sentrypi-helper sentrypi
-
-# 4. verify
-systemctl is-active sentrypi sentrypi-helper
-curl -fsS http://127.0.0.1:5000/api/v1/health
+# 3. verify
+sudo python3 deploy/release.py status
 journalctl -u sentrypi -n 50 --no-pager
 ```
 
-**Rollback** (if step 4 fails):
-
-```bash
-sudo systemctl stop sentrypi sentrypi-helper
-sudo rm -rf /opt/sentrypi && sudo mv /opt/sentrypi.bak-$STAMP /opt/sentrypi
-# restore data only if the new version migrated the database:
-# sudo rm -rf /var/lib/sentrypi && sudo tar -C /var/lib -xzf /var/backups/sentrypi-data-$STAMP.tar.gz
-sudo systemctl start sentrypi-helper sentrypi
-```
+**Rollback:** `sudo python3 deploy/release.py recover`.
 
 Install a new release on a non-critical appliance (or with a fallback network path) first.
 A transparent bridge that fails to start takes the LAN down with it.
@@ -333,4 +316,4 @@ A transparent bridge that fails to start takes the LAN down with it.
 The wheel contains the `sentrypi` package (including web assets and SQL migrations) but **not**
 the repository's `config/` directory. `Settings.config_dir` defaults to `<repo>/config`, so a
 non-editable install must set `SENTRYPI_CONFIG_DIR`. The appliance is unaffected: it installs
-editable from the source tree, and its unit file sets `SENTRYPI_CONFIG_DIR=/opt/sentrypi/config`.
+editable from the source tree of each release, and its unit file sets `SENTRYPI_CONFIG_DIR` to that release.

@@ -22,6 +22,7 @@ from flask import g, jsonify, request
 from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES
 from sentrypi.services.overview import services
 from sentrypi.services.soc.catalog import CATEGORIES
+from sentrypi.services.soc.engine_state import KINDS
 from sentrypi.services.soc.sensors import snort_sensor, suricata_sensor, zeek_sensor
 from sentrypi.services.soc.stats import SEVERITY_ORDER, WINDOWS, SocStats
 from sentrypi.storage.repos import NETWORK_EVENT_KINDS
@@ -359,21 +360,20 @@ def _sensors(ctx: Any) -> list[dict[str, Any]]:
         },
         suricata_sensor(
             ctx.suricata.settings, suricata, ctx.soc_catalog.rules_path, len(ctx.soc_catalog.signatures),
-            # Suricata names its main thread, and so its /proc comm, "Suricata-Main".
-            running=_process(ctx, suricata.enabled and ctx.sim_ids is None, "Suricata-Main", "suricata"),
+            running=_process(ctx, suricata.enabled and ctx.sim_ids is None, *KINDS["suricata"].processes),
             simulated=ctx.sim_ids is not None,
         ),
         snort_sensor(
             ctx.snort.settings, snort,
             ctx.settings.config_dir / "snort" / "rules" / "sentrypi.rules", len(ctx.soc_catalog.signatures),
-            running=_process(ctx, snort.enabled, "snort"),
+            running=_process(ctx, snort.enabled, *KINDS["snort"].processes),
         ),
         zeek_sensor(
             zeek,
             events_5m=sum(ctx.network_events.counts_since(now - 300).values()),
             last_event_ts=ctx.network_events.latest_ts(),
             now=now,
-            running=_process(ctx, zeek.enabled and ctx.sim_ids is None, "zeek"),
+            running=_process(ctx, zeek.enabled and ctx.sim_ids is None, *KINDS["zeek"].processes),
             simulated=ctx.sim_ids is not None and zeek.enabled,
         ),
         {

@@ -59,12 +59,25 @@ class Appliance:
         return self.ctx.hal.bridge.calls
 
     def consent(self, given=True):
-        self.ctx.settings_repo.set("onboarding", {"consent": given, "consent_version": CONSENT_VERSION})
+        self.ctx.consent.permits.write("monitoring", "g")
+        self.ctx.settings_repo.set("onboarding", {"consent": given, "consent_version": CONSENT_VERSION,
+                                                  "consent_grant": "g"})
 
-    def device(self, mac=CAMERA, ip=CAMERA_IP, *, age=3 * DAY, seen=60, **fields):
+    def allow(self, device, *, nightly=True):
+        """The permission to scan this device. That it is needed is tested in test_scan_permission.py."""
+        now = self.ctx.clock.now()
+        self.ctx.scan_permissions.permits.write(f"scan-{device.device_id}", "g")
+        self.ctx.settings_repo.set("scan_permissions", {
+            **self.ctx.settings_repo.get("scan_permissions", {}),
+            device.device_id: {"grant": "g", "mac": device.mac, "by": "admin", "at": now - 1, "until": now + DAY,
+                               "nightly": nightly}})
+
+    def device(self, mac=CAMERA, ip=CAMERA_IP, *, age=3 * DAY, seen=60, permitted=True, **fields):
         now = self.ctx.clock.now()
         self.ctx.devices.ensure(mac, ip=ip, ts=now - age, **fields)
         self.ctx.devices.record_activity([(mac, now - seen, ip)])
+        if permitted:
+            self.allow(self.ctx.devices.get_by_mac(mac))
         return self.ctx.devices.get_by_mac(mac)
 
     def request(self, action="block_mac", target=TARGET, **body):
@@ -111,6 +124,8 @@ def box(_appliance, monkeypatch):
     monkeypatch.setattr(ctx.bridge, "bridge", ctx.hal.bridge)
     for table in ("devices", "cve_findings", "device_credentials_found", "alerts", "pending_actions"):
         ctx.db.execute(f"DELETE FROM {table}")
+    monkeypatch.setattr(ctx.hal.scanner, "stop_when", ctx._scan_must_stop)
+    ctx.settings_repo.set("scan_permissions", {})
     _appliance.consent(False)
     return _appliance
 
@@ -494,7 +509,7 @@ class TestEnforcementFailure:
 
     def test_a_bridge_that_could_not_be_removed_is_an_error(self, box, monkeypatch):
         monkeypatch.setattr(box.ctx.hal.bridge, "remove", lambda: (_ for _ in ()).throw(HalError("busy")))
-        answer = box.post("bridge/deactivate")
+        answer = box.post("bridge/deactivate", confirm=True)
         assert answer.status_code == 409 and answer.get_json()["error"]["code"] == "bridge_failed"
 
     @pytest.mark.parametrize("step", ["confirm", "rollback"])

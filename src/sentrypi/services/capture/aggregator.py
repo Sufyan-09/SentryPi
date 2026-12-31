@@ -21,6 +21,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import stat
 import threading
 import time
 from collections import defaultdict
@@ -502,6 +503,32 @@ class Checkpoints(Protocol):
     def set(self, key: str, value: Any) -> None: ...
 
 
+def log_access(path: str | Path) -> str:
+    """``readable``, ``missing``, ``denied`` or ``not a file``. Never raises.
+
+    ``Path.exists`` raises for a folder that may not be searched on some Python versions, and
+    says "missing" on others.
+    """
+    path = Path(path)
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return "not a file"
+        with path.open("rb"):
+            return "readable"
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "denied"
+
+
+def is_there(path: str | Path) -> bool:
+    """Whether something of that name is there and may be looked at. Never raises."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return False
+
+
 class LineTailer:
     """Follows a line-oriented log file written by another process.
 
@@ -550,20 +577,33 @@ class LineTailer:
         self._key = checkpoint_key or f"tailer:{self.path}"
         self._saved: tuple[int | None, int] | None = None
         self.resumed = False
+        #: Bytes after the last complete line at the last look.
+        self.partial = 0
+        # The file is there but may not be read yet: what it holds now is older than the start.
+        self._skip_existing = False
         if self._resume():
             return
         if not from_start:
             try:
-                stat = self.path.stat()
-            except OSError:
+                found = self.path.stat()
+            except FileNotFoundError:
                 pass
+            except OSError:
+                self._skip_existing = True
             else:
-                self._position, self._inode = stat.st_size, stat.st_ino
+                self._position, self._inode = found.st_size, found.st_ino
 
     @property
     def position(self) -> int:
         """Byte offset of the next unread line."""
         return self._position
+
+    def unread(self) -> int:
+        """Bytes in the current file that were not read yet, or 0 when that cannot be seen."""
+        try:
+            return max(0, self.path.stat().st_size - self._position)
+        except OSError:
+            return 0
 
     # ------------------------------------------------------------------ checkpoints
     def _resume(self) -> bool:
@@ -604,59 +644,83 @@ class LineTailer:
         self._saved = (self._inode, self._position)
 
     # ------------------------------------------------------------------ reading
-    def _rotated_tail(self, inode: int, position: int, device: int) -> list[str]:
-        """Unread lines of the file that was rotated away, if it is still in the directory."""
+    def _rotated_tail(self, inode: int, position: int, device: int) -> tuple[list[str], int]:
+        """Unread lines of the file that was rotated away, if it is still in the directory.
+
+        The second value is where to go on in that file, or 0 when all of it was read.
+        """
         try:
             candidates = list(self.path.parent.iterdir())
-        except OSError:
-            return []
+        except OSError as exc:
+            log.warning("%s rotated, and what was not read of it cannot be found: %s", self.path, exc)
+            return [], 0
         for candidate in candidates:
             if candidate.name == self.path.name:
                 continue
             try:
-                stat = candidate.stat()
+                found = candidate.stat()
             except OSError:
                 continue
-            if stat.st_ino != inode or stat.st_dev != device or stat.st_size <= position:
+            if found.st_ino != inode or found.st_dev != device or found.st_size <= position:
                 continue
             try:
                 with candidate.open("rb") as fh:
                     fh.seek(position)
                     data = fh.read(self.max_read)
-            except OSError:
-                return []
+            except OSError as exc:
+                log.warning("%s rotated, and its last lines cannot be read: %s", self.path, exc)
+                return [], 0
+            rest = 0
+            if position + len(data) < found.st_size and b"\n" in data:
+                data = data[:data.rindex(b"\n") + 1]  # more than one poll reads at a time
+                rest = position + len(data)
             log.info("%s rotated to %s; read its last %d bytes", self.path, candidate.name, len(data))
             # The rotated file is complete, so a final line without a newline is whole.
             return [
                 raw.decode("utf-8", errors="replace").rstrip("\r")
                 for raw in data.split(b"\n")
                 if raw.strip()
-            ]
-        return []
+            ], rest
+        return [], 0
 
     def poll_lines(self) -> list[str]:
         """New complete lines (without their line ending), oldest first."""
         try:
-            stat = self.path.stat()
+            found = self.path.stat()
         except FileNotFoundError:
+            self._skip_existing = False
             return []
         lines: list[str] = []
-        if self._inode is not None and stat.st_ino != self._inode:
+        self.partial = 0
+        if self._skip_existing:
+            self._inode, self._position, self._skip_existing = found.st_ino, found.st_size, False
+        if self._inode is not None and found.st_ino != self._inode:
+            lines, rest = self._rotated_tail(self._inode, self._position, found.st_dev)
+            if rest:
+                self._position = rest
+                self._save()
+                return lines
             log.info("%s rotated; restarting from the top", self.path)
-            lines = self._rotated_tail(self._inode, self._position, stat.st_dev)
             self._position = 0
-        self._inode = stat.st_ino
-        if stat.st_size < self._position:
+        self._inode = found.st_ino
+        if found.st_size < self._position:
             log.info("%s truncated; restarting from the top", self.path)
             self._position = 0
-        if stat.st_size == self._position:
+        if found.st_size == self._position:
             self._save()
             return lines
 
-        with self.path.open("rb") as fh:
-            fh.seek(self._position)
-            data = fh.read(self.max_read)
+        try:
+            with self.path.open("rb") as fh:
+                fh.seek(self._position)
+                data = fh.read(self.max_read)
+        except OSError:
+            if not lines:
+                raise
+            self._save()
+            return lines  # the end of the old file; the new one is tried again next time
         end = data.rfind(b"\n")
+        self.partial = len(data) - end - 1
         if end < 0:
             if len(data) >= self.max_read:
                 # One line longer than max_read: no log writes that; skip past it.

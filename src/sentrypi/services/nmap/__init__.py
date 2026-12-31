@@ -48,7 +48,9 @@ from enum import Enum
 from typing import Any
 
 from sentrypi.core.models import Alert, Detection, Device, Severity, TrustState
+from sentrypi.hal.errors import HalCancelled
 from sentrypi.services.discovery.registry import FragileClassifier
+from sentrypi.services.jobs import OneAtATime
 
 log = logging.getLogger(__name__)
 
@@ -322,7 +324,8 @@ class NmapAdapter:
 
     # ------------------------------------------------------------------ scan
     def scan(
-        self, target_ip: str, ports: list[int] | None = None, *, consent_token: str | None = None
+        self, target_ip: str, ports: list[int] | None = None, *, consent_token: str | None = None,
+        emit: bool = True,
     ) -> NmapScanResult | None:
         """Run one approved scan.
 
@@ -349,6 +352,8 @@ class NmapAdapter:
         started = time.monotonic()
         try:
             hal_result = self._scanner(target_ip, ports)
+        except HalCancelled:
+            raise  # its permission ended: whoever asked must be able to say so
         except Exception:  # noqa: BLE001 - scanner failure must not crash the adapter
             log.exception("nmap scanner failed for %s", target_ip)
             return None
@@ -365,9 +370,14 @@ class NmapAdapter:
             ports=list(hal_result.get("ports", []) or []),
             fingerprint=dict(hal_result.get("fingerprint", {}) or {}),
         )
-        if result.ports:
+        if result.ports and emit:
             self._emit_detection(result, device)
         return result
+
+    def report(self, result: NmapScanResult) -> None:
+        """Raise the alert of a scan that was run with ``emit=False``."""
+        if result.ports:
+            self._emit_detection(result, self._device_for(result.host))
 
     # ------------------------------------------------------------------ emission
     @staticmethod
@@ -462,6 +472,7 @@ class PortScanRuns:
         authorize: Callable[[str, str], str | None] = lambda device_id, ip: None,
         clock: Callable[[], float] = time.time,
         keep: int = 20,
+        slot: OneAtATime | None = None,
     ) -> None:
         self.adapter = adapter
         self.audit = audit
@@ -469,6 +480,7 @@ class PortScanRuns:
         self.authorize = authorize
         self.clock = clock
         self.keep = keep
+        self.slot = slot or OneAtATime()
         self._runs: dict[str, dict[str, Any]] = {}
         self._tokens: dict[str, str] = {}  # scan_id -> consent token (never returned by get)
         self._asked: dict[str, tuple[str, str]] = {}  # scan_id -> (user, login session)
@@ -486,6 +498,8 @@ class PortScanRuns:
         """Validate a scan of ``device`` and return what the owner must confirm."""
         blocked = self.ready()
         if blocked:
+            self._record("refused", scan_id=f"ps-{secrets.token_hex(6)}", device_id=device.device_id,
+                         ip=device.ip or "", ports=ports or [], actor=actor, error=blocked)
             raise PortScanRefused(blocked)
         if not device.ip:
             raise PortScanRefused("This device has no IP address yet, so it cannot be scanned")
@@ -494,6 +508,8 @@ class PortScanRuns:
             device.device_id, device.ip
         )
         if refusal is not None:
+            self._record("refused", scan_id=f"ps-{secrets.token_hex(6)}", device_id=device.device_id,
+                         ip=device.ip, ports=ports, actor=actor, error=refusal)
             raise PortScanRefused(f"This device will not be scanned: {refusal}")
         consent = self.adapter.request_consent(
             device.ip, _port_key(ports), f"Port scan of {device.display_name} requested by {actor}"
@@ -520,6 +536,8 @@ class PortScanRuns:
             self._tokens[scan_id] = consent.consent_token or ""
             self._asked[scan_id] = (actor, session)
             self._trim()
+        self._record("requested", scan_id=scan_id, device_id=device.device_id, ip=device.ip, ports=ports,
+                     actor=actor)
         return {**run, "confirm_token": consent.consent_token}
 
     def confirm(self, scan_id: str, token: str, *, actor: str, session: str = "") -> dict[str, Any]:
@@ -530,50 +548,83 @@ class PortScanRuns:
             if run is None or not expected or not secrets.compare_digest(
                 expected.encode(), (token or "").encode("utf-8", "replace")  # as bytes: text must be ASCII
             ):
+                if run is not None and expected:
+                    self._record("rejected", scan_id=scan_id, device_id=run["device_id"], ip=run["ip"],
+                                 ports=run["ports"], actor=actor, error="confirmation token mismatch")
                 raise PortScanRefused("Unknown or already used scan request")
             if self._asked.get(scan_id) != (actor, session):
+                self._record("rejected", scan_id=scan_id, device_id=run["device_id"], ip=run["ip"],
+                             ports=run["ports"], actor=actor, error="another user or session")
                 raise PortScanRefused("Confirm the scan in the session that asked for it")
-            if self.running:
+            if self.running or not self.slot.take("port scan"):
                 raise PortScanRefused("Another scan is still running; try again when it finishes")
-            # The token is spent here, under the lock, so two confirmations cannot both start.
-            self._tokens.pop(scan_id, None)
-            refusal = self.ready() or self.authorize(run["device_id"], run["ip"])
-            if refusal:
-                run.update(status="refused", error=refusal)
-                raise PortScanRefused(f"This device will not be scanned: {refusal}")
-            status = self.adapter.grant_consent(token)
-            if status is not NmapConsentStatus.GRANTED:
-                run["status"] = status.value
-                raise PortScanRefused(f"This scan request is {status.value}; request a new one")
-            run.update(status="running", started_ts=self.clock(), confirmed_by=actor)
-            snapshot = dict(run)  # taken before the thread can finish and change it
-            self._thread = threading.Thread(
-                target=self._run, args=(run, token, actor), name="sentrypi-port-scan", daemon=True
-            )
-            self._thread.start()
-            return snapshot
+            self.slot.target = (run["device_id"], run["ip"], False)
+            started = False
+            try:
+                # The token is spent here, under the lock, so two confirmations cannot both start.
+                self._tokens.pop(scan_id, None)
+                refusal = self.ready() or self.authorize(run["device_id"], run["ip"])
+                if refusal:
+                    run.update(status="refused", error=refusal)
+                    self._record("refused", scan_id=scan_id, device_id=run["device_id"], ip=run["ip"],
+                                 ports=run["ports"], actor=actor, error=refusal)
+                    raise PortScanRefused(f"This device will not be scanned: {refusal}")
+                status = self.adapter.grant_consent(token)
+                if status is not NmapConsentStatus.GRANTED:
+                    run["status"] = status.value
+                    raise PortScanRefused(f"This scan request is {status.value}; request a new one")
+                run.update(status="running", started_ts=self.clock(), confirmed_by=actor)
+                snapshot = dict(run)  # taken before the thread can finish and change it
+                self._thread = threading.Thread(
+                    target=self._run_and_give_back, args=(run, token, actor), name="sentrypi-port-scan",
+                    daemon=True,
+                )
+                self._thread.start()
+                started = True
+                return snapshot
+            finally:
+                if not started:
+                    self.slot.give_back()
+
+    def _run_and_give_back(self, run: dict[str, Any], token: str, actor: str) -> None:
+        try:
+            self._run(run, token, actor)
+        finally:
+            self.slot.give_back()
+
+    def _record(self, status: str, *, scan_id: str, device_id: str, ip: str, ports: list[int], actor: str,
+                error: str | None = None) -> None:
+        if self.audit is not None:
+            self.audit.append(action_id=scan_id, action="port_scan", target=ip, actor=actor, status=status,
+                              device_id=device_id, params={"ports": ports}, error=error, ts=self.clock())
 
     def _run(self, run: dict[str, Any], token: str, actor: str) -> None:
+        cancelled = None
         try:
-            result = self.adapter.scan(run["ip"], run["ports"], consent_token=token)
+            result = self.adapter.scan(run["ip"], run["ports"], consent_token=token, emit=False)
+        except HalCancelled as exc:
+            result, cancelled = None, str(exc.args[0])
         except Exception as exc:  # noqa: BLE001 - recorded on the run, never raised
             result = None
             run["error"] = f"{type(exc).__name__}: {exc}"
         run["finished_ts"] = self.clock()
-        withdrawn = self.ready()
-        if withdrawn:  # while it ran; what it found is not kept
-            run["status"], run["error"] = "refused", withdrawn
+        # While it ran, consent can have ended or the address can have passed to another device.
+        # What was found is then neither kept nor turned into an alert.
+        cancelled = cancelled or self.ready() or self.authorize(run["device_id"], run["ip"])
+        if cancelled:
+            run["status"], run["error"] = "cancelled", cancelled
         elif result is None:
             run["status"] = "failed"
             run["error"] = run["error"] or "the scanner did not return a result (see the log)"
         else:
-            run["status"] = "done"
+            self.adapter.report(result)
             run["state"] = result.state
             run["duration_s"] = result.scan_duration_s
             run["open_ports"] = [
                 {k: p.get(k) for k in ("port", "proto", "service", "product", "version")}
                 for p in result.ports or []
             ]
+            run["status"] = "done"  # last: whoever asks meanwhile must not read an empty result
         if self.audit is not None:
             try:
                 self.audit.append(
@@ -581,7 +632,7 @@ class PortScanRuns:
                     action="port_scan",
                     target=run["ip"],
                     actor=actor,
-                    status="completed" if run["status"] == "done" else "failed",
+                    status={"done": "completed"}.get(run["status"], run["status"]),
                     device_id=run["device_id"],
                     params={"ports": run["ports"]},
                     ts=run["finished_ts"],

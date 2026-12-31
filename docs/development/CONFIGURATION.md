@@ -19,6 +19,7 @@ server.
 | `SENTRYPI_LAB_REPLAY` | `bool` | `False` |
 | `SENTRYPI_DATA_DIR` | `Path` | `data` |
 | `SENTRYPI_DB_PATH` | `Path` | `data/sentrypi.db` |
+| `SENTRYPI_CONSENT_FILE` | `Path | None` | *(empty)* |
 | `SENTRYPI_CONFIG_DIR` | `Path` | `<repository>/config` |
 | `SENTRYPI_CACHE_BACKEND` | `Literal['auto', 'memory', 'redis']` | `'auto'` |
 | `SENTRYPI_REDIS_URL` | `str` | `'redis://localhost:6379/0'` |
@@ -63,6 +64,7 @@ server.
 | `SENTRYPI_HAL_PROFILE` | `str | None` | *(empty)* |
 | `SENTRYPI_SNORT_ENABLED` | `bool` | `False` |
 | `SENTRYPI_SNORT_BINARY` | `str` | `'/usr/local/bin/snort'` |
+| `SENTRYPI_SNORT_SERVICE` | `str` | `'snort'` |
 | `SENTRYPI_SNORT_CONFIG` | `str` | `'/usr/local/etc/snort/snort.lua'` |
 | `SENTRYPI_SNORT_RULES_DIR` | `str` | `'/usr/local/etc/snort/rules'` |
 | `SENTRYPI_SNORT_ALERT_LOG` | `str` | `'/var/log/snort/alert_json.txt'` |
@@ -75,11 +77,14 @@ server.
 | `SENTRYPI_SURICATA_ENABLED` | `bool` | `False` |
 | `SENTRYPI_SURICATA_EVE_LOG` | `str` | `'/var/log/suricata/eve.json'` |
 | `SENTRYPI_SURICATA_BINARY` | `str` | `'suricata'` |
+| `SENTRYPI_SURICATA_SERVICE` | `str` | `'suricata'` |
 | `SENTRYPI_SURICATA_CONFIG` | `str` | `'/etc/suricata/suricata.yaml'` |
 | `SENTRYPI_SURICATA_INTERFACE` | `str | None` | *(empty)* |
 | `SENTRYPI_SURICATA_RULES_DIR` | `str` | `'/var/lib/suricata/rules'` |
 | `SENTRYPI_ZEEK_ENABLED` | `bool` | `False` |
 | `SENTRYPI_ZEEK_LOG_DIR` | `str` | `'/opt/zeek/logs/current'` |
+| `SENTRYPI_ZEEK_BINARY` | `str` | `'/opt/zeek/bin/zeek'` |
+| `SENTRYPI_ZEEK_SERVICE` | `str` | `'zeek'` |
 | `SENTRYPI_ZEEK_LOG_FILES` | `list[str]` | *(required)* |
 | `SENTRYPI_ZEEK_RETENTION_DAYS` | `int` | `7` |
 | `SENTRYPI_ZEEK_POLL_INTERVAL_S` | `float` | `5.0` |
@@ -117,4 +122,4 @@ server.
 | `SENTRYPI_TOTP_ENCRYPTION_KEY` | `str` | *(empty)* |
 | `SENTRYPI_TIMEZONE` | `str | None` | *(empty)* |
 
-104 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.
+109 settings. Descriptions live next to each field in `src/sentrypi/settings.py`.

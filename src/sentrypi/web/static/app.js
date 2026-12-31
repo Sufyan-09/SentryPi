@@ -1158,16 +1158,101 @@ async function openDevice(deviceId) {
 
   body.append(el('h3', {}, 'Open ports'));
   const scanStatus = el('div', { id: 'scan-status', class: 'small' });
+  const permission = el('div', { id: 'scan-permission' });
   body.append(
     el('p', { class: 'muted small' },
       'Check which services this device makes reachable on your network. Devices that may '
       + 'misbehave when probed (cameras, TVs, medical and smart-home devices) are never scanned.'),
-    el('div', { class: 'row' }, el('button', {
-      class: 'ghost',
-      onclick: () => requestPortScan(device, scanStatus),
-    }, 'Check open ports')),
+    permission,
     scanStatus,
   );
+  renderScanPermission(device, permission, scanStatus);
+}
+
+/** Checking a device needs a permission of its own. Consent to monitoring does not contain it. */
+function renderScanPermission(device, box, scanStatus) {
+  const permission = device.scan_permission || { given: false };
+  if (device.fragile) {
+    box.replaceChildren(el('p', { class: 'small' }, 'This device is marked as fragile, so it is never scanned.'));
+    return;
+  }
+  if (!permission.given) {
+    box.replaceChildren(
+      el('p', { class: 'small' }, `Not allowed: ${permission.reason || 'nobody has given permission'}.`),
+      el('div', { class: 'row' }, el('button', {
+        class: 'ghost', onclick: () => askScanPermission(device, box, scanStatus),
+      }, 'Allow checks of this device…')));
+    return;
+  }
+  const until = new Date(permission.until_ts * 1000).toLocaleDateString();
+  box.replaceChildren(
+    el('p', { class: 'small' }, `Allowed by ${permission.given_by} until ${until}, `
+      + (permission.nightly ? 'also for the nightly check for known problems.' : 'only when somebody asks for it.')),
+    el('div', { class: 'row' },
+      el('button', { class: 'ghost', onclick: () => requestPortScan(device, scanStatus) }, 'Check open ports'),
+      el('button', {
+        class: 'ghost',
+        onclick: async () => {
+          try {
+            await api(`/api/v1/devices/${device.device_id}/scan-permission/withdraw`, { method: 'POST', body: '{}' });
+            toast('This device is no longer checked.', 'ok');
+          } catch (error) {
+            toast(error.message, 'error');
+          }
+          reloadScanPermission(device, box, scanStatus);
+        },
+      }, 'Withdraw permission')));
+}
+
+async function reloadScanPermission(device, box, scanStatus) {
+  try {
+    renderScanPermission({ ...device, ...await api(`/api/v1/devices/${device.device_id}`) }, box, scanStatus);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function askScanPermission(device, box, scanStatus) {
+  let about;
+  try {
+    about = await api('/api/v1/scan/permissions');
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  const agree = el('input', { type: 'checkbox', id: 'scan-agree' });
+  const nightly = el('input', { type: 'checkbox', id: 'scan-nightly' });
+  const days = el('select', { id: 'scan-days' }, ...[1, 7, 30, 90].filter((n) => n <= about.max_days)
+    .map((n) => el('option', { value: String(n) }, n === 1 ? '1 day' : `${n} days`)));
+  days.value = String(about.default_days);
+  at('#modal-title').textContent = `Allow checks of ${device.display_name}`;
+  at('#modal-body').replaceChildren(
+    ...about.details.map((text) => el('p', { class: 'small' }, text)),
+    el('label', { class: 'check' }, agree, ` ${about.text}`),
+    el('label', { class: 'check' }, nightly, ' Also check it every night at 02:00 for known problems'),
+    el('label', { class: 'small' }, 'For how long ', days));
+  const confirmButton = at('#modal-confirm');
+  confirmButton.textContent = 'Allow';
+  confirmButton.className = 'primary';
+  confirmButton.disabled = true;
+  agree.onchange = () => { confirmButton.disabled = !agree.checked; };
+  const close = () => { at('#modal').hidden = true; confirmButton.className = 'danger'; };
+  at('#modal-cancel').onclick = close;
+  confirmButton.onclick = async () => {
+    confirmButton.disabled = true;
+    try {
+      await api(`/api/v1/devices/${device.device_id}/scan-permission`, {
+        method: 'POST',
+        body: JSON.stringify({ accepted: true, days: Number(days.value), nightly: nightly.checked }),
+      });
+      close();
+    } catch (error) {
+      toast(error.message, 'error');
+      confirmButton.disabled = false;
+    }
+    reloadScanPermission(device, box, scanStatus);
+  };
+  at('#modal').hidden = false;
 }
 
 /** The part of the drawer that keeps moving: when it was seen, and what it is sending. */
@@ -1454,13 +1539,16 @@ async function requestRemediation(action, target, deviceId, label, alertId, devi
 
 const ACTION_WORDS = {
   block_mac: 'Block device', block_ip: 'Block address', rate_limit: 'Slow down', dns_block: 'Block website',
-  monitoring_consent: 'Consent to monitoring',
+  monitoring_consent: 'Consent to monitoring', vulnerability_scan: 'Check devices for known problems',
+  port_scan: 'Check open ports', scan_permission: 'Permission to check a device', backup: 'Backup', feeds_refresh: 'Update the lists of bad addresses',
+  bridge_activate: 'Put SentryPi into the connection', bridge_deactivate: 'Take SentryPi out of the connection',
   unblock: 'Unblock', unblock_mac: 'Unblock device', unblock_ip: 'Unblock address',
   unrate_limit: 'Full speed again', unblock_dns: 'Unblock website',
 };
 const actionWord = (action) => (state.mode === 'pro' ? action : ACTION_WORDS[action] || action);
+const WHOLE_HOME = ['monitoring_consent', 'vulnerability_scan', 'backup', 'feeds_refresh', 'bridge_activate', 'bridge_deactivate'];
 /** Home mode is given the device's name and no address. */
-const actionTarget = (entry) => (entry.action === 'monitoring_consent' ? 'this network' : null) || [entry.target, entry.device_name].filter(Boolean).join(' · ') || 'a device that is no longer listed';
+const actionTarget = (entry) => (WHOLE_HOME.includes(entry.action) && !entry.device_name ? 'this network' : null) || [entry.target, entry.device_name].filter(Boolean).join(' · ') || 'a device that is no longer listed';
 
 async function refreshAudit() {
   const epoch = state.epoch;
@@ -1579,6 +1667,8 @@ async function refreshServices() {
     el('div', { class: 'title' }, el('strong', {}, s.name), serviceState(s.state)),
     el('p', { class: 'muted small' }, state.mode === 'pro' ? s.detail : s.summary),
     serviceCounters(s.counters) ? el('p', { class: 'muted small' }, serviceCounters(s.counters)) : null,
+    s.engine ? el('p', { class: 'muted small', 'data-engine': s.engine.state },
+      `Engine: ${s.engine.label}${s.engine.version ? ` (${s.engine.version})` : ''}${s.engine.detail !== s.detail ? `, ${s.engine.detail}` : ''}`) : null,
     s.last_error ? el('p', { class: 'muted small' }, `Last problem: ${s.last_error}`) : null)));
 
   // Capture has its own notes. Rules that wait for a list are normal on a new appliance.
@@ -1651,6 +1741,8 @@ async function refreshSystem() {
     const dl = at('#system-dl');
     dl.innerHTML = '';
     const facts = [
+      ['Version', diagnostics.release.version],
+      ...(state.mode === 'pro' ? [['Release', diagnostics.release.release_id || 'unknown build']] : []),
       ['Environment', diagnostics.settings.env],
       ['Hardware mode', diagnostics.settings.hal],
       ['Placement', diagnostics.settings.topology],
@@ -1913,23 +2005,23 @@ function renderConsent(onboarding) {
     box.replaceChildren(
       el('strong', {}, onboarding.monitoring_allowed ? 'Before monitoring starts' : 'SentryPi is not monitoring this network'),
       onboarding.consent_outdated ? el('p', { class: 'small' },
-        'You agreed to an earlier wording. It did not mention co-owners and co-users, so SentryPi has to ask again.') : '',
+        'You agreed to an earlier explanation. This one says more exactly what is recorded and what is not included, so SentryPi has to ask again.') : '',
       el('label', { class: 'small', for: 'consent-check' }, agree, ` ${onboarding.consent_text}`),
       ...(onboarding.consent_details || []).map((text) => el('p', { class: 'small muted' }, text)),
       accept);
   }
 
-  const word = { given: 'Given', withdrawn: 'Withdrawn' };
+  const word = { given: 'Given', withdrawn: 'Withdrawn', not_confirmed: 'Ended, because it could not be confirmed' };
   const day = (ts) => new Date(ts * 1000).toLocaleString();
   const history = onboarding.consent_history || [];
   at('#consent-dl').replaceChildren(
     el('dt', {}, 'Status'),
-    el('dd', { id: 'consent-state' }, onboarding.consent ? 'Given. SentryPi may monitor this network.'
+    el('dd', { id: 'consent-state' }, onboarding.consent ? 'Given. SentryPi may monitor this network. Checking or blocking a device needs its own permission.'
       : onboarding.monitoring_allowed ? 'Not given. Only example data is shown, and nothing is scanned.'
         : 'Not given. SentryPi does not monitor or scan this network.'),
     ...history.slice(-5).reverse().flatMap((entry) => [el('dt', {}, word[entry.answer] || entry.answer),
       el('dd', {}, `${entry.ts ? day(entry.ts) : 'time not recorded'}, by ${entry.by || 'an unknown user'}`
-        + (entry.version < 2 ? ' (earlier wording)' : ''))]));
+        + (entry.version < onboarding.consent_wording ? ' (earlier wording)' : ''))]));
   at('#consent-withdraw').hidden = !onboarding.consent;
 }
 
@@ -1938,8 +2030,8 @@ const reloadConsent = () => load('setup', '/api/v1/onboarding/state', showSetup)
 function withdrawConsent() {
   at('#modal-title').textContent = 'Withdraw consent';
   at('#modal-body').replaceChildren(
-    el('p', {}, 'SentryPi stops listening to this network, reading the logs of its detection engines, and scanning. You get no more alerts about your devices.'),
-    el('p', { class: 'muted small' }, 'What was recorded until now stays. Devices that are blocked stay blocked. Suricata, Snort, Zeek or a DNS filter are programs of their own: they go on until you stop them.'));
+    el('p', {}, 'SentryPi stops listening to this network and reading the logs of its detection engines. You get no more alerts about your devices. Permissions to check devices end too, and a check that is running is cancelled.'),
+    el('p', { class: 'muted small' }, 'What was recorded until now stays. Devices that are blocked stay blocked. Suricata, Snort and Zeek are programs of their own: they stop only if they were installed with the consent guard. A DNS filter goes on. SentryPi tells you what it still sees running.'));
   const confirmButton = at('#modal-confirm');
   confirmButton.textContent = 'Stop monitoring';
   confirmButton.disabled = false;
@@ -1948,9 +2040,11 @@ function withdrawConsent() {
   confirmButton.onclick = async () => {
     confirmButton.disabled = true;
     try {
-      await api('/api/v1/onboarding/consent/withdraw', { method: 'POST', body: '{}', timeout: 60000 });
+      const done = await api('/api/v1/onboarding/consent/withdraw', { method: 'POST', body: '{}', timeout: 60000 });
       close();
-      toast('Monitoring has stopped.', 'ok');
+      if (done.not_stopped.length) toast(`Consent is withdrawn, but this did not stop: ${done.not_stopped.join(', ')}. Restart SentryPi.`, 'error');
+      else if (done.still_capturing.length) toast(`SentryPi has stopped monitoring. Still running by itself: ${done.still_capturing.join(', ')}.`, 'info');
+      else toast('Monitoring has stopped.', 'ok');
     } catch (error) {
       toast(error.message, 'error');
     } finally {

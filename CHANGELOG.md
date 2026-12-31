@@ -12,6 +12,22 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 ## [Unreleased]
 
 ### Added
+- **A permission for each device that may be scanned**, apart from the consent to monitoring: denied by default, for 1 to 90 days,
+  with or without the nightly scan, withdrawn in the device's drawer. `GET /api/v1/scan/permissions`,
+  `POST /api/v1/devices/<id>/scan-permission` and `.../withdraw`. **After an update no device is scanned until somebody permits it.**
+- A running scan is cancelled when its permission or the consent ends (status `cancelled`).
+- The units for Suricata, Snort and Zeek run their engine only with consent. Run the setup scripts again to get them.
+- Suricata 8 is tested in CI next to 7.
+- **Releases side by side.** `deploy/release.py` builds a version in a folder of its own, switches to it after
+  trying the migration on a copy, and goes back by itself or with `recover`. It works for any folder and service
+  name. `deploy/install.sh` uses it. See `docs/deployment/RELEASES.md`.
+- The console (Professional mode), `GET /api/v1/status` and `runtime.json` in the data folder say which release
+  runs.
+- A database backup before an upgrade migrates it.
+- Engine states from observations (Professional: System, `GET /api/v1/services`): not installed, failed with its exit
+  status, log inaccessible, stalled, unsupported version and others. `SENTRYPI_SURICATA_SERVICE`,
+  `SENTRYPI_SNORT_SERVICE` and `SENTRYPI_ZEEK_SERVICE` name the units.
+- `consent.json`, and `deploy/engines/consent_guard.py`, which lets an engine run only with consent. See `docs/architecture/IDS_LIFECYCLE.md`.
 - `SENTRYPI_ANOMALY_DETECTION_ENABLED`, off by default: without it the Isolation Forest neither trains, loads
   nor scores a model. Rules, engines and recorded metrics do not depend on it.
 - `GET /api/v1/status` says under `bridge.enforcement` whether a block would do anything here. Where it
@@ -163,7 +179,29 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
   an alert, the device drawer, a block request that is cancelled (nothing executed) and one
   that is confirmed (executed, in the activity log, audit chain verified), and the System tab.
 
+### Changed in Stage 19C.1
+- **Consent is asked for once more**, because its wording changed: Home and Professional explain the same rules in their own words.
+- A device is scanned only with a permission of its own; `scan/run` answers 403 `scan_permission_required` without one.
+- While SentryPi does not monitor, a device in the home cannot be blocked by address, only as a device.
+- SentryPi does not monitor while the folder `permits/` next to its database cannot be written.
+- `setup-suricata.sh`, `setup-snort.sh` and `setup-zeek.sh` install the engine, which then waits until there is consent.
+
+### Changed in Stage 19C (requests that worked before and are refused now)
+- `POST /bridge/activate` and `/bridge/deactivate` need `{"confirm": true}`.
+- `POST /scan/run` and confirming a port scan answer 409 while another scan runs.
+- A block that names a `device_id` is refused when the target is not that device's address, and a block is refused when
+  the address has passed to another device before the confirmation.
+- A JSON body that is not an object is answered with 400 (it was a 500), also an unknown field of a port scan.
+- New passwords are limited to 72 bytes, which is what bcrypt reads (longer ones were a 500).
+- Scans, port scan requests, bridge changes, backups and list refreshes are in the activity log.
+  See `docs/architecture/AUTHORIZATION.md`.
+
 ### Changed
+- `deploy/install.sh` no longer overwrites the installed version. It installs beside it, restarts the service, and
+  the code belongs to root. An installation made by an earlier `install.sh` is left in place and can be gone back to.
+- After a restore only the person who asked for it stays signed in, and open confirmations expire.
+- `sentrypi.service` no longer passes `--host`, which had made the documented `SENTRYPI_HOST` ineffective. Without
+  that setting the console listens on 127.0.0.1 as before.
 - **Monitoring needs consent, and existing installations are asked again.** After this update SentryPi does not
   listen, read engine logs or scan until somebody signs in and confirms the wording of the report, which names
   co-owners and co-users. Consent can be withdrawn under System. Example data plays without it.
@@ -186,6 +224,17 @@ been tagged yet: `0.1.0` was the version string in the metadata of untagged buil
 - Scenario regression fails on an unexpected rule as well as a missing one.
 
 ### Fixed
+- **A withdrawal of consent that could not be stored was forgotten by a restart**, and monitoring went on (OBS-19B-01).
+- Zeek's setup and its five-minute timer started Zeek whether there was consent or not.
+- Stopping SentryPi while its database could not be written left the shutdown half done.
+- A damaged setup record in the database gave a 500 at sign-in.
+- The Labeler workflow: GitHub blocks `pull_request_target` in public repositories.
+- A database of a newer version is refused and left as it is, instead of being opened and written to (OBS-16D-09).
+- A restore prepares and checks a copy before it replaces anything. A migration that failed half way through a
+  restore used to leave the backup's database, with its older consent, in use.
+- A restore no longer revives sessions that had ended or confirmations that had been used.
+- All pending migrations are one transaction. Backups check references between records and the free space, are
+  readable by their owner only, and remove what a crash left behind.
 - **Blocking and slowing down an address now works on a real bridge.** The rules were in a table that
   bridged traffic does not pass. The helper's socket is reachable for the application, and the ruleset
   can be loaded again.

@@ -167,7 +167,9 @@ def box(settings, monkeypatch):
     app = create_app(settings, initial_password=PASSWORD, notify=False, simulate=True)
     box = Box(app)
     box.ctx.db.execute("UPDATE users SET must_change = 0")
-    box.ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "completed": True})
+    box.ctx.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "completed": True,
+                                             "consent_grant": "g"})
+    box.ctx.permits.write("monitoring", "g")
     yield box
     box.stop()
     box.ctx.stop()

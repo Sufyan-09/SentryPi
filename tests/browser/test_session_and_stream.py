@@ -139,9 +139,13 @@ def test_another_tab_follows_the_mode(tab, box):
     b.until(f"{FEED}.includes('Alert number 2')")
     b.until("got.some(([name]) => name === 'alert.new')")
     got = b.page.evaluate("got")
-    assert ["session.mode", {"mode": "layman"}] in got
-    assert "SR-04" not in str(got)
-    assert "T1571" not in str(got)
+    change = ["session.mode", {"mode": "layman"}]
+    assert change in got
+    # The first alert was sent in the old mode and may arrive while this records: only what follows the change counts.
+    after = got[got.index(change) + 1:]
+    assert "Alert number 2" in str(after)
+    assert "SR-04" not in str(after)
+    assert "T1571" not in str(after)
     assert b.page.is_hidden(".tab[data-tab=soc]")
 
 

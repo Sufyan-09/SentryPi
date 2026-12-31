@@ -20,8 +20,10 @@
 Backups are kept for `SENTRYPI_BACKUP_RETENTION_DAYS` (default 14) in `SENTRYPI_BACKUP_DIR`
 (default `<data dir>/backups`). The daily backup catches up: an appliance that was off at
 03:00 takes that day's backup when it is next running after that hour, and the day of the
-last scheduled backup is stored, so a restart does not take a second one. After a restore,
-sessions are those in the restored database, so the owner may need to sign in again.
+last scheduled backup is stored, so a restart does not take a second one.
+
+A backup is also made before an existing database is migrated to a newer schema. If it fails, the
+migration does not happen and SentryPi does not start (see [Releases](RELEASES.md)).
 
 ## What a backup is
 
@@ -63,7 +65,7 @@ the `.env` file.
 
 1. The archive exists and its SHA-256 matches the sidecar.
 2. It decrypts with the configured passphrase (encrypted backups).
-3. `PRAGMA integrity_check` returns `ok`.
+3. `PRAGMA integrity_check` returns `ok` and `PRAGMA foreign_key_check` finds nothing.
 4. It has a SentryPi `schema_version`, and the version is not newer than this build supports.
 5. The remediation audit log's hash chain verifies, using the same algorithm
    `RemediationRepo` writes with (`verify_audit_chain()` delegates to
@@ -81,23 +83,32 @@ With `confirm=True`:
 1. The archive is verified (above). If it fails, nothing happens.
 2. A **pre-restore safety backup** of the current database is created. If that fails,
    nothing happens.
-3. The archive is decrypted into a temporary staged copy, and that staged copy is
-   verified again.
-4. The staged copy is copied **into the live database in place** through
-   `Database.restore_from()` (SQLite backup API, under the write lock). No file is
-   swapped under an open connection.
-5. Older schemas are migrated forward with `Database.migrate()`.
-6. Integrity and the audit chain are re-checked. Any problem is returned in
-   `RestoreResult.warnings`.
-7. A `restore_backup` entry is appended to the remediation audit log, naming the
-   backup, the actor and the safety backup.
+3. The archive is decrypted into a temporary staged copy. **Everything else happens to this copy:** an
+   older schema is migrated forward, what must not come back is taken out (below), and a
+   `restore_backup` entry naming the backup, the actor and the safety backup is appended to its audit log.
+4. The staged copy is verified again.
+5. It is copied into the live database in one transaction through `Database.restore_from()` (SQLite backup
+   API, under the write lock). No file is swapped under an open connection.
 
-If anything fails before step 4, the live database is untouched. If you need to undo a
-completed restore, restore the safety backup named in `RestoreResult.pre_restore_backup`.
+A failure before step 5 leaves the live database untouched. To undo a completed restore, restore the safety
+backup named in `RestoreResult.pre_restore_backup`.
 
-Stop the SentryPi service before restoring on a running appliance. The copy itself is
-safe under concurrent readers, but in-memory state (pipeline caches, sessions in use)
-should be reloaded from the restored data.
+### What does not come back
+
+| | |
+|---|---|
+| Consent to monitoring | Today's answer stays, given or withdrawn |
+| Permissions to scan a device | Today's stay |
+| Sessions | All end, except that of the person who restores, if the backup knows it |
+| Confirmations of blocks that were still open | Expired |
+| Places in the engines' logs | Forgotten; reading goes on from the end |
+
+Passwords, recovery codes, two-factor secrets and settings **are** those of the backup.
+
+The folder `permits/` next to the database is not in a backup. It ties consent and permissions to scan to this
+installation, so on another machine, or when only the database file is copied back by hand, both have to be given again. A copy of the
+whole disk or virtual machine holds both halves: after putting one back, delete `permits/monitoring` before SentryPi starts, or withdraw the
+consent in the console, if it was withdrawn since.
 
 ## Retention
 

@@ -12,7 +12,8 @@
 #   3. validates everything with `suricata -T`, and puts the previous files back if
 #      Suricata rejects the new ones;
 #   4. creates the unprivileged "suricata" user, lets the sentrypi user read alerts,
-#      installs the systemd unit for your interface and a daily rules-update timer;
+#      installs the systemd unit for your interface and a daily rules-update timer. The unit
+#      runs Suricata only while somebody has given consent to monitor the network (deploy/engines);
 #   5. turns on alert ingestion in /etc/sentrypi.env and restarts SentryPi.
 #
 # Safe to run again: after changing config/suricata/rules/sentrypi.rules (the SOC then
@@ -44,6 +45,9 @@ DEFAULT_HOME_NET="[192.168.0.0/16,10.0.0.0/8,172.16.0.0/12]"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 UNIT=/etc/systemd/system/suricata.service
+
+# shellcheck source=deploy/engines/guard.sh
+. "$REPO/deploy/engines/guard.sh"
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'setup-suricata: %s\n' "$*" >&2; exit 1; }
@@ -125,7 +129,8 @@ fi
 say "Installing the systemd unit for interface $SNIFF_IFACE"
 sed -e "s#SNIFF_IFACE#$SNIFF_IFACE#" -e "s#HOME_NET_VALUE#$home_net#" \
     -e "s#/etc/suricata/suricata.yaml#$ETC/suricata.yaml#" -e "s#/etc/suricata/sentrypi.yaml#$ETC/sentrypi.yaml#" \
-    "$REPO/deploy/systemd/suricata.service.example" >"$backup/suricata.service"
+    "$REPO/deploy/systemd/suricata.service.example" | guarded >"$backup/suricata.service"
+install_guard suricata
 install -m 0644 "$backup/suricata.service" "$UNIT"
 install -m 0644 "$REPO/deploy/systemd/suricata-update.service.example" /etc/systemd/system/suricata-update.service
 install -m 0644 "$REPO/deploy/systemd/suricata-update.timer.example" /etc/systemd/system/suricata-update.timer
@@ -133,14 +138,8 @@ if command -v systemd-analyze >/dev/null; then
     systemd-analyze verify "$UNIT" || die "systemd-analyze rejected $UNIT"
 fi
 systemctl daemon-reload
-if systemctl is-active --quiet suricata; then
-    systemctl restart suricata
-else
-    systemctl enable --now suricata
-fi
-[[ "$ET_OPEN" == "1" ]] && systemctl enable --now suricata-update.timer
-sleep 5
-systemctl is-active --quiet suricata || { journalctl -u suricata -n 30 --no-pager >&2 || true; die "Suricata did not start"; }
+start_guarded suricata
+if [[ "$ET_OPEN" == "1" ]]; then systemctl enable --now suricata-update.timer; fi
 
 say "Turning on Suricata ingestion in $ENV_FILE"
 touch "$ENV_FILE"
@@ -161,5 +160,5 @@ if systemctl list-unit-files sentrypi.service >/dev/null 2>&1 && systemctl is-en
     say "SentryPi restarted"
 fi
 
-say "Done. Suricata is inspecting $SNIFF_IFACE and SentryPi follows $LOG_DIR/eve.json."
+say "Done. With consent, Suricata inspects $SNIFF_IFACE and SentryPi follows $LOG_DIR/eve.json."
 say "Test it from a LAN device: nc -vz 203.0.113.1 23  (SOC: Telnet connection attempt)"

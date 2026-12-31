@@ -63,6 +63,8 @@ Each row also has a `service_state` with its `counters` and `last_error`; `GET /
 the same for both modes. `operational` needs evidence: a visible process or recent records. Without
 it the state is `unverified`. Refused or unreadable records make an engine `degraded` for an hour.
 
+What the engine itself is doing, and what consent means for it: [`IDS_LIFECYCLE.md`](IDS_LIFECYCLE.md).
+
 ### Without a Pi: the simulated feed
 
 On mock hardware the command line (`sentrypi`, `python -m sentrypi.app`) replays output

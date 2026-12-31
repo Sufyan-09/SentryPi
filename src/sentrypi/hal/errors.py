@@ -34,5 +34,9 @@ class HalPermissionDenied(HalError):
     """The capability exists but we lack privilege — route via the helper (D-04)."""
 
 
+class HalCancelled(HalError):
+    """The caller's permission ended while the operation ran, so it was stopped."""
+
+
 class HalTimeout(HalError):
     """A bounded hardware operation exceeded its deadline."""
