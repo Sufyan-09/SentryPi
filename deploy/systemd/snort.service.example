@@ -4,6 +4,8 @@
 # deploy/snort/README.md. SentryPi never starts or stops Snort: it only follows
 # /var/log/snort/alert_json.txt (SENTRYPI_SNORT_ENABLED=1).
 #
+# It runs only while SentryPi's consent notice says yes (docs/architecture/IDS_LIFECYCLE.md).
+#
 # Snort runs as the unprivileged "snort" user with only the capabilities packet capture
 # needs. The SentryPi process has none of them.
 #
@@ -29,7 +31,9 @@ LogsDirectory=snort
 LogsDirectoryMode=0750
 # -k none: checksums are often wrong on a bridge with NIC offloading; do not drop
 # such packets from inspection.
-ExecStart=/usr/local/bin/snort \
+ExecStart=/usr/bin/python3 /usr/local/lib/sentrypi/consent_guard.py \
+    --notice /run/sentrypi-consent/consent.json --owner sentrypi --max-age 600 -- \
+    /usr/local/bin/snort \
     -c /usr/local/etc/snort/snort.lua --tweaks sentrypi \
     -i br0 --daq afpacket \
     -l /var/log/snort \
@@ -38,6 +42,10 @@ ExecStart=/usr/local/bin/snort \
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
+# 75, 76, 79: no consent, or SentryPi is not there to hear a withdrawal. That is no failure, and systemd
+# does not try again; the engine's -consent.path unit starts it when the notice changes.
+RestartPreventExitStatus=64 69 70 75 76 77 78 79
+SuccessExitStatus=75 76 79
 
 # Packet capture on br0 needs CAP_NET_RAW; promiscuous mode needs CAP_NET_ADMIN.
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN

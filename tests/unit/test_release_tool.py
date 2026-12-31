@@ -23,6 +23,7 @@ import pytest
 from sentrypi.services.backup import without_the_past
 from sentrypi.services.onboarding import consent as consent_module
 from sentrypi.services.onboarding.consent import ConsentLog
+from sentrypi.services.onboarding.permits import Permits
 from sentrypi.storage.db import Database
 from sentrypi.storage.repos import RemediationRepo, SettingsRepo
 
@@ -143,9 +144,10 @@ class House:
             db.execute("INSERT INTO devices (device_id, mac, first_seen, last_seen) VALUES ('d1','AA:BB:CC:00:00:01',1,2)")
             SettingsRepo(db).set("kept", "history")
             if consent is not None:
-                log = ConsentLog(SettingsRepo(db), RemediationRepo(db))
+                log = ConsentLog(SettingsRepo(db), RemediationRepo(db), Permits(self.db.parent / "permits"))
                 log.give(actor="owner", now=100.0)
                 if not consent:
+                    log.drop_permit()
                     log.withdraw(actor="owner", now=200.0)
 
     def database(self) -> _Closing:
@@ -168,7 +170,7 @@ class House:
 
     def given(self) -> bool:
         with self.database() as db:
-            return ConsentLog(SettingsRepo(db), RemediationRepo(db)).given()
+            return ConsentLog(SettingsRepo(db), RemediationRepo(db), Permits(self.db.parent / "permits")).given()
 
     def everything(self) -> dict[str, bytes]:
         """What must be the same after something that says "nothing was changed"."""
@@ -379,7 +381,7 @@ class TestActivatingAndGoingBack:
         assert "already runs" in house.activate("next") and house.services.starts == starts
 
         with house.database() as db:  # the owner says no while the new release runs
-            ConsentLog(SettingsRepo(db), RemediationRepo(db)).withdraw(actor="owner", now=300.0)
+            ConsentLog(SettingsRepo(db), RemediationRepo(db), Permits(house.db.parent / "permits")).withdraw(actor="owner", now=300.0)
         said = house.recover()
         assert "from before next" in said and house.runs() == str(house.old)
         assert (house.services.folder / SERVICE).read_text().strip() == house.unit.strip()
@@ -391,6 +393,36 @@ class TestActivatingAndGoingBack:
         assert len(kept) == 1 and tool.inspect_database(kept[0])["schema"] == 7
         starts = list(house.services.starts)
         assert "already back" in house.recover() and house.services.starts == starts
+
+    def test_going_back_keeps_a_withdrawal_that_the_database_never_got(self, house):
+        """OBS-19B-01: only the permit file was removed, because the database could not be written."""
+        house.fill()
+        house.services.start(SERVICE)
+        house.prepared("next", schema=7)
+        house.activate("next")
+        with house.database() as db:
+            assert SettingsRepo(db).get("onboarding")["consent"] is True
+            SettingsRepo(db).set("scan_permissions", {"d1": {"grant": "g"}})
+        (house.db.parent / "permits" / "monitoring").unlink()
+        assert house.keeper.running(SERVICE)["consent"] != "given"
+        house.recover()
+        assert not house.given()
+        with house.database() as db:
+            assert SettingsRepo(db).get("onboarding")["consent"] is False
+            assert SettingsRepo(db).get("scan_permissions") is None, "and no permission to scan comes back"
+
+    @pytest.mark.parametrize("permit", [None, "", "another", "dir"])
+    def test_what_counts_as_consent(self, house, permit):
+        house.fill()
+        assert tool.stored_answer(house.db)["consent"] is True
+        file = house.db.parent / "permits" / "monitoring"
+        file.unlink()
+        if permit == "dir":
+            file.mkdir()
+        elif permit is not None:
+            file.write_text(permit)
+        answer = tool.stored_answer(house.db)
+        assert answer is None if permit == "dir" else answer["consent"] is False
 
     def test_without_a_migration_nothing_recorded_since_is_lost(self, house):
         house.fill()

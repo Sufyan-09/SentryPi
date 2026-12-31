@@ -180,7 +180,8 @@ class TestAnswersThatCannotBeStoredOrRead:
             assert not app.hal.packet_source.running and not app.monitoring_allowed()
             assert app.scan_blocked_reason() and not heard(app, T0 + 1)
             assert json.loads(app.consent_notice.path.read_text())["consent"] is False
-            assert app.consent.given(), "the database still says yes"
+            assert app.consent.snapshot()["consent"] is True, "the database still says yes"
+            assert not app.consent.given(), "and that is not enough"
         app.tick(T0 + 120)
         assert not app.consent.given() and app.consent.describe()["consent_history"][-1]["by"] == "owner"
         assert not boot(T0 + 200).monitoring_allowed()

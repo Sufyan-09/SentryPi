@@ -591,7 +591,8 @@ class AuthService:
             mode: Any = self.mode_of(earlier, user_id)
             self.sessions.revoke(earlier)
         else:
-            mode = (self.settings_repo.get("onboarding") or {}).get("default_mode")
+            state = self.settings_repo.get("onboarding")
+            mode = state.get("default_mode") if isinstance(state, dict) else None
         self.sessions.forget_old_modes()
         self.settings_repo.set(f"{MODE_PREFIX}{session_id}", mode if mode in MODES else "layman")
 

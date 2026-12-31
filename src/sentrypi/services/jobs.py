@@ -27,6 +27,8 @@ class OneAtATime:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.holder: str | None = None
+        #: What is probed now: (device id, address, whether the 02:00 scan does it).
+        self.target: tuple[str, str, bool] | None = None
 
     def take(self, name: str, *, wait_s: float = 0) -> bool:
         taken = self._lock.acquire(timeout=wait_s) if wait_s > 0 else self._lock.acquire(blocking=False)
@@ -35,7 +37,7 @@ class OneAtATime:
         return taken
 
     def give_back(self) -> None:
-        self.holder = None
+        self.holder = self.target = None
         self._lock.release()  # not bound to the thread that took it: a port scan ends in its own
 
 

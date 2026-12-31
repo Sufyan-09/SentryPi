@@ -15,6 +15,12 @@ Environment=SENTRYPI_ENV=prod
 Environment=SENTRYPI_DATA_DIR=/var/lib/sentrypi
 Environment=SENTRYPI_DB_PATH=/var/lib/sentrypi/sentrypi.db
 Environment=SENTRYPI_CONFIG_DIR=/opt/sentrypi/config
+# Tells the detection engines whether there is consent to monitor. In memory, so that it works when
+# the disk is full, says nothing after a reboot, and is gone when SentryPi is stopped.
+Environment=SENTRYPI_CONSENT_FILE=/run/sentrypi-consent/consent.json
+RuntimeDirectory=sentrypi-consent
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
 Environment=PYTHONUNBUFFERED=1
 # SENTRYPI_SECRET_KEY lives here (0600, root:sentrypi); T-CF-01 refuses to boot
 # env=prod with the default secret, so this file must exist on a real appliance.

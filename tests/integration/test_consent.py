@@ -326,3 +326,41 @@ def test_ordinary_traffic_needs_it_too(boot):
     app = boot()
     app.tick(T0, packets=[packet(T0, CAMERA, IP)])
     assert app.traffic.totals()["packets"] == 0
+
+
+class TestTheWording:
+    """D02: both dashboards say the same rules, and nothing that is not so."""
+
+    @pytest.fixture
+    def told(self, box):
+        app, _ctx = box
+        client, headers = sign_in(app)
+
+        def ask(mode):
+            client.post("/api/v1/settings/mode", json={"mode": mode}, headers=headers)
+            return client.get("/api/v1/onboarding/state").get_json()
+        return ask
+
+    def test_each_dashboard_has_its_own_words_for_one_policy(self, told):
+        home, pro = told("layman"), told("pro")
+        assert home["consent_details"] != pro["consent_details"]
+        assert home["consent_text"] == pro["consent_text"] == CONSENT_TEXT
+        assert home["consent_wording"] == pro["consent_wording"] == CONSENT_VERSION
+
+    @pytest.mark.parametrize("mode", ["layman", "pro"])
+    @pytest.mark.parametrize("topic", [
+        ("encrypted",), ("suricata",), ("withdraw",), ("block",), ("stay", "remain"), ("own permission", "permission for each"),
+        ("not verified", "cannot check whether"), ("does not start again", "does not bring it back")])
+    def test_every_topic_is_covered(self, told, mode, topic):
+        text = " ".join(told(mode)["consent_details"]).lower()
+        assert any(words in text for words in topic), topic
+
+    @pytest.mark.parametrize("mode", ["layman", "pro"])
+    def test_no_claim_about_the_law_and_none_that_engines_always_stop(self, told, mode):
+        text = " ".join(told(mode)["consent_details"]).lower()
+        assert not [w for w in ("gdpr", "compliant", "compliance", "legally", "lawful", "certified") if w in text]
+        assert "go on until somebody stops them" in text or "without it they go on" in text
+
+    def test_home_needs_no_technical_words(self, told):
+        text = " ".join(told("layman")["consent_details"])
+        assert not [w for w in ("ARP", "TLS", "MAC ", "mDNS", "payload", "NVD", "IPv6", "ingestion") if w in text]

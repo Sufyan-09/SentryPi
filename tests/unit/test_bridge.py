@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -91,19 +92,28 @@ class TestBridgeLifecycle:
 
 class TestWatchdog:
     def test_watchdog_fires_when_verification_hangs(self, settings):
+        """It waits for the event. How late a busy machine runs a timer is not promised (OBS-19C-03)."""
         manager, bundle = make(settings)
-        fired = []
-        manager.on_event = lambda event, payload: fired.append(event)
+        fired, rolled_back = [], threading.Event()
+
+        def on_event(event, _payload):
+            fired.append((event, time.monotonic()))
+            if event == "bridge.rolled_back":
+                rolled_back.set()
+
+        manager.on_event = on_event
 
         def hang(*_args, **_kwargs):
             time.sleep(3)
             return False
 
         bundle.bridge.verify = hang  # type: ignore[method-assign]
+        armed = time.monotonic()
         bundle.watchdog.arm(1, manager._on_watchdog_expiry)  # noqa: SLF001
-        time.sleep(1.4)
-        assert bundle.watchdog.expiries >= 1
-        assert "bridge.rolled_back" in fired
+        assert rolled_back.wait(30), "it never fired"
+        assert bundle.watchdog.expiries == 1
+        when = dict(fired)["bridge.rolled_back"] - armed
+        assert when > 0.9, "and not before its time"
 
     def test_arm_then_disarm_leaves_no_timer_running(self, settings):
         _manager, bundle = make(settings)

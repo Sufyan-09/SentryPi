@@ -55,6 +55,8 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/devices/<device_id>` | session | default | One device |
 | `PATCH` | `/devices/<device_id>` | session | default | Owner edit: `name` (null clears), `labels`, `fragile` (true/false; the owner's choice overrides the classifier and the 72 h default) |
 | `POST` | `/devices/<device_id>/portscan` | session | 10 per minute | Ask to port-scan one device; returns a token to confirm |
+| `POST` | `/devices/<device_id>/scan-permission` | session | 10 per minute | Permit active scans of one device for a limited time. It starts no scan |
+| `POST` | `/devices/<device_id>/scan-permission/withdraw` | session | default | End the permission for one device. A scan of it that is running is cancelled |
 | `POST` | `/devices/<device_id>/verify` | session | default | Mark a device trusted or untrusted |
 | `GET` | `/devices/queue` | session | default | Devices awaiting owner verification |
 | `GET` | `/diagnostics` | session | default | Diagnostic snapshot for troubleshooting |
@@ -68,7 +70,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/mitre` | session | default | ATT&CK techniques each rule declares (Professional mode) |
 | `POST` | `/onboarding/complete` | session | default | Finish onboarding and choose the default mode |
 | `POST` | `/onboarding/consent` | session | default | Record network-ownership consent; monitoring never starts without it (T-OB-01) |
-| `POST` | `/onboarding/consent/withdraw` | session | default | Stop monitoring and scanning. What was recorded stays |
+| `POST` | `/onboarding/consent/withdraw` | session | default | Stop monitoring and scanning, and end every permission to scan a device. What was recorded stays |
 | `GET` | `/onboarding/state` | public | default | Onboarding progress (minimal before login) |
 | `GET` | `/ota/history` | session | default | Recorded OTA update attempts |
 | `GET` | `/portscans` | session | default | Recent port scans, newest first |
@@ -82,6 +84,7 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `POST` | `/remediation/request` | session | 10 per minute | Phase 1: request an action; returns a confirm token (nothing is changed yet). The appliance, the gateway and `SENTRYPI_PROTECTED_TARGETS` are refused (`protected_target`) |
 | `POST` | `/remediation/rollback` | session | 10 per minute | Roll back an executed action (audited); 409 when it could not be undone |
 | `GET` | `/rules` | session | default | Loaded static detection rules |
+| `GET` | `/scan/permissions` | session | default | Which devices may be checked actively, by whose permission and until when |
 | `POST` | `/scan/run` | session | 10 per minute | Vulnerability-scan one device (`device_id`) or all, after ownership consent (403 without). Each report has a `status`: completed, refused (fragile, ignored, listen-only, outside the scan scope or stale address) or failed. **Active scan on the real HAL** |
 | `GET` | `/services` | session | default | What each part of SentryPi is doing: its state, and in Professional mode its record counters and last error |
 | `POST` | `/settings/llm` | session | default | Enable or disable LLM alert translation (templates always work) |
@@ -98,4 +101,4 @@ reverse proxy, set `SENTRYPI_TRUSTED_PROXIES` so the real client address is used
 | `GET` | `/threatintel/lookup/<ip>` | session | 10 per minute | Reputation of one public address (cached for a day) |
 | `GET` | `/threatintel/status` | session | default | Threat-intelligence providers, lookup counts and daily budget |
 
-73 endpoints.
+76 endpoints.

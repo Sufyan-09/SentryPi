@@ -10,7 +10,7 @@ Acceptance for M02 (file 03): *no module outside ``hal/`` imports Scapy-sniff,
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Protocol, runtime_checkable
@@ -272,7 +272,13 @@ class AccessPointController(Protocol):
 
 @runtime_checkable
 class NetworkScanner(Protocol):
-    """Active scan primitive used by M06 — mockable so fragile devices are never hit."""
+    """Active scan primitive used by M06 — mockable so fragile devices are never hit.
+
+    ``stop_when(ip)`` says why a scan of ``ip`` must end now, or None. A driver asks it before it
+    starts and about twice a second while it runs, and raises ``HalCancelled``.
+    """
+
+    stop_when: Callable[[str], str | None]
 
     def syn_scan(self, ip: str, ports: list[int], timeout_s: float = 30) -> dict[str, Any]: ...
 

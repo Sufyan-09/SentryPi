@@ -1,14 +1,17 @@
 # Applies path-based labels to pull requests (.github/labeler.yml).
 #
-# pull_request_target runs in the context of the base branch with a write token, so
-# this workflow must never check out or execute pull-request code. actions/labeler
-# only reads the list of changed files through the API.
+# It runs on pull_request. GitHub blocks pull_request_target by default in public repositories
+# since 2 December 2026, and every run ended with "startup_failure" from the day this repository
+# became public. The permissions are the same as before. GitHub gives a pull request from a fork
+# or from Dependabot a read-only token, which cannot set labels, so those are skipped and labelled
+# by hand. Nothing is checked out or executed here: actions/labeler reads the list of changed files
+# through the API.
 #
 # Action pin: actions/labeler v7.0.0  bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13
 name: Labeler
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -17,6 +20,7 @@ permissions:
 jobs:
   label:
     name: Label by changed paths
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

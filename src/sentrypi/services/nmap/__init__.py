@@ -48,6 +48,7 @@ from enum import Enum
 from typing import Any
 
 from sentrypi.core.models import Alert, Detection, Device, Severity, TrustState
+from sentrypi.hal.errors import HalCancelled
 from sentrypi.services.discovery.registry import FragileClassifier
 from sentrypi.services.jobs import OneAtATime
 
@@ -351,6 +352,8 @@ class NmapAdapter:
         started = time.monotonic()
         try:
             hal_result = self._scanner(target_ip, ports)
+        except HalCancelled:
+            raise  # its permission ended: whoever asked must be able to say so
         except Exception:  # noqa: BLE001 - scanner failure must not crash the adapter
             log.exception("nmap scanner failed for %s", target_ip)
             return None
@@ -555,6 +558,7 @@ class PortScanRuns:
                 raise PortScanRefused("Confirm the scan in the session that asked for it")
             if self.running or not self.slot.take("port scan"):
                 raise PortScanRefused("Another scan is still running; try again when it finishes")
+            self.slot.target = (run["device_id"], run["ip"], False)
             started = False
             try:
                 # The token is spent here, under the lock, so two confirmations cannot both start.
@@ -595,17 +599,20 @@ class PortScanRuns:
                               device_id=device_id, params={"ports": ports}, error=error, ts=self.clock())
 
     def _run(self, run: dict[str, Any], token: str, actor: str) -> None:
+        cancelled = None
         try:
             result = self.adapter.scan(run["ip"], run["ports"], consent_token=token, emit=False)
+        except HalCancelled as exc:
+            result, cancelled = None, str(exc.args[0])
         except Exception as exc:  # noqa: BLE001 - recorded on the run, never raised
             result = None
             run["error"] = f"{type(exc).__name__}: {exc}"
         run["finished_ts"] = self.clock()
         # While it ran, consent can have ended or the address can have passed to another device.
         # What was found is then neither kept nor turned into an alert.
-        withdrawn = self.ready() or self.authorize(run["device_id"], run["ip"])
-        if withdrawn:
-            run["status"], run["error"] = "refused", withdrawn
+        cancelled = cancelled or self.ready() or self.authorize(run["device_id"], run["ip"])
+        if cancelled:
+            run["status"], run["error"] = "cancelled", cancelled
         elif result is None:
             run["status"] = "failed"
             run["error"] = run["error"] or "the scanner did not return a result (see the log)"
@@ -625,7 +632,7 @@ class PortScanRuns:
                     action="port_scan",
                     target=run["ip"],
                     actor=actor,
-                    status="completed" if run["status"] == "done" else "failed",
+                    status={"done": "completed"}.get(run["status"], run["status"]),
                     device_id=run["device_id"],
                     params={"ports": run["ports"]},
                     ts=run["finished_ts"],

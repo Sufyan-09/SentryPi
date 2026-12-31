@@ -1,18 +1,26 @@
 # Zeek, managed by zeekctl. Installed by deploy/zeek/setup-zeek.sh.
 # Zeek records the traffic on the bridge; SentryPi reads its JSON logs.
+# zeekctl starts Zeek and returns. The consent guard stays, and runs `zeekctl stop` when the consent
+# to monitor this network ends (docs/architecture/IDS_LIFECYCLE.md).
 [Unit]
 Description=Zeek network traffic recorder (zeekctl)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=forking
-ExecStart=/opt/zeek/bin/zeekctl start
-ExecStop=/opt/zeek/bin/zeekctl stop
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/sentrypi/consent_guard.py \
+    --notice /run/sentrypi-consent/consent.json --owner sentrypi --max-age 600 \
+    --stop-timeout 60 --then-stop "/opt/zeek/bin/zeekctl stop" -- \
+    /opt/zeek/bin/zeekctl start
+TimeoutStopSec=90
 ExecReload=/opt/zeek/bin/zeekctl deploy
-PIDFile=/opt/zeek/spool/zeek/.pid
 Restart=on-failure
 RestartSec=10
+# 75, 76, 79: no consent, or SentryPi is not there to hear a withdrawal. That is no failure, and systemd
+# does not try again; the engine's -consent.path unit starts it when the notice changes.
+RestartPreventExitStatus=64 69 70 75 76 77 78 79
+SuccessExitStatus=75 76 79
 
 [Install]
 WantedBy=multi-user.target

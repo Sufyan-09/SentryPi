@@ -19,6 +19,12 @@ Environment=SENTRYPI_TOPOLOGY=passive
 Environment=SENTRYPI_DATA_DIR=/var/lib/sentrypi
 Environment=SENTRYPI_DB_PATH=/var/lib/sentrypi/sentrypi.db
 Environment=SENTRYPI_CONFIG_DIR=/opt/sentrypi/config
+# Tells the detection engines whether there is consent to monitor. In memory, so that it works when
+# the disk is full, says nothing after a reboot, and is gone when SentryPi is stopped.
+Environment=SENTRYPI_CONSENT_FILE=/run/sentrypi-consent/consent.json
+RuntimeDirectory=sentrypi-consent
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
 Environment=PYTHONUNBUFFERED=1
 # Holds SENTRYPI_SECRET_KEY and SENTRYPI_CAPTURE_INTERFACE. SentryPi refuses to start
 # without either. deploy/passive.env.example lists what else belongs here.

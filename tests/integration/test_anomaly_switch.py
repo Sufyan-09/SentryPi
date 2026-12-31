@@ -222,3 +222,20 @@ def test_the_api_says_which_it_is(settings, enabled, state):
         assert not [r for r in app.url_map.iter_rules() if "anomaly" in r.rule or "train" in r.rule], "no manual way in"
     finally:
         ctx.stop()
+
+
+def test_switched_off_no_learning_library_is_even_loaded(tmp_path, config_dir):
+    """In a process of its own: the start, a round, the backup and the status import none."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\nfrom pathlib import Path\nfrom sentrypi.context import Application\nfrom sentrypi.settings import Settings\n"
+        "d, c = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "a = Application(Settings(data_dir=d, db_path=d / 's.db', env='dev', hal='mock', cache_backend='memory',\n"
+        "    llm_mode='template', config_dir=c, secret_key='k' * 40), notify=False)\n"
+        "a.start(); a.give_consent(actor='o'); a.tick(); a.backups.create_backup(); a.status(); a.stop()\n"
+        "print(sorted({m.split('.')[0] for m in sys.modules} & {'sklearn', 'joblib', 'torch', 'onnxruntime', 'transformers'}))\n")
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path), str(config_dir)],  # noqa: S603
+                          capture_output=True, text=True, timeout=60, check=False)
+    assert done.stdout.strip().endswith("[]") and done.returncode == 0, done.stdout + done.stderr

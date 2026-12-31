@@ -154,6 +154,11 @@ class TestNightlyScan:
             app.devices.set_trust(ignored.device_id, TrustState.IGNORED)
             young = self._device(app, "AA:00:00:00:00:04", ts=app.clock.now() - 3600)
             no_ip = app.devices.ensure("AA:00:00:00:00:05", ts=app.clock.now() - 3 * 86400)
+            unasked = self._device(app, "AA:00:00:00:00:06")
+            by_hand = self._device(app, "AA:00:00:00:00:07")
+            for device in (ok, fragile, ignored, young, no_ip):
+                app.scan_permissions.give(device, actor="owner", nightly=True, now=app.clock.now())
+            app.scan_permissions.give(by_hand, actor="owner", nightly=False, now=app.clock.now())
 
             eligible, skipped = app.scan_candidates(app.clock.now())
             ids = {d.device_id for d in eligible}
@@ -162,6 +167,8 @@ class TestNightlyScan:
             assert skipped[ignored.device_id] == "ignored by the owner"
             assert skipped[young.device_id] == "still in the listen-only period"
             assert skipped[no_ip.device_id] == "no IP address"
+            assert "nobody has given permission" in skipped[unasked.device_id]
+            assert "does not include the nightly" in skipped[by_hand.device_id]
         finally:
             app.stop()
 
@@ -179,8 +186,10 @@ class TestNightlyScan:
         app = _app(settings, start=TWO_AM_UTC)
         try:
             app.scanner.cve.session = mock_http
-            app.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION})
+            app.consent.permits.write("monitoring", "g")
+            app.settings_repo.set("onboarding", {"consent": True, "consent_version": CONSENT_VERSION, "consent_grant": "g"})
             ok = self._device(app, "AA:00:00:00:00:01")
+            app.scan_permissions.give(ok, actor="owner", nightly=True, now=app.clock.now())
             app._scheduled_scan(app.clock.now())  # noqa: SLF001
             summary = app.last_scheduled_scan
             assert summary is not None and summary["errors"] == {}

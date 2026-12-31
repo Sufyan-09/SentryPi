@@ -52,7 +52,8 @@ CODE = ("src", "config", "deploy", "pyproject.toml", "requirements.lock", "READM
 SKIP = {"__pycache__", ".git", ".venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", "data", "node_modules"}
 # The answer to the consent question, as services/onboarding/consent.py stores it.
 CONSENT_FIELDS = ("consent", "consent_at", "consent_by", "consent_version", "consent_withdrawn_at",
-                  "consent_history")
+                  "consent_history", "consent_grant")
+PERMIT_SINCE = 3  # from this wording on, consent counts only together with the file permits/monitoring
 
 ASK_SETTINGS = """
 import json
@@ -214,7 +215,11 @@ def inspect_database(path: Path) -> dict[str, Any]:
 
 
 def stored_answer(path: Path) -> dict[str, Any] | None:
-    """What the database says about consent, or None when that cannot be read."""
+    """What counts as consent for this database, or None when that cannot be read.
+
+    A consent whose permit file is missing or about another answer was withdrawn, and the database
+    never got it (services/onboarding/permits.py). It does not count here either.
+    """
     try:
         with opened(path) as con:
             row = con.execute("SELECT value FROM app_settings WHERE key='onboarding'").fetchone()
@@ -223,11 +228,23 @@ def stored_answer(path: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(state, dict):
         return None
-    return {name: state[name] for name in CONSENT_FIELDS if name in state}
+    answer = {name: state[name] for name in CONSENT_FIELDS if name in state}
+    version = state.get("consent_version")
+    if answer.get("consent") is True and isinstance(version, int) and version >= PERMIT_SINCE:
+        try:
+            permit = (path.parent / "permits" / "monitoring").read_text(encoding="ascii").strip()
+        except (FileNotFoundError, UnicodeDecodeError):
+            permit = ""
+        except OSError:
+            return None
+        if not permit or permit != state.get("consent_grant"):
+            answer["consent"] = False
+    return answer
 
 
 def take_out_the_past(path: Path, answer: dict[str, Any] | None) -> None:
-    """Prepare an older database: today's consent, no sessions, no open confirmations.
+    """Prepare an older database: today's consent, no permission to scan a device, no sessions, no
+    open confirmations.
 
     An ``answer`` of None means that today's is not known, which counts as not given.
     """
@@ -237,7 +254,7 @@ def take_out_the_past(path: Path, answer: dict[str, Any] | None) -> None:
             con.execute("UPDATE sessions SET revoked=1")
         if "pending_actions" in names:
             con.execute("UPDATE pending_actions SET status='expired' WHERE status='pending'")
-        con.execute("DELETE FROM app_settings WHERE key LIKE 'tailer:%'")
+        con.execute("DELETE FROM app_settings WHERE key LIKE 'tailer:%' OR key='scan_permissions'")
         row = con.execute("SELECT value FROM app_settings WHERE key='onboarding'").fetchone()
         state = json.loads(row[0]) if row else {}
         if answer is None:

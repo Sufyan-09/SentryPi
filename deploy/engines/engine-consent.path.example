@@ -1,0 +1,12 @@
+# Starts ENGINE_NAME when SentryPi's consent notice changes. deploy/engines/guard.sh installs it as
+# /etc/systemd/system/ENGINE_NAME-consent.path. Without consent the guard in the engine's unit ends at once
+# with status 75, and nothing runs. SentryPi itself has no right to start or stop an engine.
+[Unit]
+Description=Consent to monitor this network, for ENGINE_NAME
+
+[Path]
+PathChanged=/run/sentrypi-consent/consent.json
+Unit=ENGINE_NAME.service
+
+[Install]
+WantedBy=multi-user.target

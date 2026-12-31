@@ -89,6 +89,7 @@ from sentrypi.services.monitoring.adapter import MonitoringAdapter
 from sentrypi.services.nmap import NmapAdapter, PortScanRuns, hal_scanner, parse_scan_networks
 from sentrypi.services.notify.ntfy import QueuedNotifier, build_notifier
 from sentrypi.services.onboarding.consent import ConsentLog, ConsentNotice
+from sentrypi.services.onboarding.permits import STORE_ERRORS, NotStored, Permits
 from sentrypi.services.overview import ProblemWatch
 from sentrypi.services.remediation.safeguards import TargetGuard, parse_targets
 from sentrypi.services.remediation.service import RemediationService
@@ -98,6 +99,7 @@ from sentrypi.services.soc.catalog import DetectionCatalog
 from sentrypi.services.soc.engine_state import KINDS, EngineWatch
 from sentrypi.services.suricata.adapter import SuricataAdapter
 from sentrypi.services.threatintel import ThreatIntelEnricher, ThreatIntelManager
+from sentrypi.services.vulnscan.permission import ScanPermissions
 from sentrypi.services.vulnscan.scanner import (
     CveClient,
     ScanReport,
@@ -430,14 +432,24 @@ class Application:
             ),
             audit=self.audit,
             ready=self.scan_blocked_reason,
-            authorize=self._stale_target,
+            authorize=self._port_scan_refusal,
             clock=self.clock.now,
             slot=self.scan_slot,
         )
-        self.consent = ConsentLog(self.settings_repo, self.audit)
+        # Next to the database, because they belong to it.
+        self.permits = Permits(
+            settings.db_path.parent / "permits" if settings.db_path != Path(":memory:") else None)
+        self.consent = ConsentLog(self.settings_repo, self.audit, self.permits)
+        #: What consent does not contain: the permission to probe one device (vulnscan/permission.py).
+        self.scan_permissions = ScanPermissions(self.settings_repo, self.audit, self.permits)
+        self.hal.scanner.stop_when = self._scan_must_stop
         self.consent_notice = ConsentNotice(settings.consent_file or settings.data_dir / "consent.json")
         #: A withdrawal (by whom, when) that the database has not taken yet. It counts already.
         self._unsaved_withdrawal: tuple[str, float] | None = None
+        #: Why its permit could not be removed. With an unsaved withdrawal, a restart would find both.
+        self._permit_problem: str | None = None
+        #: Why a withdrawal could not be stored if it came now. Nobody listens until that is solved.
+        self._unprovable: str | None = None
         #: Why the answer cannot be read, or None. Without an answer nobody listens.
         self.consent_problem: str | None = None
         #: What did not stop when it was told to.
@@ -501,6 +513,8 @@ class Application:
             self.bus.subscribe(event, lambda _event, _payload: self._counts_changed.set())
         self._booted = False
         self._stored_try = 0.0
+        self._proof_try = 0.0
+        self._permission_try = 0.0
         self._stop_try = 0.0
         self._listening = False
         self._round = threading.RLock()  # one processing round, or one change of consent
@@ -586,6 +600,8 @@ class Application:
             report = self.bridge.activate(ruleset_path=BRIDGE_RULESET_PATH)
             log.info("bridge activation: %s", report.to_dict())
         self.remediation.reconcile(self.clock.now())
+        self._settle_consent(self.clock.now())
+        self._prove_consent()
         allowed = self.monitoring_allowed()
         self._tell_engines()
         if allowed:
@@ -606,13 +622,13 @@ class Application:
 
         A scripted scenario shows nobody's traffic, so it plays without an answer. After a
         withdrawal it stops as well, so that the console never says one thing and does another.
-        An answer that cannot be read is no answer.
+        An answer that cannot be read is no answer, and neither is one that could not be taken back.
         """
-        if self._unsaved_withdrawal is not None:
+        if self._unsaved_withdrawal is not None or self._unprovable is not None:
             return False
         try:
             allowed = self.consent.given() or (not self.is_live and not self.consent.withdrawn())
-        except sqlite3.Error as exc:
+        except STORE_ERRORS as exc:
             if self.consent_problem is None:
                 log.error("cannot read whether there is consent, so nothing is monitored: %s", exc)
             self.consent_problem = str(exc)
@@ -622,8 +638,12 @@ class Application:
 
     def give_consent(self, *, actor: str) -> bool:
         with self._round:
-            changed = self.consent.give(actor=actor, now=self.clock.now())
-            self._unsaved_withdrawal = None  # an older answer than this one
+            now = self.clock.now()
+            if self._unsaved_withdrawal is not None:
+                self.consent.withdraw(actor=self._unsaved_withdrawal[0], now=self._unsaved_withdrawal[1])
+                self._unsaved_withdrawal = None  # stored, and older than the answer that follows
+            changed = self.consent.give(actor=actor, now=now)
+            self._permit_problem = self._unprovable = None
             if self._booted:
                 self._follow_consent()
         self._tell_consent()
@@ -632,25 +652,100 @@ class Application:
     def withdraw_consent(self, *, actor: str) -> bool:
         """Stop listening. When this returns, nothing here reads the network or the engines' logs.
 
-        That also holds when the answer cannot be stored: ``sqlite3.Error`` is raised after
-        everything stopped, and storing it is tried again every minute. Suricata, Snort and
-        Zeek are programs of their own, which :meth:`engines_capturing` tells about.
+        That also holds when the answer cannot be stored: :class:`NotStored` is raised after
+        everything stopped, says whether a restart could bring the consent back, and storing it is
+        tried again every minute. Suricata, Snort and Zeek are programs of their own, which
+        :meth:`engines_capturing` tells about.
         """
         with self._round:
-            now, failed = self.clock.now(), None
+            now = self.clock.now()
+            waiting = self._unsaved_withdrawal
+            self._unsaved_withdrawal = waiting or (actor, now)  # counts from here on
+            # Two places, of which one is enough: a restart needs both to go on monitoring.
+            self._drop_permit()
+            changed, failed = True, None
             try:
-                changed = self.consent.withdraw(actor=actor, now=now)
+                changed = self.consent.withdraw(actor=self._unsaved_withdrawal[0], now=self._unsaved_withdrawal[1])
                 self._unsaved_withdrawal = None
-            except sqlite3.Error as exc:
-                changed, failed = True, exc
-                self._unsaved_withdrawal = (actor, now)
+            except STORE_ERRORS as exc:
+                failed = exc
+                self._stored_try = now
                 log.error("the withdrawal of consent counts, but could not be stored: %s", exc)
+            changed = changed or waiting is not None
+            if changed:
+                self._end_scan_permissions(actor)
             if self._booted:
                 self._follow_consent()
         self._tell_consent()
         if failed is not None:
-            raise failed
+            raise NotStored(str(failed), survives_restart=self._permit_problem is None) from failed
         return changed
+
+    def _end_scan_permissions(self, actor: str) -> None:
+        """Nobody may probe devices of a network that may not be listened to."""
+        self._permission_try = self.clock.now()
+        self.scan_permissions.withdraw_all(actor=actor, now=self.clock.now())
+
+    def _drop_permit(self) -> None:
+        try:
+            self.consent.drop_permit()
+            self._permit_problem = None
+        except OSError as exc:
+            self._permit_problem = str(exc)
+            log.error("the permit of the consent could not be removed: %s", exc)
+
+    def _settle_consent(self, now: float) -> None:
+        """A recorded consent without its permit has ended, whatever the database says."""
+        if self._unsaved_withdrawal is not None:
+            return
+        try:
+            if self.consent.settle(now=now):
+                self._end_scan_permissions("system")
+                log.error("the recorded consent was not confirmed by its permit, so it does not count: "
+                          "it was withdrawn and not stored, or this is an older database")
+        except STORE_ERRORS as exc:
+            if self.consent_problem is None:
+                log.error("the recorded consent could not be checked: %s", exc)
+
+    def _prove_consent(self) -> None:
+        """Before listening: could a withdrawal be stored at all? If not, nobody listens.
+
+        Otherwise a disk that fails for good would let every restart find the earlier answer.
+        """
+        self._proof_try = self.clock.now()
+        problem = None
+        try:
+            if self.consent.given():
+                self.consent.renew_permit()
+        except OSError as exc:
+            problem = str(exc)
+        except sqlite3.Error:
+            pass  # monitoring_allowed says so
+        if problem and problem != self._unprovable:
+            log.error("not monitoring: a withdrawal of consent could not be stored: %s", problem)
+        self._unprovable = problem
+
+    def consent_state(self) -> dict[str, Any]:
+        """For the status page: what counts, and what is wrong with how it is stored."""
+        problem, survives = None, True
+        if self._unsaved_withdrawal is not None:
+            survives = self._permit_problem is None
+            problem = ("The withdrawal of consent counts, but the database has not taken it yet. SentryPi tries "
+                       "every minute. ") + (
+                "A restart does not bring the consent back." if survives else
+                "Nothing could be stored, so a restart might find the earlier consent. Do not restart SentryPi "
+                "before this message is gone. If you must, stop its service and delete the file "
+                f"{self.permits.folder}/monitoring first.")
+        elif self._unprovable is not None:
+            problem = ("SentryPi does not monitor, because it could not store a withdrawal of consent: "
+                       f"{self._unprovable}. Check the disk and the rights on {self.permits.folder}.")
+        elif self.consent_problem is not None:
+            problem = f"The consent cannot be read, so nothing is monitored: {self.consent_problem}"
+        elif self.consent_notice.problem and self.engines_capturing():
+            problem = ("The detection engines could not be told about the consent: "
+                       f"{self.consent_notice.problem}. Check them by hand.")
+        return {"given": self.consent_given(), "monitoring_allowed": self.monitoring_allowed(),
+                "problem": problem, "survives_restart": survives}
 
     def engines_capturing(self) -> list[str]:
         """Engines that are seen running by themselves, whatever SentryPi does with their logs."""
@@ -659,25 +754,32 @@ class Application:
         return [kind.title for name, kind in KINDS.items() if self.engine_watch.look(name)["process"]]
 
     def _store_withdrawal(self, now: float) -> None:
-        """Try again to store a withdrawal. Until then a restart would find the older answer."""
-        if self._unsaved_withdrawal is None or abs(now - self._stored_try) < 60:
+        """Try again to store a withdrawal, in both places."""
+        if self.scan_permissions.unsaved and abs(now - self._permission_try) >= 60:
+            self._permission_try = now
+            self.scan_permissions.retry(now)
+        if (self._unsaved_withdrawal is None and self._permit_problem is None) or abs(now - self._stored_try) < 60:
             return
         self._stored_try = now
+        if self._permit_problem is not None:
+            self._drop_permit()
+        if self._unsaved_withdrawal is None:
+            return
         actor, when = self._unsaved_withdrawal
         try:
             self.consent.withdraw(actor=actor, now=when)
-        except sqlite3.Error:
+        except STORE_ERRORS:
             return
         self._unsaved_withdrawal = None
         log.warning("the withdrawal of consent is stored now")
 
     def consent_given(self) -> bool:
         """Whether there is an answer that counts now. False when it cannot be read."""
-        if self._unsaved_withdrawal is not None:
+        if self._unsaved_withdrawal is not None or self._unprovable is not None:
             return False
         try:
             return self.consent.given()
-        except sqlite3.Error:
+        except STORE_ERRORS:
             return False
 
     def _tell_engines(self) -> None:
@@ -690,7 +792,11 @@ class Application:
 
     def _follow_consent(self) -> None:
         """Start or stop listening when the answer has changed. Caller holds the round lock."""
+        if self._unprovable is not None and abs(self.clock.now() - self._proof_try) >= 60:
+            self._prove_consent()
         allowed = self.monitoring_allowed()
+        if not allowed:
+            self._settle_consent(self.clock.now())
         self._tell_engines()
         if allowed and not self._listening:
             # What the engines wrote before the answer was not agreed to: begin at the end.
@@ -811,7 +917,10 @@ class Application:
         for engine in self.engines:
             engine.stop()
         self.monitoring.stop()
-        self.discovery.flush_activity(self.clock.now(), force=True)
+        try:
+            self.discovery.flush_activity(self.clock.now(), force=True)
+        except sqlite3.Error as exc:  # the rest must end all the same
+            log.error("the last activity of the devices could not be stored: %s", exc)
         stop_notifier = getattr(self.notifier, "stop", None)
         if callable(stop_notifier):
             stop_notifier()
@@ -1089,11 +1198,12 @@ class Application:
         # Wait for scheduled jobs so none writes into the database mid-restore.
         self.backup_job.join(timeout=30)
         with self._round:  # no round may see the consent that the backup holds
-            answer = self.consent.snapshot()
+            answer, allowed = self.consent.snapshot(), self.scan_permissions.snapshot()
 
             def prepare(staged: Database) -> None:
                 without_the_past(staged, keep_session=session)
-                ConsentLog(SettingsRepo(staged), RemediationRepo(staged)).reinstate(answer)
+                ConsentLog(SettingsRepo(staged), RemediationRepo(staged), self.permits).reinstate(answer)
+                ScanPermissions(SettingsRepo(staged), RemediationRepo(staged), self.permits).reinstate(allowed)
 
             result = self.backups.restore(metadata, confirm=True, actor=actor, prepare=prepare)
             if result.success:
@@ -1113,6 +1223,40 @@ class Application:
             return ("Confirm that you own this network, or that everybody concerned agreed, "
                     "before scanning devices")
         return None
+
+    def allow_scans(self, device: Device, *, actor: str, days: int, nightly: bool) -> dict[str, Any]:
+        """Record the permission to probe one device. ``OperationRefused`` says why not."""
+        with self._round:  # no withdrawal of the consent in between
+            refusal = self.scan_blocked_reason() or (
+                f"This device is never scanned: {device.fragile_reason or 'fragile'}" if device.fragile else None)
+            if refusal:
+                raise OperationRefused(refusal)
+            return self.scan_permissions.give(device, actor=actor, days=days, nightly=nightly, now=self.clock.now())
+
+    def _port_scan_refusal(self, device_id: str, ip: str) -> str | None:
+        """Why this device may not be probed at this address now, or None."""
+        device = self.devices.get(device_id)
+        if device is None:
+            return "this device is no longer registered"
+        return self.scan_permissions.refusal(device, self.clock.now()) or self._stale_target(device_id, ip)
+
+    def _scan_must_stop(self, ip: str) -> str | None:
+        """Asked by the scanner before and while it runs. Not being able to tell means stop."""
+        if self.stopping.is_set():
+            return "SentryPi is stopping"
+        target = self.scan_slot.target
+        if target is None or target[1] != ip:
+            return "nobody asked for this scan"
+        try:
+            blocked = self.scan_blocked_reason()
+            device = self.devices.get(target[0])
+            if blocked or device is None:
+                return blocked or "this device is no longer registered"
+            return (self.scan_permissions.refusal(device, self.clock.now(), scheduled=target[2])
+                    or self._stale_target(device.device_id, ip))
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the scan is not known to be allowed
+            log.exception("cannot tell whether the scan may go on")
+            return f"it cannot be told whether the scan is still allowed ({type(exc).__name__})"
 
     def _stale_target(self, device_id: str, ip: str) -> str | None:
         """Why a scan of ``ip`` might reach another device than ``device_id``, or None."""
@@ -1135,6 +1279,11 @@ class Application:
     def _no_longer(self, action: str, target: str, device_id: str) -> str | None:
         """Why blocking ``target`` would not hit ``device_id``, or None."""
         if action != "block_mac":
+            if not self.monitoring_allowed():
+                # Consent is not what permits a block. But who has an address now is known only
+                # from listening, and the block must not hit whoever got it since.
+                return (f"SentryPi is not monitoring, so it cannot tell whether {target} still belongs to this "
+                        "device. Block the device itself instead of its address")
             return self._stale_target(device_id, target)
         device = self.devices.get(device_id)
         if device is None:
@@ -1153,7 +1302,8 @@ class Application:
         """One line in the activity log for something that is over already."""
         self._record(action, status, actor=actor, action_id=new_id("op-"), **fields)
 
-    def run_scan(self, devices: list[Device], *, actor: str, wait_s: float = 0) -> list[ScanReport]:
+    def run_scan(self, devices: list[Device], *, actor: str, wait_s: float = 0,
+                 scheduled: bool = False) -> list[ScanReport]:
         """The vulnerability scan, for whoever asks for it. One at a time, and written down.
 
         The scanner judges every device again. The first line of the log comes before the first
@@ -1175,9 +1325,10 @@ class Application:
             reports = []
             for device in devices:
                 now = self.clock.now()
+                self.scan_slot.target = (device.device_id, device.ip or "", scheduled)
                 try:
                     report = self.scanner.scan_device(device, now=now)
-                    if not self.scan_blocked_reason():
+                    if report.scanned and not self._vulnerability_scan_refusal(device, now):
                         for detection in self.scanner.detections_for(report, device, now=now):
                             self.pipeline.submit(detection, now=now)
                 except Exception as exc:  # noqa: BLE001 - one device must not stop the others
@@ -1187,10 +1338,13 @@ class Application:
                 reports.append(report)
             done = sum(r.scanned for r in reports)
             none = bool(reports) and not done
-            status = "completed" if not none else "failed" if any(r.status == "failed" for r in reports) else "refused"
+            seen = {r.status for r in reports}
+            status = next((s for s in ("failed", "cancelled") if s in seen), "refused") if none else "completed"
+            stopped = sum(r.status == "cancelled" for r in reports)
             self._record(
                 "vulnerability_scan", status, actor=actor,
-                result=f"{done} of {len(reports)} device(s) scanned, {sum(len(r.findings) for r in reports)} finding(s)",
+                result=f"{done} of {len(reports)} device(s) scanned, {sum(len(r.findings) for r in reports)} finding(s)"
+                       + (f", {stopped} cancelled" if stopped else ""),
                 error=reports[0].skipped_reason if none else None, **about,
             )
             return reports
@@ -1243,8 +1397,11 @@ class Application:
 
     def _vulnerability_scan_refusal(self, device: Device, now: float) -> str | None:
         """The policy the scanner checks before every scan, nightly or asked for."""
+        target = self.scan_slot.target
+        scheduled = target is not None and target[2]
         return (
             self.scan_blocked_reason()
+            or self.scan_permissions.refusal(self.devices.get(device.device_id) or device, now, scheduled=scheduled)
             or self._stale_target(device.device_id, device.ip or "")
             or self._scan_ineligible(self.devices.get(device.device_id) or device, now)
         )
@@ -1263,12 +1420,14 @@ class Application:
         """Devices the nightly scan may touch, and why each other device is left out.
 
         Blueprint 9.1: past the 24-hour listen-only window, not fragile, not ignored
-        by the owner. The scanner's own fragile guard still applies on top of this.
+        by the owner, and with a permission that includes the nightly scan. The scanner's own
+        fragile guard still applies on top of this.
         """
         eligible: list[Device] = []
         skipped: dict[str, str] = {}
         for device in self.devices.list(limit=5000):
-            reason = self._scan_ineligible(device, now)
+            reason = (self._scan_ineligible(device, now)
+                      or self.scan_permissions.refusal(device, now, scheduled=True))
             if reason is None:
                 eligible.append(device)
             else:
@@ -1282,10 +1441,14 @@ class Application:
             self.last_scheduled_scan = {"ts": now, "skipped": "consent not recorded"}
             return
         eligible, skipped = self.scan_candidates(now)
+        if not eligible:
+            log.info("nightly scan skipped: no device may be scanned")
+            self.last_scheduled_scan = {"ts": now, "scanned": 0, "findings": 0, "skipped": skipped, "errors": {}}
+            return
         scanned = findings = 0
         errors: dict[str, str] = {}
         try:
-            reports = self.run_scan(eligible, actor="system", wait_s=NIGHTLY_SCAN_WAITS_S)
+            reports = self.run_scan(eligible, actor="system", wait_s=NIGHTLY_SCAN_WAITS_S, scheduled=True)
         except (OperationBusy, OperationRefused) as exc:
             log.info("nightly scan skipped: %s", exc)
             self.last_scheduled_scan = {"ts": now, "skipped": str(exc)}
@@ -1502,7 +1665,7 @@ class Application:
                       "blocklists": self.rules.available_blocklists()},
             "bridge": self.bridge.status(),
             "capture": self.capture_status(),
-            "consent": {"given": self.consent_given(), "monitoring_allowed": self.monitoring_allowed()},
+            "consent": self.consent_state(),
             "hal_capabilities": self.hal.describe()["capabilities"],
             "devices": self.devices.count(),
             "alerts": self.alerts.count(),

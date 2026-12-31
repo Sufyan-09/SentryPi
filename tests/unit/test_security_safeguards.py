@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import types
+from types import SimpleNamespace as NS
 
 import pytest
 
 from sentrypi.core.models import Device, DeviceClass, TrustState
-from sentrypi.hal.errors import HalError, HalTimeout
+from sentrypi.hal.errors import HalCancelled, HalError, HalTimeout
+from sentrypi.hal.real import drivers
 from sentrypi.hal.real.drivers import NmapScanner, PiIdentity
 from sentrypi.services.nmap import NmapAdapter, PortScanRefused, PortScanRuns
 from sentrypi.services.remediation.safeguards import TargetGuard
@@ -86,16 +89,31 @@ class TestIdentity:
         assert PiIdentity({}).own_ips(tmp_path / "none") == set()
 
 
+PROGRAM = """
+import pathlib, signal, sys, time
+how, mark = sys.argv[1], pathlib.Path(sys.argv[2])
+if how == "deaf":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+mark.write_text("runs")
+if how in ("slow", "deaf"):
+    time.sleep(60)
+if how == "refuses":
+    sys.stderr.write("requires root privileges")
+print("<nmaprun/>")
+"""
+
+
 class TestNmapDriver:
-    """The real driver over a stand-in for python-nmap: no process is started."""
+    """The real driver over a stand-in for python-nmap. Nmap itself is a harmless program of the test."""
 
     IP = "192.168.1.50"
 
-    def _nmap(self, monkeypatch, hosts=None, error=None):
+    @pytest.fixture
+    def nmap(self, monkeypatch, tmp_path):
+        """``nmap(hosts, how)``: what the answer holds, and how the program behaves."""
         module = types.ModuleType("nmap")
-
-        class PortScannerTimeout(Exception):
-            pass
+        script, mark, started, state = tmp_path / "nmap.py", tmp_path / "mark", [], NS(hosts={}, how="quick")
+        script.write_text(PROGRAM)
 
         class Host(dict):
             def state(self):
@@ -105,44 +123,97 @@ class TestNmapDriver:
                 return list(self)
 
         class PortScanner:
-            calls: list[dict] = []
+            _nmap_path = "nmap"
 
-            def scan(self, **kwargs):
-                self.calls.append(kwargs)
-                if error:
-                    raise PortScannerTimeout("late") if error == "timeout" else error
+            def analyse_nmap_xml_scan(self, output, said, errors, warnings):
+                if errors:
+                    raise RuntimeError("".join(errors))
 
             def all_hosts(self):
-                return list(hosts or {})
+                return list(state.hosts)
 
             def __getitem__(self, ip):
-                return Host((hosts or {})[ip])
+                return Host(state.hosts[ip])
 
-        module.PortScannerTimeout, module.PortScanner = PortScannerTimeout, PortScanner
+        real = subprocess.Popen
+
+        def popen(command, **how):
+            process = real([sys.executable, str(script), state.how, str(mark)], **how)
+            process.asked = command
+            started.append(process)
+            return process
+
+        module.PortScanner = PortScanner
         monkeypatch.setitem(sys.modules, "nmap", module)
-        return PortScanner
+        monkeypatch.setattr(drivers.subprocess, "Popen", popen)
+        monkeypatch.setattr(NmapScanner, "ASK_EVERY_S", 0.05)
 
-    def test_the_process_has_a_deadline(self, monkeypatch):
-        fake = self._nmap(monkeypatch, {self.IP: {"tcp": {80: {"state": "open", "name": "http"}}}})
+        def prepare(hosts=None, how="quick"):
+            state.hosts, state.how = hosts or {}, how
+            return NS(started=started, mark=mark, script=script, real=real)
+        yield prepare
+        for process in started:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+    def test_what_is_asked_of_nmap(self, nmap):
+        fake = nmap({self.IP: {"tcp": {80: {"state": "open", "name": "http"}}}})
         assert NmapScanner().syn_scan(self.IP, [80])["services"][0]["port"] == 80
-        assert fake.calls[0]["timeout"] == 90 and fake.calls[0]["hosts"] == self.IP
+        command = fake.started[0].asked
+        assert command[:6] == ["nmap", "-oX", "-", self.IP, "-p", "80"]
+        assert command[-4:] == ["-sV", "-T4", "--host-timeout", "60s"]
+        assert not {"-O", "-A", "--script", "-sU", "-T5"} & set(command)
 
-    def test_a_process_that_overran_is_a_timeout(self, monkeypatch):
-        self._nmap(monkeypatch, error="timeout")
+    def test_the_process_has_a_deadline(self, nmap, monkeypatch):
+        nmap()
+        seen = []
+        monkeypatch.setattr(NmapScanner, "_run", lambda self, command, ip, deadline: seen.append(deadline) or ("", ""))
+        NmapScanner().syn_scan(self.IP, [80])
+        assert seen == [90]
+
+    def test_a_process_that_overran_is_a_timeout_and_is_ended(self, nmap):
+        fake = nmap(how="slow")
         with pytest.raises(HalTimeout):
-            NmapScanner().syn_scan(self.IP, [80])
+            NmapScanner()._run(["nmap"], self.IP, 0.3)
+        assert fake.started[0].poll() is not None
 
-    def test_any_other_failure_is_a_hal_error(self, monkeypatch):
-        self._nmap(monkeypatch, error=RuntimeError("requires root privileges"))
+    def test_any_other_failure_is_a_hal_error(self, nmap):
+        nmap(how="refuses")
         with pytest.raises(HalError, match="requires root"):
             NmapScanner().syn_scan(self.IP, [80])
 
-    def test_a_host_nmap_gave_up_on_is_not_one_without_open_ports(self, monkeypatch):
-        self._nmap(monkeypatch, {self.IP: {}})
+    def test_a_host_nmap_gave_up_on_is_not_one_without_open_ports(self, nmap, monkeypatch):
+        nmap({self.IP: {}})
         assert NmapScanner().syn_scan(self.IP, [80])["services"] == []
         monkeypatch.setattr(NmapScanner, "HOST_TIMEOUT_S", 0)
         with pytest.raises(HalTimeout, match="gave up"):
             NmapScanner().syn_scan(self.IP, [80])
+
+    # On Windows a program cannot refuse to end.
+    @pytest.mark.parametrize("how", ["slow"] if sys.platform == "win32" else ["slow", "deaf"])
+    def test_it_is_ended_when_the_permission_ends_and_nothing_else_is(self, nmap, monkeypatch, tmp_path, how):
+        fake = nmap(how=how)
+        monkeypatch.setattr(NmapScanner, "END_S", 0.3)
+        other = fake.real([sys.executable, str(fake.script), "slow", str(tmp_path / "other")])
+        try:
+            scanner = NmapScanner()
+            scanner.stop_when = lambda ip: "consent was withdrawn" if fake.mark.exists() else None
+            with pytest.raises(HalCancelled, match="consent was withdrawn"):
+                scanner.syn_scan(self.IP, [80])
+            assert fake.started[0].poll() is not None, "Nmap has ended"
+            assert other.poll() is None, "another program goes on"
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_a_scan_that_is_not_allowed_starts_nothing(self, nmap):
+        fake = nmap()
+        scanner = NmapScanner()
+        scanner.stop_when = lambda ip: "no"
+        with pytest.raises(HalCancelled):
+            scanner.syn_scan(self.IP, [80])
+        assert fake.started == []
 
 
 class TestPortScanConfirmation:

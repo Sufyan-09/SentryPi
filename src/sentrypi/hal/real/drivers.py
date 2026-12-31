@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -27,7 +28,13 @@ from pathlib import Path
 from typing import Any
 
 from sentrypi.core.ids import normalise_ip, normalise_mac
-from sentrypi.hal.errors import HalError, HalPermissionDenied, HalTimeout, HalUnavailable
+from sentrypi.hal.errors import (
+    HalCancelled,
+    HalError,
+    HalPermissionDenied,
+    HalTimeout,
+    HalUnavailable,
+)
 from sentrypi.hal.interfaces import (
     BridgeState,
     HealthReading,
@@ -545,6 +552,11 @@ class NmapScanner:
 
     #: Nmap gives up on the host after this, and then reports it without any port.
     HOST_TIMEOUT_S = 60
+    ASK_EVERY_S = 0.5  # how often a running scan asks whether it may go on
+    END_S = 3.0  # how long Nmap has to end by itself
+
+    def __init__(self) -> None:
+        self.stop_when: Callable[[str], str | None] = lambda ip: None
 
     @staticmethod
     def method(ports: str) -> tuple[str, str]:
@@ -557,6 +569,40 @@ class NmapScanner:
         if getattr(os, "geteuid", lambda: 0)() == 0:
             return "syn", "-sS"
         return "connect", f"-sT -PS{ports}"
+
+    def _run(self, command: list[str], ip: str, deadline: float) -> tuple[str, str]:
+        """Run Nmap to its end, and end it early when the scan is no longer allowed.
+
+        python-nmap offers no way to stop a scan. Only the process that was started here gets a
+        signal, through its own handle, so no other Nmap on the machine is touched.
+        """
+        def may_go_on() -> None:
+            why = self.stop_when(ip)
+            if why:
+                raise HalCancelled(why, operation="scanner.syn_scan")
+
+        may_go_on()
+        until = time.monotonic() + deadline
+        process = subprocess.Popen(  # noqa: S603 - fixed program, checked address and port numbers
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            while True:
+                try:
+                    output, said = process.communicate(timeout=self.ASK_EVERY_S)
+                    return output.decode("utf-8", "replace"), said.decode("utf-8", "replace")
+                except subprocess.TimeoutExpired:
+                    may_go_on()
+                    if time.monotonic() >= until:
+                        raise HalTimeout(f"nmap did not finish within {deadline:g}s",
+                                         operation="scanner.syn_scan") from None
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.communicate(timeout=self.END_S)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
 
     def syn_scan(self, ip: str, ports: list[int], timeout_s: float = 30) -> dict[str, Any]:
         normalise_ip(ip)
@@ -575,13 +621,14 @@ class NmapScanner:
         method, how = self.method(port_list)
         try:
             scanner = nmap.PortScanner()  # raises when the nmap program is missing
-            scanner.scan(
-                hosts=ip, ports=port_list,
-                arguments=f"{how} -sV -T4 --host-timeout {self.HOST_TIMEOUT_S}s",
-                timeout=deadline,  # kills Nmap itself, should it hang
-            )
-        except nmap.PortScannerTimeout as exc:
-            raise HalTimeout(f"nmap did not finish within {deadline:g}s", operation="scanner.syn_scan") from exc
+            output, said = self._run(
+                [scanner._nmap_path, "-oX", "-", ip, "-p", port_list,  # noqa: SLF001 - no other way to ask
+                 *how.split(), "-sV", "-T4", "--host-timeout", f"{self.HOST_TIMEOUT_S}s"], ip, deadline)
+            warnings = [line for line in said.splitlines() if line.lower().startswith("warning: ")]
+            errors = [line for line in said.splitlines() if line.strip() and line not in warnings]
+            scanner.analyse_nmap_xml_scan(output, said, errors, warnings)
+        except HalError:
+            raise
         except Exception as exc:  # noqa: BLE001 - nmap raises a variety of types
             raise HalError(f"nmap scan failed for {ip}", operation="scanner.syn_scan", detail=str(exc)) from exc
         hosts = scanner.all_hosts()

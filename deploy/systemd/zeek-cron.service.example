@@ -1,7 +1,11 @@
-# zeekctl's housekeeping: rotates and archives logs, restarts Zeek after a crash.
+# zeekctl's housekeeping: rotates and archives logs, restarts Zeek after a crash. Because of the
+# restart it needs consent too: without it nothing is done.
 [Unit]
 Description=Zeek housekeeping (zeekctl cron)
 
 [Service]
 Type=oneshot
-ExecStart=/opt/zeek/bin/zeekctl cron
+ExecStart=/usr/bin/python3 /usr/local/lib/sentrypi/consent_guard.py \
+    --notice /run/sentrypi-consent/consent.json --owner sentrypi --max-age 600 -- \
+    /opt/zeek/bin/zeekctl cron
+SuccessExitStatus=75 76 79

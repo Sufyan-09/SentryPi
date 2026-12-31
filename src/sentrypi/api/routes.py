@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
@@ -41,7 +40,13 @@ from sentrypi.core.models import ALERT_STATUSES, OPEN_ALERT_STATUSES, OWNER_ALER
 from sentrypi.services.backup import BackupError
 from sentrypi.services.geomap import build_map
 from sentrypi.services.nmap import PortScanRefused
-from sentrypi.services.onboarding.consent import CONSENT_DETAILS, CONSENT_TEXT
+from sentrypi.services.onboarding.consent import (
+    CONSENT_DETAILS,
+    CONSENT_DETAILS_PRO,
+    CONSENT_TEXT,
+    CONSENT_VERSION,
+)
+from sentrypi.services.onboarding.permits import STORE_ERRORS, NotStored
 from sentrypi.services.overview import for_home
 from sentrypi.services.remediation.service import (
     ConfirmationRequired,
@@ -50,6 +55,12 @@ from sentrypi.services.remediation.service import (
     RemediationError,
 )
 from sentrypi.services.threatintel import is_public_ip
+from sentrypi.services.vulnscan.permission import (
+    DEFAULT_DAYS,
+    MAX_DAYS,
+    PERMISSION_DETAILS,
+    PERMISSION_TEXT,
+)
 
 log = logging.getLogger(__name__)
 
@@ -767,6 +778,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                     "traffic": _device_traffic(ctx, device_id, now),
                     "live": ctx.traffic.device(device_id, now),
                     "is_appliance": device_id in ctx.appliance_ids,
+                    "scan_permission": ctx.scan_permissions.describe(device, now),
                 },
                 g.mode,
                 _DEVICE_KEYS,
@@ -1025,7 +1037,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
     # --------------------------------------------------------------- onboarding
     @get("/api/v1/onboarding/state")
     def onboarding_state():
-        state = ctx.settings_repo.get("onboarding", {"completed": False})
+        state = ctx.consent.setup()
         consent = ctx.consent.describe()
         wording = {"requires_consent": True, "consent_text": CONSENT_TEXT}
         if g.session is None:
@@ -1034,10 +1046,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             return _ok({"consent": consent["consent"], "completed": bool(state.get("completed")), **wording})
         return _ok(
             {
-                **state,
+                **_without_grant(state),
                 **consent,
+                "consent_wording": CONSENT_VERSION,
                 **wording,
-                "consent_details": list(CONSENT_DETAILS),
+                "consent_details": list(CONSENT_DETAILS_PRO if g.mode == "pro" else CONSENT_DETAILS),
                 "monitoring_allowed": ctx.monitoring_allowed(),
                 "steps": ["consent", "account", "network", "review"],
                 "topology": ctx.settings.topology,
@@ -1051,21 +1064,29 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         if not isinstance(body, dict) or body.get("accepted") is not True:
             # FR-29 / T-OB-01: monitoring never starts without this.
             return _error("consent_required", "Ownership consent is required to monitor a network", 403)
-        ctx.give_consent(actor=g.session.username)
+        try:
+            ctx.give_consent(actor=g.session.username)
+        except STORE_ERRORS:
+            log.exception("consent could not be stored")
+            return _error("not_stored", "Consent could not be stored, so SentryPi does not monitor. Check the "
+                          "disk of this SentryPi and try again", 500)
         return _ok({"ok": True, "state": ctx.consent.describe()})
 
     @post("/api/v1/onboarding/consent/withdraw")
     def onboarding_consent_withdraw():
-        """Stop monitoring and scanning. What was recorded stays.
+        """Stop monitoring and scanning, and end every permission to scan a device. What was recorded stays.
 
         ``still_capturing`` names programs outside SentryPi, such as Suricata, that go on running;
         ``not_stopped`` names parts of SentryPi that did not stop when they were told to.
         """
         try:
             changed = ctx.withdraw_consent(actor=g.session.username)
-        except sqlite3.Error:
-            return _error("not_stored", "SentryPi has stopped monitoring, but could not store that consent was "
-                          "withdrawn. It keeps trying. Until then, a restart would find the earlier answer", 500)
+        except NotStored as exc:
+            return _error("not_stored", "SentryPi has stopped monitoring. The database could not record that consent "
+                          "was withdrawn; SentryPi keeps trying. " + (
+                              "A restart does not bring monitoring back" if exc.survives_restart else
+                              "Nothing could be stored, so a restart might find the earlier answer: do not restart "
+                              "SentryPi before the warning about this is gone"), 500)
         if not changed:
             return _error("not_given", "There is no consent to withdraw: SentryPi is not monitoring", 409)
         return _ok({"ok": True, "state": ctx.consent.describe(), "still_capturing": ctx.engines_capturing(),
@@ -1073,8 +1094,7 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
 
     @post("/api/v1/onboarding/complete")
     def onboarding_complete():
-        state = ctx.settings_repo.get("onboarding", {})
-        if not ctx.consent.given():
+        if not ctx.consent_given():
             return _error("consent_required", "Consent must be recorded first", 403)
         body = _sent()
         mode = str(body.get("mode", "layman"))
@@ -1083,9 +1103,11 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
         except AuthError as exc:
             return _error(exc.code, exc.message, exc.status)
         ctx.bus.publish(EV_SESSION, {})
-        state.update({"completed": True, "completed_at": ctx.clock.now(), "default_mode": mode})
-        ctx.settings_repo.set("onboarding", state)
-        return _ok({"ok": True, "state": state, "mode": mode})
+        with ctx.db.transaction():  # the consent is stored in the same place, and may be withdrawn right now
+            state = {**ctx.consent.setup(), "completed": True,
+                     "completed_at": ctx.clock.now(), "default_mode": mode}
+            ctx.settings_repo.set("onboarding", state)
+        return _ok({"ok": True, "state": _without_grant(state), "mode": mode})
 
     # --------------------------------------------------------------- misc ops
     @get("/api/v1/bridge")
@@ -1153,6 +1175,15 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
             targets = [d for d in targets if d.device_id == body["device_id"]]
             if not targets:
                 return _error("not_found", "No such device", 404)
+        # Consent to monitoring is not a permission to scan. With several devices, those without
+        # one are refused one by one, and the answer says so for each.
+        refusals = [ctx.scan_permissions.refusal(d, ctx.clock.now()) for d in targets]
+        if targets and all(refusals):
+            why = f"SentryPi may not check this device: {refusals[0]}" if len(targets) == 1 else (
+                "None of these devices may be checked. Give permission for each device first")
+            ctx.record_operation("vulnerability_scan", "refused", actor=g.session.username, error=why,
+                                 device_id=targets[0].device_id if len(targets) == 1 else None)
+            return _error("scan_permission_required", why, 403)
         try:
             found = ctx.run_scan(targets, actor=g.session.username)
         except OperationBusy as exc:
@@ -1174,6 +1205,54 @@ def register_routes(flask_app: Flask, ctx: Any, auth: AuthService, limiter: Any 
                 }
             )
         return _ok(_filter_for_mode({"reports": reports, "cve": ctx.scanner.cve.stats()}, g.mode, _SCAN_KEYS))
+
+    # --------------------------------------------------------------- permission to scan one device
+    @get("/api/v1/scan/permissions")
+    def scan_permissions():
+        """Which devices may be checked actively, by whose permission and until when."""
+        now = ctx.clock.now()
+        devices = [{"device_id": d.device_id, "device_name": d.display_name, **ctx.scan_permissions.describe(d, now)}
+                   for d in ctx.devices.list(limit=5000)]
+        return _ok(_filter_for_mode(
+            {"text": PERMISSION_TEXT, "details": list(PERMISSION_DETAILS), "default_days": DEFAULT_DAYS,
+             "max_days": MAX_DAYS, "devices": devices}, g.mode, _SCAN_KEYS))
+
+    @post("/api/v1/devices/<device_id>/scan-permission")
+    @limit(LIMIT_REMEDIATION)
+    def scan_permission_give(device_id: str):
+        """Permit active scans of one device for a limited time. It starts no scan."""
+        device = ctx.devices.get(device_id)
+        if device is None:
+            return _error("not_found", "No such device", 404)
+        try:
+            body = _json_object({"accepted", "days", "nightly"})
+            if body.get("accepted") is not True:
+                return _error("permission_required", 'Send {"accepted": true} to give this permission', 403)
+            permission = ctx.allow_scans(device, actor=g.session.username, days=body.get("days", DEFAULT_DAYS),
+                                         nightly=body.get("nightly", False))
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        except OperationRefused as exc:
+            return _error("scan_refused", str(exc), 409)
+        except STORE_ERRORS:
+            log.exception("a permission to scan could not be stored")
+            return _error("not_stored", "The permission could not be stored, so it does not count", 500)
+        return _ok({"ok": True, "scan_permission": permission}, 201)
+
+    @post("/api/v1/devices/<device_id>/scan-permission/withdraw")
+    def scan_permission_withdraw(device_id: str):
+        """End the permission for one device. A scan of it that is running is cancelled."""
+        try:
+            changed = ctx.scan_permissions.withdraw(device_id, actor=g.session.username, now=ctx.clock.now())
+        except STORE_ERRORS:
+            log.exception("the end of a permission to scan could not be stored")
+            return _error("not_stored", "The permission has ended, but that could not be stored; SentryPi keeps "
+                          "trying. " + ("A restart does not bring it back" if
+                                        ctx.scan_permissions.survives_restart(device_id) else
+                                        "A restart before that might bring it back"), 500)
+        if not changed:
+            return _error("not_given", "There is no permission for this device", 409)
+        return _ok({"ok": True})
 
     # --------------------------------------------------------------- port scans (M06)
     @post("/api/v1/devices/<device_id>/portscan")
@@ -1377,9 +1456,18 @@ def _device_traffic(ctx: Any, device_id: str, now: float, hours: int = 24) -> di
     return {"series": series, "contaminated_pct": round(ctx.metrics.contaminated_fraction(device_id) * 100, 2)}
 
 
+def _without_grant(state: dict[str, Any]) -> dict[str, Any]:
+    """The stored setup without the number that ties the consent to its permit."""
+    return {key: value for key, value in state.items() if key != "consent_grant"}
+
+
 def _onboarding_warnings(ctx: Any) -> list[dict[str, str]]:
     """OQ-01/OQ-02/OQ-04 surfaced in the UI instead of only in the report."""
     warnings = []
+    consent = ctx.consent_state()
+    if consent["problem"]:
+        warnings.append({"id": "CONSENT", "level": "critical", "title": "Consent could not be stored or read",
+                         "detail": consent["problem"]})
     if ctx.settings.topology == "behind_router":
         warnings.append(
             {

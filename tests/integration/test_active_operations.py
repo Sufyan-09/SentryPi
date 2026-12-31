@@ -81,7 +81,7 @@ class TestConsentEndsDuringAScan:
         box.consent(False)
         held.go_on.set()
         box.ctx.port_scans.join(timeout=10)
-        assert box.ctx.port_scans.get(asked[0])["status"] == "refused"
+        assert box.ctx.port_scans.get(asked[0])["status"] == "cancelled"
         assert count(box, "alerts") == 0
 
     def test_a_port_scan_of_an_address_that_moved_is_not_this_devices_result(self, box, monkeypatch):  # noqa: F811
@@ -94,7 +94,7 @@ class TestConsentEndsDuringAScan:
         held.go_on.set()
         box.ctx.port_scans.join(timeout=10)
         run = box.ctx.port_scans.get(asked[0])
-        assert run["status"] == "refused" and run["open_ports"] == [] and count(box, "alerts") == 0
+        assert run["status"] == "cancelled" and run["open_ports"] == [] and count(box, "alerts") == 0
 
     def test_a_vulnerability_scan_stores_nothing_and_stops_asking(self, box, monkeypatch):  # noqa: F811
         """The lookups take minutes too, and each one tells a service outside what runs here."""
@@ -109,7 +109,7 @@ class TestConsentEndsDuringAScan:
 
         monkeypatch.setattr(box.ctx.scanner.cve, "lookup", lookup)
         report = box.post("scan/run", device_id=box.device().device_id).get_json()["reports"][0]
-        assert report["status"] == "refused" and report["findings"] == [] and len(asked) == 1
+        assert report["status"] == "cancelled" and report["findings"] == [] and len(asked) == 1
         assert [count(box, t) for t in ("cve_findings", "device_credentials_found", "alerts")] == [0, 0, 0]
 
     def test_the_nightly_scan_neither(self, box, monkeypatch):  # noqa: F811
