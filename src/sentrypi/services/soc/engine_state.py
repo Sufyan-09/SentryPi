@@ -53,7 +53,7 @@ class Kind:
 KINDS = {
     "suricata": Kind("Suricata", ("Suricata-Main", "suricata"), (7, 8), "-V"),
     "snort": Kind("Snort", ("snort",), (3,), "-V"),
-    "zeek": Kind("Zeek", ("zeek",), (6, 7, 8), "--version"),
+    "zeek": Kind("Zeek", ("zeek",), (6, 7, 8, 9), "--version"),
 }
 
 

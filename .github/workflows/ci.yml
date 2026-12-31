@@ -441,6 +441,8 @@ jobs:
           fi
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q suricata
+          # OISF's package lets only root read its settings; the tests run as an ordinary user.
+          sudo chmod -R o+rX /etc/suricata
           suricata -V | tee "$RUNNER_TEMP/version"
           grep -q "version $MAJOR\." "$RUNNER_TEMP/version"
 
@@ -457,8 +459,8 @@ jobs:
 
       - name: Suricata runs under systemd with consent only
         run: >-
-          sudo -E bash .github/scripts/engine_guard_check.sh
-          suricata Suricata-Main deploy/suricata/setup-suricata.sh
+          sudo -E PYTHON="$(command -v python)" bash .github/scripts/engine_guard_check.sh
+          suricata /usr/bin/suricata deploy/suricata/setup-suricata.sh
 
       - name: Suricata test report (no skips allowed)
         if: ${{ !cancelled() }}
@@ -502,8 +504,8 @@ jobs:
 
       - name: Zeek runs under systemd with consent only
         run: >-
-          sudo -E bash .github/scripts/engine_guard_check.sh
-          zeek zeek deploy/zeek/setup-zeek.sh
+          sudo -E PYTHON="$(command -v python)" bash .github/scripts/engine_guard_check.sh
+          zeek /opt/zeek/bin/zeek deploy/zeek/setup-zeek.sh
 
       - name: Zeek test report (no skips allowed)
         if: ${{ !cancelled() }}
@@ -581,8 +583,8 @@ jobs:
           sudo mount --bind "$SNORT_PREFIX" /opt/snort3
           echo /opt/snort3/lib | sudo tee /etc/ld.so.conf.d/snort3.conf
           sudo ldconfig
-          sudo PREFIX=/opt/snort3 GITHUB_ACTIONS=true bash .github/scripts/engine_guard_check.sh \
-            snort snort deploy/snort/setup-snort.sh
+          sudo -E PREFIX=/opt/snort3 PYTHON="$(command -v python)" \
+            bash .github/scripts/engine_guard_check.sh snort /opt/snort3/bin/snort deploy/snort/setup-snort.sh
 
       - name: Snort test report (no skips allowed)
         if: ${{ !cancelled() }}

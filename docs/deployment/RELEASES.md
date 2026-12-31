@@ -91,7 +91,13 @@ sudo python3 deploy/release.py recover
 * **Database.** If the older release can use the present one, it stays, with everything recorded since. If not
   (it was migrated, or is damaged), the copy from before the activation is used. What was recorded since is then
   not visible; the replaced database is kept in the recovery point. Sessions end, open confirmations expire.
-* **Consent** is always today's answer, never the one in the copy. If today's cannot be read, it counts as no.
+* **Consent** is always today's answer, never the one in the copy. If today's cannot be read, or its permit file is missing, it
+  counts as no. Permissions to scan a device are not brought back from a copy.
+* **Everybody is asked again** after an update from before Stage 19C.1, because the wording changed (version 3). Until then
+  SentryPi does not monitor. Going back to such a release asks again too.
+* **The engines' units are not part of a release.** After an update from before Stage 19C.1 run the setup script of each engine
+  once, so that its unit gets the consent guard. Before going back to an older release, know that it writes no sign of life and an older
+  wording: guarded engines then stay off.
 * **A release that does not check consent** (any before Stage 16D.1, such as `afd496b`) would monitor whatever the
   answer is. It is put back but not started when consent is withdrawn, was never given, or is not known. When
   consent is given, a person must take responsibility: `recover --authorized-by NAME`. That release also ignores

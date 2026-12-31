@@ -16,7 +16,7 @@ config/suricata/rules/sentrypi.rules       SentryPi's 23 signatures
 
 ## Set it up
 
-Suricata 7.0 or later is needed (the `--include` option). Raspberry Pi OS based on Debian
+Suricata 7.0 or 8.0 is needed; both are tested. OISF ended support for 7 in July 2026, so prefer 8 where you can. Raspberry Pi OS based on Debian
 13 and Ubuntu 24.04 ship it. On Debian 12 (bookworm) enable backports first:
 
 ```bash
@@ -55,8 +55,8 @@ file across rotation. The SOC's sensor list shows whether Suricata is running, w
 the installed `sentrypi.rules` matches SentryPi's copy, and how many Emerging Threats
 rules are loaded.
 
-**Consent:** withdrawing consent stops SentryPi, not Suricata. Stop the unit yourself, or install the optional
-guard: [`IDS_LIFECYCLE.md`](../../docs/architecture/IDS_LIFECYCLE.md).
+**Consent:** the unit runs Suricata only while there is consent in SentryPi's console, and ends it within seconds of a
+withdrawal. A unit from before Stage 19C.1 does not: run the setup script again. Details: [`IDS_LIFECYCLE.md`](../../docs/architecture/IDS_LIFECYCLE.md).
 
 ## Check it end to end
 

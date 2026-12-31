@@ -31,6 +31,9 @@ Rerun it after changing `config/snort/rules/sentrypi.rules`. If Snort rejects th
 rules, the script puts the previous files back and changes nothing else. `NO_SYSTEMD=1`
 only installs and validates. The manual steps below do the same thing by hand.
 
+**Consent:** the unit runs Snort only while there is consent in SentryPi's console. A unit from before Stage 19C.1 does
+not ask: run the script again. Details: [`IDS_LIFECYCLE.md`](../../docs/architecture/IDS_LIFECYCLE.md).
+
 ## 1. Build and install
 
 Snort 3 has no Debian package (Debian's `snort` is 2.9), so it is built from source:
@@ -86,10 +89,13 @@ and `-T` rejects a ruleset that does not load.
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin snort
 sudo usermod -aG snort sentrypi                       # lets SentryPi read the alerts
+sudo install -d -m 0755 /usr/local/lib/sentrypi                # the consent guard that the unit starts
+sudo install -m 0755 deploy/engines/consent_guard.py /usr/local/lib/sentrypi/consent_guard.py
 sudo install -m 0644 deploy/systemd/snort.service.example /etc/systemd/system/snort.service
+sed 's/ENGINE_NAME/snort/' deploy/engines/engine-consent.path.example | sudo tee /etc/systemd/system/snort-consent.path
 sudo systemd-analyze verify /etc/systemd/system/snort.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now snort
+sudo systemctl enable --now snort-consent.path snort      # waits until there is consent
 ```
 
 ## 4. Turn on ingestion in SentryPi

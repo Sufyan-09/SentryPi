@@ -37,6 +37,11 @@ If there is no package for your system, build Zeek 6 or newer from source
 (<https://docs.zeek.org/en/current/install.html>), install it under `/opt/zeek`, and run
 the script again: it skips the install when `zeek` is found.
 
+**Consent:** Zeek runs only while there is consent in SentryPi's console, and the `zeekctl cron` timer asks too. Units from
+before Stage 19C.1 do not: run the script again. Do not use `zeekctl deploy` or `zeekctl start` by hand, because they start Zeek
+without asking; `systemctl restart zeek` asks. Details:
+[`IDS_LIFECYCLE.md`](../../docs/architecture/IDS_LIFECYCLE.md).
+
 ## Check it
 
 * SOC tab, **Sensors**: "Zeek network capture" shows the network events of the last

@@ -159,3 +159,8 @@ class TestSystemd:
 
     def test_a_program_that_is_not_there(self, health):
         assert health.program_version("no-such-engine", "-V") == {"version": None} and health.ran == []
+
+
+def test_the_supported_versions_are_those_that_ci_runs():
+    assert {name: kind.majors for name, kind in KINDS.items()} == {
+        "suricata": (7, 8), "snort": (3,), "zeek": (6, 7, 8, 9)}

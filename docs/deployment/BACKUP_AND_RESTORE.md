@@ -98,11 +98,17 @@ backup named in `RestoreResult.pre_restore_backup`.
 | | |
 |---|---|
 | Consent to monitoring | Today's answer stays, given or withdrawn |
+| Permissions to scan a device | Today's stay |
 | Sessions | All end, except that of the person who restores, if the backup knows it |
 | Confirmations of blocks that were still open | Expired |
 | Places in the engines' logs | Forgotten; reading goes on from the end |
 
 Passwords, recovery codes, two-factor secrets and settings **are** those of the backup.
+
+The folder `permits/` next to the database is not in a backup. It ties consent and permissions to scan to this
+installation, so on another machine, or when only the database file is copied back by hand, both have to be given again. A copy of the
+whole disk or virtual machine holds both halves: after putting one back, delete `permits/monitoring` before SentryPi starts, or withdraw the
+consent in the console, if it was withdrawn since.
 
 ## Retention
 

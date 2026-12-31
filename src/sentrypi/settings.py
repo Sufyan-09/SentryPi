@@ -44,7 +44,8 @@ class Settings(BaseSettings):
     data_dir: Path = Path("./data")
     db_path: Path = Path("./data/sentrypi.db")
     # Tells programs outside SentryPi whether there is consent to monitor, such as
-    # deploy/engines/consent_guard.py. Default: <data_dir>/consent.json
+    # deploy/engines/consent_guard.py. Default: <data_dir>/consent.json. The units set
+    # /run/sentrypi-consent/consent.json, which users of the engines can reach.
     consent_file: Path | None = None
     config_dir: Path = REPO_ROOT / "config"
 

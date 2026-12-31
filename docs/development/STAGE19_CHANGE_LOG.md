@@ -1,6 +1,6 @@
 # Stage 19 change log
 
-Cumulative record of Stages 19A to 19C, which continue from commit `25d6f44b761648beb6fa122331836c016f80d797`
+Cumulative record of Stages 19A to 19C and 19C.1, which continue from commit `25d6f44b761648beb6fa122331836c016f80d797`
 (pull request 43). Every correction here is **awaiting independent verification**. None is closed, merged or
 deployed. Identifiers of the independent register (`OPS-`, `GAP-`, `DEF-`, `OBS-`, `REQ-`) are never changed;
 `DEV-19x-nn` marks a weakness and `OBS-19x-nn` an observation that development found in Stage 19.
@@ -38,8 +38,8 @@ Test classes are in `tests/integration/test_engine_isolation.py` unless another 
 | DEV-19B-06 | The rest of a rotated log was lost when the new file could not be opened, and was read into memory in one piece | Kept, and read in parts | `TestLogFiles` |
 | DEV-19B-07 | Zeek's folder and the DNS filter's log were only looked for at the start | Looked for every minute | `test_the_log_folder_of_zeek_and_the_dns_filter_may_appear_later` |
 | DEV-19B-08 | "Not running" was all that was said about an engine: failed, missing, wrong version, unreadable and stalled looked alike | Twelve states from observations | `test_engine_state.py` |
-| OBS-19B-01 | A withdrawal that was never stored is forgotten by a restart | Remains: there is nowhere to keep it. The request fails with `not_stored` | |
-| OBS-19B-02 | The consent wording says that monitoring stops on withdrawal, which is not true for an engine outside SentryPi | Not changed: new wording asks everybody again. Decision for the project owner | |
+| OBS-19B-01 | A withdrawal that was never stored is forgotten by a restart | Corrected in 19C.1, below |  |
+| OBS-19B-02 | The consent wording says that monitoring stops on withdrawal, which is not true for an engine outside SentryPi | Corrected in 19C.1, below |  |
 
 ## 19C: authorization of active operations
 
@@ -62,7 +62,34 @@ most of them variants of DEV-19C-06.
 | OBS-14C-01 | A test about an invalid confirmation token failed in Stage 14C; the original assertion is not known | **Unresolved.** Every way a token can be wrong now has a case of its own, and none reaches the bridge | `TestTheConfirmationToken` |
 | OBS-16D-05 | Flask's development server serves the console | Not changed, deferred | |
 | OBS-19C-01 | There are no accounts for co-owners and co-users, so consent and actions cannot be told apart by person | Not changed: missing functionality, decision for the project owner | |
-| OBS-19C-02 | Monitoring consent also permits vulnerability scans, by hand and at 02:00 | Not changed: a separate permission is a change of policy, decision for the project owner | |
+| OBS-19C-02 | Monitoring consent also permits vulnerability scans, by hand and at 02:00 | Corrected in 19C.1, below | |
 
 Two existing tests were adapted because the behaviour they describe was changed on purpose: `test_port_scans.py` expects
 the request in the log as well, and `test_a_bridge_that_could_not_be_removed_is_an_error` sends the confirmation.
+
+## 19C.1: critical security, consent and IDS amendments
+
+From `518fc5e7a1382d94b7819db19f2641e04885a55e`, with the project owner's decisions D01 to D09 of 2026-12-31. No migration (the schema stays 6), no new
+dependency, no new privileged service. `DEV-19C1-nn` and `OBS-19C1-nn` are new here.
+
+| ID | Defect on `518fc5e` | Correction | Tests |
+|---|---|---|---|
+| OBS-19B-01 | The answer about consent was only in the database. A withdrawal that it could not take existed in memory only, so a restart found the earlier yes and monitored | Consent counts only while the database and a permit file agree. A withdrawal needs one of them; without a place to store one, nothing is monitored. Limits and recovery: `AUTHORIZATION.md` | `test_consent_durability.py` |
+| OBS-19B-02 | The wording said that monitoring stops, which was not true for an engine outside SentryPi | New wording for each dashboard, version 3 (D02), and the guard as the standard (D01) | `test_consent.py::TestTheWording` |
+| OBS-19C-02 | Consent to monitoring also permitted vulnerability scans and port scans | A permission for each device, denied by default (D03) | `test_scan_permission.py`, `browser/test_scan_permission_dialog.py` |
+| OBS-16D-08 | A running scan could not be stopped | Cancelled when its permission or the consent ends, the address changes hands or SentryPi stops. Only its own Nmap process is ended | `TestCancelling`, `test_security_safeguards.py::TestNmapDriver` |
+| OBS-19C-03 | `test_watchdog_fires_when_verification_hangs` failed once on Windows: it gave a timer of 1 s only 0.4 s of delay | A wrong assumption of the test about scheduling, not a race in the bridge manager. It waits for the event, and checks that it is not early | with timers made 0.6 s late the old test fails and the new one passes |
+| DEV-19C1-01 | A block of a device by address was accepted while SentryPi did not monitor, when it cannot know who has the address | Refused, with the advice to block the device itself (D04) | `test_enforcement_policy.py` |
+| DEV-19C1-02 | The units of Suricata, Snort and Zeek ran without regard to consent; `setup-zeek.sh` started Zeek at once, and the timer of `zeekctl cron` starts it again | The consent guard is in every unit (D01) | `test_consent_guard.py`, `engine_guard_check.sh` in CI with real engines |
+| DEV-19C1-03 | The optional guard went on believing a yes after SentryPi had died, followed links, and did not look who could write the notice or the program | A sign of life, `--owner`, no links; root runs only what root alone can change | `test_consent_guard.py` |
+| DEV-19C1-04 | Stopping SentryPi with a database that cannot be written ended with an error half way: the database stayed open and the note about the running release stayed behind | The rest ends all the same | `test_stopping_with_a_broken_database_ends_everything` |
+| DEV-19C1-05 | A damaged setup record gave a 500 at sign-in and on the setup page | Treated as empty: no consent | `test_the_setup_page_works_with_damaged_information_and_new_consent_repairs_it` |
+| DEV-19C1-06 | The console called Zeek 9, the current release, an unsupported version, although CI tests it | Supported | `test_engine_state.py` |
+| OBS-19C1-01 | Every run of the Labeler ended with `startup_failure` since 2026-12-29 | GitHub blocks `pull_request_target` by default in public repositories, and this one became public that day. It uses `pull_request` now, with the same permissions. The old trigger goes on failing on a pull request until its base branch has the change | the run on pull request 44 |
+| OBS-19C1-02 | Suricata 7 is no longer supported by OISF, and releases after 8.0.3 correct vulnerabilities | Not changed: updating an engine is a step in the laboratory. Decision for the project owner | |
+| REQ-05 | CI ran Suricata 7 only | 7 and 8 (D07) | jobs "Real Suricata 7" and "8" |
+| OBS-19C-01, OBS-16D-05 | No accounts for co-owners and co-users; development server without TLS | Deferred by decision (D05, D08) | |
+| OBS-14C-01 | | **Unresolved**, as above | |
+
+Tests that were adapted because the behaviour changed on purpose: those that scan now give the permission first, those that set the consent
+by hand write the permit too, and a scan that is ended half way is `cancelled` where it was `refused`.

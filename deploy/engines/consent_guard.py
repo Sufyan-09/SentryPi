@@ -25,6 +25,7 @@ than root can change. Its exit status says what happened, so that nobody has to 
     75  consent has not been given            77  the notice cannot be read
     76  consent was withdrawn; the program was ended    78  the notice is damaged, or not to be trusted
     79  the notice is not renewed any more
+    80  consent came back while the program was ending; systemd starts it again
 
 The units in deploy/systemd use it. engine-consent.path starts an engine again after new consent.
 """
@@ -44,7 +45,7 @@ from pathlib import Path
 
 #: The wording that counts. The same number as CONSENT_VERSION in SentryPi.
 CONSENT_VERSION = 3
-USAGE, NOT_STARTED, UNSAFE, NOT_GIVEN, WITHDRAWN, UNREADABLE, INVALID, STALE = 64, 69, 70, 75, 76, 77, 78, 79
+USAGE, NOT_STARTED, UNSAFE, NOT_GIVEN, WITHDRAWN, UNREADABLE, INVALID, STALE, AGAIN = 64, 69, 70, 75, 76, 77, 78, 79, 80
 
 
 def say(text: str) -> None:
@@ -167,6 +168,13 @@ def main(argv: list[str] | None = None) -> int:
     def consent() -> tuple[int, str]:
         return look(args.notice, max_age=args.max_age, owner=owner)
 
+    def over(status: int) -> int:
+        """Nobody would start the engine for a yes that came while it was ending."""
+        if not asked and consent()[0] == 0:
+            say("there is consent again")
+            return AGAIN
+        return WITHDRAWN if status == NOT_GIVEN else status
+
     until = time.monotonic() + args.wait
     status, why = consent()
     while status and time.monotonic() < until:
@@ -196,8 +204,10 @@ def main(argv: list[str] | None = None) -> int:
             say(f"{why}. {args.program[0]} is ended")
             end(engine, args.stop_timeout)
             stopped(args.then_stop, args.stop_timeout)
-            return WITHDRAWN if status == NOT_GIVEN else status
+            return over(status)
         time.sleep(1.0)
+    if asked:  # systemd tells the whole unit to stop, so the engine may be the first to go
+        return stopped(args.then_stop, args.stop_timeout)
     code = engine.returncode
     if args.then_stop and code == 0:
         say(f"{args.program[0]} is done, and what it started runs while there is consent")
@@ -208,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                 break
             time.sleep(1.0)
         failed = stopped(args.then_stop, args.stop_timeout)
-        return failed or (WITHDRAWN if status == NOT_GIVEN else status)
+        return failed or (over(status) if status else 0)
     say(f"{args.program[0]} ended by itself with {'signal' if code < 0 else 'status'} {abs(code)}")
     return 128 - code if code < 0 else code
 

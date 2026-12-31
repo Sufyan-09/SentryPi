@@ -13,6 +13,8 @@ ExecStart=/usr/bin/python3 /usr/local/lib/sentrypi/consent_guard.py \
     --notice /run/sentrypi-consent/consent.json --owner sentrypi --max-age 600 \
     --stop-timeout 60 --then-stop "/opt/zeek/bin/zeekctl stop" -- \
     /opt/zeek/bin/zeekctl start
+# Only the guard is told to stop; it runs `zeekctl stop`. What is left after that is killed.
+KillMode=mixed
 TimeoutStopSec=90
 ExecReload=/opt/zeek/bin/zeekctl deploy
 Restart=on-failure

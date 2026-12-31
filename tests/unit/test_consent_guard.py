@@ -280,3 +280,28 @@ def test_every_engine_unit_uses_the_guard(unit):
     assert len(starts) == 1 and "/usr/local/lib/sentrypi/consent_guard.py" in starts[0]
     for option in ("--notice /run/sentrypi-consent/consent.json", "--owner sentrypi", "--max-age 600"):
         assert option in text
+
+
+def test_consent_that_comes_back_while_the_engine_ends_is_not_missed(guard, notice, tmp_path):
+    """Its notice changes once, while the unit is still active, so nobody else would start it."""
+    notice.say(True)
+    process = guard(options=("--stop-timeout", "2"),
+                    code="import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + ENGINE)
+    until(guard.mark.exists)
+    notice.say(False)
+    assert "is ended" in process.stderr.readline() + process.stderr.readline()
+    notice.say(True)
+    _, said = process.communicate(timeout=20)
+    assert process.returncode == 80 and "consent again" in said
+
+
+def test_a_stop_that_reaches_the_engine_first_is_no_failure(guard, notice):
+    """systemd signals every process of the unit at once."""
+    notice.say(True)
+    process = guard()
+    until(guard.mark.exists)
+    child = int(Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()[0])
+    os.kill(child, signal.SIGTERM)
+    process.send_signal(signal.SIGTERM)
+    process.communicate(timeout=20)
+    assert process.returncode == 0
